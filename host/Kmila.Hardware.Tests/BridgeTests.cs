@@ -159,7 +159,7 @@ public class BridgeTests
             $"both bad bindings should be listed: {ex.Message}");
     }
 
-    private static async Task WaitUntil(Func<bool> condition, Task run, string what)
+    internal static async Task WaitUntil(Func<bool> condition, Task run, string what)
     {
         var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(20);
         while (!condition())

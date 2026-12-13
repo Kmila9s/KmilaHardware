@@ -20,7 +20,13 @@ public static class SerialLink
     }
 
     /// <summary>Opens <paramref name="port"/> and returns its stream.</summary>
-    public static Stream Open(string port, int baud = DefaultBaud)
+    public static Stream Open(string port, int baud = DefaultBaud) => OpenPort(port, baud).BaseStream;
+
+    /// <summary>
+    /// Opens <paramref name="port"/> with DTR and RTS released and returns the port itself, for callers that drive the
+    /// control lines (the hardware tests press BOOT through DTR, as esptool does).
+    /// </summary>
+    public static SerialPort OpenPort(string port, int baud = DefaultBaud)
     {
         if (!OperatingSystem.IsWindows() && !File.Exists(port))
             throw new BoardException($"serial port {port} does not exist. {Available()}");
@@ -49,7 +55,7 @@ public static class SerialLink
             serial.Dispose();
             throw new BoardException($"serial port {port}: could not open it at {baud} baud ({ex.Message}). {Available()}", ex);
         }
-        return serial.BaseStream;
+        return serial;
     }
 
     private static string Available()
