@@ -163,7 +163,9 @@ public sealed class BridgeRunner
         }
 
         var started = System.Diagnostics.Stopwatch.StartNew();
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        // Not linked to ct: when the person stops the run, the pumps must not finish first and turn the stop into an
+        // OperationCanceledException; they are cancelled below, once the ending is decided.
+        using var stop = new CancellationTokenSource();
         await coordinator.StartAsync().ConfigureAwait(false);
         var pump = Task.WhenAll(
             Task.Run(() => PumpOutputsAsync(stop.Token), CancellationToken.None),
