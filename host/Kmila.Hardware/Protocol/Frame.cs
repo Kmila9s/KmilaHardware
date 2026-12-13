@@ -53,6 +53,8 @@ public enum AckStatus : byte
     ClockRunning = 10,
     /// <summary>Revision 1: the board or its variant does not have that function.</summary>
     NotSupported = 11,
+    /// <summary>Revision 1: an order other than HELLO with no session open (the board restarted or timed out).</summary>
+    NoSession = 12,
 }
 
 /// <summary>Pin modes of <see cref="MessageType.ConfigPin"/>.</summary>

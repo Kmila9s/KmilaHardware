@@ -567,6 +567,12 @@ void write_pins(const Frame& f) {
 }
 
 void handle(const Frame& f) {
+  // Without a session (after a restart or a timeout) only HELLO is accepted, PING included: a host that only pings
+  // learns at once that the board restarted and forgot its configuration.
+  if (!session && f.type != kHello) {
+    DEBUG_LOG(2, "message 0x%02x without a session (send HELLO first)", f.type);
+    return ack(f.seq, kNoSession);
+  }
   switch (f.type) {
     case kHello: return hello(f);
     case kConfigPin: return config_pin(f);

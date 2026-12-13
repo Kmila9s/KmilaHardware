@@ -27,6 +27,8 @@ enum AckStatus : uint8_t {
   kPinNotOutput = 5, kVersionMismatch = 6, kBadArgument = 7,
   // Revision 1.
   kPinInUse = 8, kBadFrequency = 9, kClockRunning = 10, kNotSupported = 11,
+  // Any order but HELLO with no session (the board restarted or timed out): the host must start again.
+  kNoSession = 12,
 };
 
 // Capabilities a board announces after its id in HELLO_REPLY (revision 1).

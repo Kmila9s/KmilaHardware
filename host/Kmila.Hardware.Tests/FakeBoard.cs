@@ -153,11 +153,41 @@ internal sealed class FakeBoard
         return SendInputAsync(pin);
     }
 
+    /// <summary>
+    /// The board restarts, as with its reset button or a power cut: its configuration is gone and, like firmware 0.2.0,
+    /// it answers every order but HELLO with NO_SESSION.
+    /// </summary>
+    public void Restart()
+    {
+        Forget();
+        _session = false;
+    }
+
+    private void Forget()
+    {
+        StopClock();
+        _modes.Clear();
+        lock (_gate)
+        {
+            Outputs.Clear();
+            Displays.Clear();
+        }
+    }
+
+    private volatile bool _session;
+
     private async Task HandleAsync(Frame f)
     {
+        // Firmware 0.2.0 (revision 1) needs a session for everything but HELLO; 0.1.0 answered regardless.
+        if (Capabilities is not null && !_session && f.Type != MessageType.Hello)
+        {
+            await AckAsync(f.Seq, AckStatus.NoSession).ConfigureAwait(false);
+            return;
+        }
         switch (f.Type)
         {
             case MessageType.Hello:
+                _session = true;
                 var id = Encoding.ASCII.GetBytes(BoardId);
                 byte[] body = [ProtocolVersion, 0, (byte)(Capabilities is null ? 1 : 2), 0, (byte)Variant, (byte)id.Length, .. id];
                 if (Capabilities is { } caps)
@@ -202,13 +232,7 @@ internal sealed class FakeBoard
                 }
                 break;
             case MessageType.Reset:
-                StopClock();
-                _modes.Clear();
-                lock (_gate)
-                {
-                    Outputs.Clear();
-                    Displays.Clear();
-                }
+                Forget();
                 Resets++;
                 await AckAsync(f.Seq, AckStatus.Ok).ConfigureAwait(false);
                 break;

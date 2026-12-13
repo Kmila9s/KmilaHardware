@@ -49,6 +49,9 @@ variante debug; sin filtro en la raw).
 **Sesión:** durante una corrida la PC manda un `PING` cada segundo. Si la placa no recibe ninguna trama en 3 s,
 vuelve todos los pines a entrada, detiene el reloj y apaga los displays: una PC que se cuelga o se desconecta no deja
 ningún pin manejado.
+Sin sesión (al arrancar, después de un reinicio o de vencer los 3 s), la placa contesta toda orden distinta de
+`HELLO` con `ACK NO_SESSION`, también un `PING` (revisión 1): así la PC se entera de un reinicio a media corrida
+aunque solo esté mandando `PING`. Una placa de la revisión 0 contestaba `PONG` sin sesión.
 
 `modo`: 0 entrada, 1 entrada con pull-up, 2 entrada con pull-down, 3 salida. `nivel`: 0 o 1 (eléctrico, ya con la
 polaridad aplicada por la PC).
@@ -174,6 +177,7 @@ segmento **encendido** (lógico); la placa aplica la polaridad física.
 | 9 | `BAD_FREQUENCY` | Frecuencia fuera del rango que la placa anunció | 1 |
 | 10 | `CLOCK_RUNNING` | `CLOCK_START` con el reloj ya corriendo | 1 |
 | 11 | `NOT_SUPPORTED` | La placa o su variante no tiene esa función | 1 |
+| 12 | `NO_SESSION` | Una orden distinta de `HELLO` sin sesión abierta: la placa se reinició o venció su sesión | 1 |
 
 La PC traduce cada estado a un mensaje claro con la placa, el puerto del diseño, el pin y qué hacer (regla 25).
 

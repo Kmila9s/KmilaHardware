@@ -266,4 +266,22 @@ public class Esp32ClockHardwareTests
         string shown = string.Join(" ", after!.Samples.Reverse().Select(s => $"{(byte)(~s.SegmentPads & 0x7F):X2}"));
         Assert.True(shown == "3F 3F 3F 4F", $"the pads should show 0003 (3F 3F 3F 4F, thousands first); they show {shown}.{rig.Context()}");
     }
+
+    [Esp32HardwareFact]
+    public async Task Test6_a_board_reset_mid_run_ends_the_run_with_a_clear_error()
+    {
+        await using var rig = await Rig.OpenAsync();
+        var runner = new BridgeRunner(Contador(), Esp32, ContadorMap(), rig.Options(new MapClock { Port = "clk", Hz = 20 }));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var run = runner.RunAsync(rig.Session, cts.Token);
+        await BridgeTests.WaitUntil(() => rig.LedValues().Length >= 3, run, "the counter to count on the board clock" + rig.Context());
+        rig.Serial.RtsEnable = true; // EN low: the chip resets, as if the cable were pulled out
+        await Task.Delay(100);
+        rig.Serial.RtsEnable = false;
+        var ex = await Assert.ThrowsAnyAsync<Exception>(() => run);
+        Assert.True(ex is BoardException && !cts.IsCancellationRequested,
+            $"a reset board must end the run with a BoardException before the 30 s limit; got {ex.GetType().Name}: «{ex.Message}».{rig.Context()}");
+        Assert.True(ex.Message.Contains(rig.Port, StringComparison.Ordinal),
+            $"the error must name the port {rig.Port}: «{ex.Message}».");
+    }
 }

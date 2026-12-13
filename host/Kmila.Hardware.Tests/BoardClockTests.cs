@@ -292,6 +292,25 @@ public class BoardClockTests
         await session.DisposeAsync();
     }
 
+    [Fact]
+    public async Task A_board_that_restarts_mid_run_ends_it_with_a_clear_error()
+    {
+        var (design, map) = Contador();
+        var (board, session) = Connect(Rev1);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        _ = board.RunAsync(cts.Token);
+        var runner = new BridgeRunner(design, Esp32, map, new BridgeOptions { Clock = new MapClock { Port = "clk", Hz = 100 } });
+        var run = runner.RunAsync(session, cts.Token);
+        await BridgeTests.WaitUntil(() => board.Issued >= 3, run, "the board clock to issue 3 cycles");
+        // Its clock stops with it: only the keep-alive PING still goes out, and it must be enough to notice.
+        board.Restart();
+        var ex = await Assert.ThrowsAsync<BoardException>(() => run);
+        Assert.True(!cts.IsCancellationRequested && ex.Message.Contains("no session", StringComparison.Ordinal)
+                    && ex.Message.Contains("start the run again", StringComparison.Ordinal),
+            $"a restarted board must end the run before the 20 s limit, saying it lost its session and what to do; got «{ex.Message}».");
+        await session.DisposeAsync();
+    }
+
     // ---- Which clock: the CLI's choice (D-HW13) ----
 
     private static BoardHello Hello(BoardCapabilities caps) =>

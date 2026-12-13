@@ -316,6 +316,8 @@ public static class Messages
         AckStatus.BadFrequency => "the board's timer cannot give that frequency (outside the range it announced in its hello)",
         AckStatus.ClockRunning => "the board clock is already running (stop it before starting it again)",
         AckStatus.NotSupported => "the board's firmware or variant does not have that function (see its capabilities in the hello)",
+        AckStatus.NoSession => "the board has no session: it restarted (reset button, power, or the cable) or stopped hearing from this PC for 3 s, " +
+            "so every pin is an input again and its configuration is gone; start the run again",
         _ => $"unknown status {(byte)status} (firmware newer than this host?)",
     };
 
