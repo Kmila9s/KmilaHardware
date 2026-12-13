@@ -19,9 +19,15 @@ visual (`VisualRunCoordinator`, `VisualSpeed.Free`, sin placa) y cuenta ticks y 
 |---|---|---|
 | Mac M1, 8 GB, en reposo | 1 223 208 · 113 624 · 3 110 129 | 52 787 · 21 975 · 7 102 · 94 545 |
 | Raspberry Pi 5, 8 GB (homelab .3), **carga ≈ 21 en 4 núcleos** | 114 880 · 20 904 · 534 378 | 3 609 · 2 608 · 1 307 · 13 524 |
+| Raspberry Pi 5, 8 GB (homelab .3), **en reposo** (2026-12-13, carga < 1,5 en cada diseño) | 451 643 · 82 292 · 785 342 | 14 200 · 9 650 · 5 143 · 28 388 |
 
-- Mac / Pi (mediana de la razón por diseño): **13,3×**. La Pi estaba ocupada por los runners de CI y los contenedores
-  del homelab: sus números son un piso bajo carga, no su capacidad. Repetir con la Pi en reposo.
+- Mac / Pi con carga (mediana de la razón por diseño): **13,3×**. La Pi estaba ocupada por los runners de CI y los
+  contenedores del homelab: esos números son un piso bajo carga, no su capacidad.
+- **Pi en reposo (2026-12-13):** `tools/bench-all.sh` esperó a que `load1` bajara de 1,5 antes de cada diseño y anotó
+  la carga en el TSV (`docs/mediciones/2026-12-13-pi5-reposo.tsv`; los 140 diseños en reposo, ninguno medido con
+  carga). Mac / Pi en reposo: **3,4×** (mediana por diseño); la carga de la Pi la frenaba 4,4×.
+  `m1-from-zero/medium/04-counter-4bit` da 10 649 Hz en la Pi en reposo; el más lento con reloj es
+  `uart-start-bit` (5,1 kHz).
 - Ejemplo: `m1-from-zero/medium/04-counter-4bit` da 21 180 Hz en la Mac.
 - Los más lentos con reloj: `traffic_table_fill` (7,1 kHz Mac), `arbiter_rr` (1,3 kHz Pi).
 

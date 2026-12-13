@@ -1,0 +1,53 @@
+# Cableado seguro
+
+Lo que una ESP32 DevKit puede mover sin dañarse, y cómo cablear lo que pide más. Valores de la hoja de datos de la
+ESP32 (3,3 V; el máximo absoluto por pin es 40 mA, y el recomendable es mucho menos).
+
+## LEDs y botones (M-Puente, E1)
+- **LED en una salida:** resistencia en serie de 330 Ω a 1 kΩ (unos 2–4 mA con un LED rojo). Nunca un LED directo
+  al pin.
+- **Botón en una entrada:** entre el pin y GND, con `"pull": "up"` y `"activeLow": true` en el mapa. No hace falta
+  resistencia externa: la ESP32 tiene pull-up interno en los pines que la ficha marca con `pullUp`.
+- Los pines `in` (GPIO34–39) solo leen y no tienen pull interno: con un botón necesitan una resistencia externa
+  de 10 kΩ.
+
+## Display de 7 segmentos multiplexado (HW-E2)
+Un dígito con sus 7 segmentos encendidos pide unos 70 mA (7 × 10 mA) en su pin común: **ningún pin de la ESP32 lo
+puede dar.** El común de cada dígito va por un transistor, y cada segmento lleva su propia resistencia.
+
+```
+            3,3 V
+              │
+           ┌──┴──┐ PNP (BC557, 2N3906)          un transistor por dígito
+  GPIO27 ──┤ 1 kΩ├─ base   emisor a 3,3 V       (ánodo común: el dígito se selecciona en bajo)
+           └──┬──┘ colector
+              │
+         ánodo común del dígito 0
+              │  segmentos a…g del display
+  GPIO18 ── 220 Ω ── a        una resistencia por segmento (no una en el común:
+  GPIO19 ── 220 Ω ── b        el brillo cambiaría con el número de segmentos)
+     …
+  GPIO26 ── 220 Ω ── g
+```
+
+- **Ánodo común** (como el `Contador_9999` y `maps/contador_9999-esp32.json`):
+  - PNP en el ánodo de cada dígito; el dígito se selecciona en bajo (`DigitsActiveLow`);
+  - cada segmento se enciende en bajo (`SegmentsActiveLow`). Es lo que la placa elige por omisión para un diseño
+    `"polarity": "anode"`.
+- **Cátodo común:** NPN (BC547, 2N3904) en el cátodo, con el emisor a GND y 1 kΩ en la base. El dígito se selecciona
+  en alto y los segmentos se encienden en alto. En el mapa: `"segmentsActiveLow": false, "digitsActiveLow": false`.
+- **Corriente por segmento:** con 220 Ω y un LED rojo (≈ 1,8 V) son unos 6 mA de pico. Como cada dígito solo está
+  encendido ¼ del tiempo con 4 dígitos, el brillo medio es el de ≈ 1,5 mA continuos: visible en interiores. Para más
+  brillo, baja a 150 Ω, sin pasar de ~10 mA por pin.
+- **Ciclo de trabajo:** el firmware enciende un dígito a la vez, nunca dos, y apaga el anterior antes de cambiar los
+  segmentos, así que no hay «fantasmas». El tiempo mínimo por dígito es 100 µs (`refreshHz × dígitos ≤ 10 000`).
+- **Pines del mapa de demostración:** segmentos en GPIO18, 19, 21, 22, 23, 25 y 26; dígitos en GPIO27, 32, 33 y 14.
+  Ninguno es de arranque ni de la flash. GPIO2 queda como eco del reloj (el LED azul de la DevKit).
+
+## Reloj de la placa
+- **Eco del reloj (`echoPin`):** una salida que copia el reloj. Sirve para verlo en un LED, a 4 Hz, o en un
+  osciloscopio.
+- **Reloj por pin:**
+  - con un oscilador externo (un 555, un generador), la señal debe ser de 3,3 V. Un oscilador de 5 V necesita un
+    divisor o un convertidor de nivel;
+  - con un botón: `"edge": "falling", "pull": "up", "debounceMs": 20`.
