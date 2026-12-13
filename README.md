@@ -50,6 +50,14 @@ pio run  -e esp32dev_debug  # firmware de puente, variante debug
 pio run  -e esp32dev_raw    # variante raw
 ```
 
+**Prueba con la placa real, sin nadie junto a ella.** `Esp32HardwareTests` corre el contador en una ESP32 DevKit con el
+firmware de puente y presiona BOOT por la línea DTR del puente USB (como esptool: DTR activo con RTS suelto baja GPIO0
+sin reiniciar el chip). Solo corre si `KMILA_HW_PORT` nombra el puerto; si no, se omite y dice por qué:
+
+```bash
+KMILA_HW_PORT=/dev/ttyUSB0 dotnet test -c Release -p:TargetFrameworks=net10.0 --filter Category=Hardware
+```
+
 ## Uso (M-Puente)
 ```bash
 kmila-board boards                                   # placas del catálogo

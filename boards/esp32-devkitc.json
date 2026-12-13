@@ -5,7 +5,7 @@
   "mcu": "ESP32",
   "voltage": 3.3,
   "verified": true,
-  "verifiedNote": "2026-12-12/13, placa del homelab (10.0.0.3, /dev/ttyUSB0): esptool identifica ESP32-D0WD-V3 rev. 3.1, cristal 40 MHz, flash 4 MB (fabricante 0x5e, dispositivo 0x4016), sin PSRAM (módulo WROOM-32), puente USB CP2102 (flashear a 115200: el stub falla a 460800). El firmware de puente saluda (debug y raw, protocolo v0) y corre el contador por GPIO2/4/16/17 con entradas GPIO0/13. El usuario confirmó a la vista (2026-12-13) que el LED de GPIO2 parpadea durante la corrida y que la placa trae dos botones: BOOT (GPIO0) y EN/RST. EN no es un GPIO: reinicia el chip, lo que cierra la sesión del puente.",
+  "verifiedNote": "2026-12-12/13, placa del homelab (10.0.0.3, /dev/ttyUSB0): esptool identifica ESP32-D0WD-V3 rev. 3.1, cristal 40 MHz, flash 4 MB (fabricante 0x5e, dispositivo 0x4016), sin PSRAM (módulo WROOM-32), puente USB CP2102 (flashear a 115200: el stub falla a 460800). El firmware de puente saluda (debug y raw, protocolo v0) y corre el contador por GPIO2/4/16/17 con entradas GPIO0/13. El usuario confirmó a la vista (2026-12-13) que el LED de GPIO2 parpadea durante la corrida y que la placa trae dos botones: BOOT (GPIO0) y EN/RST. BOOT se comprueba sin manos con Esp32HardwareTests (DTR del CP2102 → GPIO0): el contador queda en 0 mientras se sostiene y vuelve a contar al soltarlo (5/5 en el homelab, 2026-12-13). EN no es un GPIO: reinicia el chip, lo que cierra la sesión del puente.",
   "firmware": {
     "platformio": "esp32dev"
   },

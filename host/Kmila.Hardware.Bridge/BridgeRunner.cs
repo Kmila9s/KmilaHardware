@@ -21,6 +21,8 @@ public sealed record BridgeOptions
     public TimeSpan Timeout { get; init; } = TimeSpan.FromSeconds(3);
     /// <summary>Lines for the person (configuration, logs of a debug board, dropped bytes).</summary>
     public Action<string>? Log { get; init; }
+    /// <summary>Each set of pin levels sent to the board (only the pins that changed), after the board took it.</summary>
+    public Action<IReadOnlyList<(byte Pin, bool High)>>? Wrote { get; init; }
 }
 
 /// <summary>
@@ -147,6 +149,7 @@ public sealed class BridgeRunner
                 {
                     await session.WriteAsync(changes, token).ConfigureAwait(false);
                     writes++;
+                    _options.Wrote?.Invoke([.. changes]);
                 }
             }
         }
