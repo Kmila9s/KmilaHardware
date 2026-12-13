@@ -1,0 +1,7 @@
+{
+  "name": "kmila_proto",
+  "version": "0.1.0",
+  "description": "Kmila board protocol v0: CRC-16, COBS and frames (docs/PROTOCOLO.md)",
+  "frameworks": "*",
+  "platforms": "*"
+}

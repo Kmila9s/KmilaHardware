@@ -1,0 +1,345 @@
+{
+  "$schema": "./schema.json",
+  "id": "pico2",
+  "name": "Raspberry Pi Pico 2",
+  "mcu": "RP2350",
+  "voltage": 3.3,
+  "verified": false,
+  "verifiedNote": "Sin verificar: falta la placa física.",
+  "firmware": {
+    "platformio": "rpipico2"
+  },
+  "pins": [
+    {
+      "name": "GP0",
+      "number": 0,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm"
+      ],
+      "note": "RP2350 (errata E9): con el pull-down interno una entrada puede quedarse en alto; usar pull-up o resistencia externa"
+    },
+    {
+      "name": "GP1",
+      "number": 1,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm"
+      ],
+      "note": "RP2350 (errata E9): con el pull-down interno una entrada puede quedarse en alto; usar pull-up o resistencia externa"
+    },
+    {
+      "name": "GP2",
+      "number": 2,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm"
+      ],
+      "note": "RP2350 (errata E9): con el pull-down interno una entrada puede quedarse en alto; usar pull-up o resistencia externa"
+    },
+    {
+      "name": "GP3",
+      "number": 3,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm"
+      ],
+      "note": "RP2350 (errata E9): con el pull-down interno una entrada puede quedarse en alto; usar pull-up o resistencia externa"
+    },
+    {
+      "name": "GP4",
+      "number": 4,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm"
+      ],
+      "note": "RP2350 (errata E9): con el pull-down interno una entrada puede quedarse en alto; usar pull-up o resistencia externa"
+    },
+    {
+      "name": "GP5",
+      "number": 5,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm"
+      ],
+      "note": "RP2350 (errata E9): con el pull-down interno una entrada puede quedarse en alto; usar pull-up o resistencia externa"
+    },
+    {
+      "name": "GP6",
+      "number": 6,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm"
+      ],
+      "note": "RP2350 (errata E9): con el pull-down interno una entrada puede quedarse en alto; usar pull-up o resistencia externa"
+    },
+    {
+      "name": "GP7",
+      "number": 7,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm"
+      ],
+      "note": "RP2350 (errata E9): con el pull-down interno una entrada puede quedarse en alto; usar pull-up o resistencia externa"
+    },
+    {
+      "name": "GP8",
+      "number": 8,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm"
+      ],
+      "note": "RP2350 (errata E9): con el pull-down interno una entrada puede quedarse en alto; usar pull-up o resistencia externa"
+    },
+    {
+      "name": "GP9",
+      "number": 9,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm"
+      ],
+      "note": "RP2350 (errata E9): con el pull-down interno una entrada puede quedarse en alto; usar pull-up o resistencia externa"
+    },
+    {
+      "name": "GP10",
+      "number": 10,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm"
+      ],
+      "note": "RP2350 (errata E9): con el pull-down interno una entrada puede quedarse en alto; usar pull-up o resistencia externa"
+    },
+    {
+      "name": "GP11",
+      "number": 11,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm"
+      ],
+      "note": "RP2350 (errata E9): con el pull-down interno una entrada puede quedarse en alto; usar pull-up o resistencia externa"
+    },
+    {
+      "name": "GP12",
+      "number": 12,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm"
+      ],
+      "note": "RP2350 (errata E9): con el pull-down interno una entrada puede quedarse en alto; usar pull-up o resistencia externa"
+    },
+    {
+      "name": "GP13",
+      "number": 13,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm"
+      ],
+      "note": "RP2350 (errata E9): con el pull-down interno una entrada puede quedarse en alto; usar pull-up o resistencia externa"
+    },
+    {
+      "name": "GP14",
+      "number": 14,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm"
+      ],
+      "note": "RP2350 (errata E9): con el pull-down interno una entrada puede quedarse en alto; usar pull-up o resistencia externa"
+    },
+    {
+      "name": "GP15",
+      "number": 15,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm"
+      ],
+      "note": "RP2350 (errata E9): con el pull-down interno una entrada puede quedarse en alto; usar pull-up o resistencia externa"
+    },
+    {
+      "name": "GP16",
+      "number": 16,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm"
+      ],
+      "note": "RP2350 (errata E9): con el pull-down interno una entrada puede quedarse en alto; usar pull-up o resistencia externa"
+    },
+    {
+      "name": "GP17",
+      "number": 17,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm"
+      ],
+      "note": "RP2350 (errata E9): con el pull-down interno una entrada puede quedarse en alto; usar pull-up o resistencia externa"
+    },
+    {
+      "name": "GP18",
+      "number": 18,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm"
+      ],
+      "note": "RP2350 (errata E9): con el pull-down interno una entrada puede quedarse en alto; usar pull-up o resistencia externa"
+    },
+    {
+      "name": "GP19",
+      "number": 19,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm"
+      ],
+      "note": "RP2350 (errata E9): con el pull-down interno una entrada puede quedarse en alto; usar pull-up o resistencia externa"
+    },
+    {
+      "name": "GP20",
+      "number": 20,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm"
+      ],
+      "note": "RP2350 (errata E9): con el pull-down interno una entrada puede quedarse en alto; usar pull-up o resistencia externa"
+    },
+    {
+      "name": "GP21",
+      "number": 21,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm"
+      ],
+      "note": "RP2350 (errata E9): con el pull-down interno una entrada puede quedarse en alto; usar pull-up o resistencia externa"
+    },
+    {
+      "name": "GP22",
+      "number": 22,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm"
+      ],
+      "note": "RP2350 (errata E9): con el pull-down interno una entrada puede quedarse en alto; usar pull-up o resistencia externa"
+    },
+    {
+      "name": "GP25",
+      "number": 25,
+      "caps": [
+        "out"
+      ],
+      "note": "LED integrado"
+    },
+    {
+      "name": "GP26",
+      "number": 26,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm",
+        "adc"
+      ],
+      "note": "RP2350 (errata E9): con el pull-down interno una entrada puede quedarse en alto; usar pull-up o resistencia externa"
+    },
+    {
+      "name": "GP27",
+      "number": 27,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm",
+        "adc"
+      ],
+      "note": "RP2350 (errata E9): con el pull-down interno una entrada puede quedarse en alto; usar pull-up o resistencia externa"
+    },
+    {
+      "name": "GP28",
+      "number": 28,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm",
+        "adc"
+      ],
+      "note": "RP2350 (errata E9): con el pull-down interno una entrada puede quedarse en alto; usar pull-up o resistencia externa"
+    }
+  ],
+  "onboard": [
+    {
+      "kind": "led",
+      "name": "LED",
+      "pin": "GP25",
+      "activeLow": false
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>kmila-board</AssemblyName>
+    <RootNamespace>Kmila.Hardware.Cli</RootNamespace>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Kmila.Hardware.Bridge/Kmila.Hardware.Bridge.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The catalog travels with the tool, so a published kmila-board finds boards/ next to itself. -->
+    <None Include="../../boards/*.json" LinkBase="boards" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

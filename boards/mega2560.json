@@ -1,0 +1,686 @@
+{
+  "$schema": "./schema.json",
+  "id": "mega2560",
+  "name": "Arduino Mega 2560",
+  "mcu": "ATmega2560",
+  "voltage": 5.0,
+  "verified": false,
+  "verifiedNote": "Sin verificar: falta la placa física.",
+  "firmware": {
+    "platformio": "megaatmega2560"
+  },
+  "pins": [
+    {
+      "name": "D0",
+      "number": 0,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ],
+      "reserved": "UART (RX/TX): es el USB serie por el que Kmila habla con la placa"
+    },
+    {
+      "name": "D1",
+      "number": 1,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ],
+      "reserved": "UART (RX/TX): es el USB serie por el que Kmila habla con la placa"
+    },
+    {
+      "name": "D2",
+      "number": 2,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pwm"
+      ]
+    },
+    {
+      "name": "D3",
+      "number": 3,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pwm"
+      ]
+    },
+    {
+      "name": "D4",
+      "number": 4,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pwm"
+      ]
+    },
+    {
+      "name": "D5",
+      "number": 5,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pwm"
+      ]
+    },
+    {
+      "name": "D6",
+      "number": 6,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pwm"
+      ]
+    },
+    {
+      "name": "D7",
+      "number": 7,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pwm"
+      ]
+    },
+    {
+      "name": "D8",
+      "number": 8,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pwm"
+      ]
+    },
+    {
+      "name": "D9",
+      "number": 9,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pwm"
+      ]
+    },
+    {
+      "name": "D10",
+      "number": 10,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pwm"
+      ]
+    },
+    {
+      "name": "D11",
+      "number": 11,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pwm"
+      ]
+    },
+    {
+      "name": "D12",
+      "number": 12,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pwm"
+      ]
+    },
+    {
+      "name": "D13",
+      "number": 13,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pwm"
+      ],
+      "note": "tiene el LED integrado «L»: con pull-up interno lee mal como entrada"
+    },
+    {
+      "name": "D14",
+      "number": 14,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D15",
+      "number": 15,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D16",
+      "number": 16,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D17",
+      "number": 17,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D18",
+      "number": 18,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D19",
+      "number": 19,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D20",
+      "number": 20,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D21",
+      "number": 21,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D22",
+      "number": 22,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D23",
+      "number": 23,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D24",
+      "number": 24,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D25",
+      "number": 25,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D26",
+      "number": 26,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D27",
+      "number": 27,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D28",
+      "number": 28,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D29",
+      "number": 29,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D30",
+      "number": 30,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D31",
+      "number": 31,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D32",
+      "number": 32,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D33",
+      "number": 33,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D34",
+      "number": 34,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D35",
+      "number": 35,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D36",
+      "number": 36,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D37",
+      "number": 37,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D38",
+      "number": 38,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D39",
+      "number": 39,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D40",
+      "number": 40,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D41",
+      "number": 41,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D42",
+      "number": 42,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D43",
+      "number": 43,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D44",
+      "number": 44,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pwm"
+      ]
+    },
+    {
+      "name": "D45",
+      "number": 45,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pwm"
+      ]
+    },
+    {
+      "name": "D46",
+      "number": 46,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pwm"
+      ]
+    },
+    {
+      "name": "D47",
+      "number": 47,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D48",
+      "number": 48,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D49",
+      "number": 49,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D50",
+      "number": 50,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D51",
+      "number": 51,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D52",
+      "number": 52,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D53",
+      "number": 53,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "A0",
+      "number": 54,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "adc"
+      ]
+    },
+    {
+      "name": "A1",
+      "number": 55,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "adc"
+      ]
+    },
+    {
+      "name": "A2",
+      "number": 56,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "adc"
+      ]
+    },
+    {
+      "name": "A3",
+      "number": 57,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "adc"
+      ]
+    },
+    {
+      "name": "A4",
+      "number": 58,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "adc"
+      ]
+    },
+    {
+      "name": "A5",
+      "number": 59,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "adc"
+      ]
+    },
+    {
+      "name": "A6",
+      "number": 60,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "adc"
+      ]
+    },
+    {
+      "name": "A7",
+      "number": 61,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "adc"
+      ]
+    },
+    {
+      "name": "A8",
+      "number": 62,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "adc"
+      ]
+    },
+    {
+      "name": "A9",
+      "number": 63,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "adc"
+      ]
+    },
+    {
+      "name": "A10",
+      "number": 64,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "adc"
+      ]
+    },
+    {
+      "name": "A11",
+      "number": 65,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "adc"
+      ]
+    },
+    {
+      "name": "A12",
+      "number": 66,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "adc"
+      ]
+    },
+    {
+      "name": "A13",
+      "number": 67,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "adc"
+      ]
+    },
+    {
+      "name": "A14",
+      "number": 68,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "adc"
+      ]
+    },
+    {
+      "name": "A15",
+      "number": 69,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "adc"
+      ]
+    }
+  ],
+  "onboard": [
+    {
+      "kind": "led",
+      "name": "L",
+      "pin": "D13",
+      "activeLow": false
+    }
+  ]
+}

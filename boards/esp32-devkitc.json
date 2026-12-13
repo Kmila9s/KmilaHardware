@@ -1,0 +1,383 @@
+{
+  "$schema": "./schema.json",
+  "id": "esp32-devkitc",
+  "name": "ESP32 DevKit (WROOM-32)",
+  "mcu": "ESP32",
+  "voltage": 3.3,
+  "verified": false,
+  "verifiedNote": "2026-12-12, placa del homelab (10.0.0.3, /dev/ttyUSB0): esptool identifica ESP32-D0WD-V3 rev. 3.1, cristal 40 MHz, flash 4 MB (fabricante 0x5e, dispositivo 0x4016), sin PSRAM (módulo WROOM-32), puente USB CP2102 (flashear a 115200: el stub falla a 460800). El firmware de puente saluda (debug, protocolo v0, ida y vuelta 14.9 ms) y corre el contador por GPIO2/4/16/17 con entradas GPIO0/13. Falta confirmar a la vista el LED de GPIO2 y el botón BOOT; hasta entonces verified=false.",
+  "firmware": {
+    "platformio": "esp32dev"
+  },
+  "pins": [
+    {
+      "name": "GPIO0",
+      "number": 0,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "adc",
+        "pwm"
+      ],
+      "note": "pin de arranque (strapping): en bajo al encender entra al cargador; tiene el botón BOOT; ADC2: no lee analógico mientras el Wi-Fi está encendido"
+    },
+    {
+      "name": "GPIO1",
+      "number": 1,
+      "caps": [
+        "in",
+        "out"
+      ],
+      "reserved": "UART0 (TX0/RX0): es el USB serie por el que Kmila habla con la placa"
+    },
+    {
+      "name": "GPIO2",
+      "number": 2,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "adc",
+        "pwm"
+      ],
+      "note": "pin de arranque (strapping): debe quedar en bajo o flotante al encender para poder flashear; ADC2: no lee analógico mientras el Wi-Fi está encendido"
+    },
+    {
+      "name": "GPIO3",
+      "number": 3,
+      "caps": [
+        "in",
+        "out"
+      ],
+      "reserved": "UART0 (TX0/RX0): es el USB serie por el que Kmila habla con la placa"
+    },
+    {
+      "name": "GPIO4",
+      "number": 4,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "adc",
+        "pwm"
+      ],
+      "note": "ADC2: no lee analógico mientras el Wi-Fi está encendido"
+    },
+    {
+      "name": "GPIO5",
+      "number": 5,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm"
+      ],
+      "note": "pin de arranque (strapping): controla la temporización de SDIO al encender"
+    },
+    {
+      "name": "GPIO6",
+      "number": 6,
+      "caps": [
+        "in",
+        "out"
+      ],
+      "reserved": "conectado al flash SPI del módulo; usarlo cuelga la placa"
+    },
+    {
+      "name": "GPIO7",
+      "number": 7,
+      "caps": [
+        "in",
+        "out"
+      ],
+      "reserved": "conectado al flash SPI del módulo; usarlo cuelga la placa"
+    },
+    {
+      "name": "GPIO8",
+      "number": 8,
+      "caps": [
+        "in",
+        "out"
+      ],
+      "reserved": "conectado al flash SPI del módulo; usarlo cuelga la placa"
+    },
+    {
+      "name": "GPIO9",
+      "number": 9,
+      "caps": [
+        "in",
+        "out"
+      ],
+      "reserved": "conectado al flash SPI del módulo; usarlo cuelga la placa"
+    },
+    {
+      "name": "GPIO10",
+      "number": 10,
+      "caps": [
+        "in",
+        "out"
+      ],
+      "reserved": "conectado al flash SPI del módulo; usarlo cuelga la placa"
+    },
+    {
+      "name": "GPIO11",
+      "number": 11,
+      "caps": [
+        "in",
+        "out"
+      ],
+      "reserved": "conectado al flash SPI del módulo; usarlo cuelga la placa"
+    },
+    {
+      "name": "GPIO12",
+      "number": 12,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "adc",
+        "pwm"
+      ],
+      "note": "pin de arranque (MTDI): en alto al encender cambia el voltaje del flash a 1.8 V y la placa no arranca; no conectar un pull-up; ADC2: no lee analógico mientras el Wi-Fi está encendido"
+    },
+    {
+      "name": "GPIO13",
+      "number": 13,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "adc",
+        "pwm"
+      ],
+      "note": "ADC2: no lee analógico mientras el Wi-Fi está encendido"
+    },
+    {
+      "name": "GPIO14",
+      "number": 14,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "adc",
+        "pwm"
+      ],
+      "note": "ADC2: no lee analógico mientras el Wi-Fi está encendido"
+    },
+    {
+      "name": "GPIO15",
+      "number": 15,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "adc",
+        "pwm"
+      ],
+      "note": "pin de arranque (MTDO): en bajo al encender silencia los mensajes de arranque; ADC2: no lee analógico mientras el Wi-Fi está encendido"
+    },
+    {
+      "name": "GPIO16",
+      "number": 16,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm"
+      ],
+      "note": "en módulos WROVER lo usa la PSRAM"
+    },
+    {
+      "name": "GPIO17",
+      "number": 17,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm"
+      ],
+      "note": "en módulos WROVER lo usa la PSRAM"
+    },
+    {
+      "name": "GPIO18",
+      "number": 18,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm"
+      ]
+    },
+    {
+      "name": "GPIO19",
+      "number": 19,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm"
+      ]
+    },
+    {
+      "name": "GPIO21",
+      "number": 21,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm"
+      ]
+    },
+    {
+      "name": "GPIO22",
+      "number": 22,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm"
+      ]
+    },
+    {
+      "name": "GPIO23",
+      "number": 23,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm"
+      ]
+    },
+    {
+      "name": "GPIO25",
+      "number": 25,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "adc",
+        "pwm"
+      ],
+      "note": "ADC2: no lee analógico mientras el Wi-Fi está encendido"
+    },
+    {
+      "name": "GPIO26",
+      "number": 26,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "adc",
+        "pwm"
+      ],
+      "note": "ADC2: no lee analógico mientras el Wi-Fi está encendido"
+    },
+    {
+      "name": "GPIO27",
+      "number": 27,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "adc",
+        "pwm"
+      ],
+      "note": "ADC2: no lee analógico mientras el Wi-Fi está encendido"
+    },
+    {
+      "name": "GPIO32",
+      "number": 32,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "adc",
+        "pwm"
+      ]
+    },
+    {
+      "name": "GPIO33",
+      "number": 33,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "adc",
+        "pwm"
+      ]
+    },
+    {
+      "name": "GPIO34",
+      "number": 34,
+      "caps": [
+        "in",
+        "adc"
+      ],
+      "note": "solo entrada y sin resistencias internas de pull-up ni pull-down"
+    },
+    {
+      "name": "GPIO35",
+      "number": 35,
+      "caps": [
+        "in",
+        "adc"
+      ],
+      "note": "solo entrada y sin resistencias internas de pull-up ni pull-down"
+    },
+    {
+      "name": "GPIO36",
+      "number": 36,
+      "caps": [
+        "in",
+        "adc"
+      ],
+      "note": "solo entrada y sin resistencias internas de pull-up ni pull-down"
+    },
+    {
+      "name": "GPIO39",
+      "number": 39,
+      "caps": [
+        "in",
+        "adc"
+      ],
+      "note": "solo entrada y sin resistencias internas de pull-up ni pull-down"
+    }
+  ],
+  "onboard": [
+    {
+      "kind": "button",
+      "name": "BOOT",
+      "pin": "GPIO0",
+      "activeLow": true,
+      "note": "botón a tierra; el pin tiene pull-up interno"
+    },
+    {
+      "kind": "led",
+      "name": "LED",
+      "pin": "GPIO2",
+      "activeLow": false,
+      "note": "en la DOIT DevKit V1 y clones; la DevKitC oficial de Espressif no trae LED de usuario"
+    }
+  ]
+}

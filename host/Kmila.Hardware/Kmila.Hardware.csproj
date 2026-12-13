@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Protocol, board model and transport. No reference to the engine: usable on its own (rule 37). -->
+  <PropertyGroup>
+    <RootNamespace>Kmila.Hardware</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- The only package of the product side: Microsoft's serial port (no third-party dependencies, D-HW10). -->
+    <PackageReference Include="System.IO.Ports" Version="10.0.14" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Kmila.Hardware.Tests" />
+  </ItemGroup>
+</Project>

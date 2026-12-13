@@ -1,0 +1,12 @@
+<Solution>
+  <Project Path="../../App/Kmila/Kmila.Frontend/Kmila.Frontend.csproj" />
+  <Project Path="../../App/Kmila/Kmila.Shared/Kmila.Shared.csproj" />
+  <Project Path="../../Debugger/Debugger.csproj" />
+  <Project Path="../../Interpreter/Interpreter.csproj" />
+  <Project Path="../../LibraryCompiler/LibraryCompiler.csproj" />
+  <Project Path="../../Parser/Parser.csproj" />
+  <Project Path="kmila-board/kmila-board.csproj" />
+  <Project Path="Kmila.Hardware.Bridge/Kmila.Hardware.Bridge.csproj" />
+  <Project Path="Kmila.Hardware.Tests/Kmila.Hardware.Tests.csproj" />
+  <Project Path="Kmila.Hardware/Kmila.Hardware.csproj" />
+</Solution>

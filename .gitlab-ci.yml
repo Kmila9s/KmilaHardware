@@ -1,0 +1,51 @@
+# CI for kmila-9s/KmilaHardware (vertiente hardware y circuitos, regla 37; plan HW-E1).
+# host: the .NET side (protocol, boards, bridge with Kmila's engine) against the siblings' main.
+# firmware: the protocol in C++ against the same conformance vectors, and both ESP32 variants built.
+# GHDL and yosys never enter the product; when the virtual FPGA needs them as an oracle they come from ci-templates.
+include:
+    - project: 'kmila-9s/ci-templates'
+      file: '/auto-merge.yml'
+    - project: 'kmila-9s/ci-templates'
+      file: '/commit-guard.yml'
+
+stages:
+    - test
+    - merge
+
+variables:
+    GIT_DEPTH: "20"
+
+host:
+    stage: test
+    image: mcr.microsoft.com/dotnet/sdk:10.0-noble
+    script:
+        # Siblings at the layout the ProjectReferences expect (../App/Kmila, ../<engine repo>), read only.
+        - rm -rf ../Parser ../LibraryCompiler ../Interpreter ../TimeMachine ../Debugger ../App
+        - for r in Parser LibraryCompiler Interpreter TimeMachine Debugger; do git clone --depth 20 "http://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}:8083/${CI_PROJECT_NAMESPACE}/$r.git" ../$r; done
+        - mkdir -p ../App && git clone --depth 20 "http://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}:8083/${CI_PROJECT_NAMESPACE}/Kmila.git" ../App/Kmila
+        - cd host
+        - dotnet build -c Release -p:TargetFrameworks=net10.0
+        # Each assertion says what was expected, what came and in which case (regla 25).
+        - dotnet test -c Release -p:TargetFrameworks=net10.0 --no-build
+
+firmware:
+    stage: test
+    image: python:3.13-slim
+    variables:
+        PLATFORMIO_CORE_DIR: "$CI_PROJECT_DIR/.platformio"
+    cache:
+        key: platformio-espressif32
+        paths:
+            - .platformio/
+    before_script:
+        - apt-get update -qq && apt-get install -y -qq --no-install-recommends g++ git > /dev/null
+        - pip install -q platformio
+    script:
+        - cd firmware
+        - pio test -e native
+        - pio run -e esp32dev_debug -e esp32dev_raw
+    artifacts:
+        paths:
+            - firmware/.pio/build/esp32dev_debug/firmware.bin
+            - firmware/.pio/build/esp32dev_raw/firmware.bin
+        expire_in: 2 weeks

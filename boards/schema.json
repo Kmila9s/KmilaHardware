@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gitlab.lab/kmila-9s/KmilaHardware/boards/schema.json",
+  "title": "Kmila board",
+  "description": "One board of the KmilaHardware catalog: its pins, what each can do, which must never be driven, and the parts mounted on it. Read by host/Kmila.Hardware/Boards/BoardModel.cs.",
+  "type": "object",
+  "required": ["id", "name", "mcu", "voltage", "pins"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$", "description": "Stable id; the file is boards/<id>.json and maps name it." },
+    "name": { "type": "string" },
+    "mcu": { "type": "string" },
+    "voltage": { "enum": [3.3, 5.0], "description": "Logic level in volts." },
+    "verified": { "type": "boolean", "default": false, "description": "True once checked against a real board." },
+    "verifiedNote": { "type": "string", "description": "With what and when it was checked, or what is missing." },
+    "firmware": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "platformio": { "type": "string", "description": "PlatformIO board id of its bridge firmware." } }
+    },
+    "pins": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["name", "number"],
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string", "description": "As printed on the board or its pinout (GPIO2, D13, GP25)." },
+          "number": { "type": "integer", "minimum": 0, "maximum": 255, "description": "The firmware's pin number." },
+          "caps": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": { "enum": ["in", "out", "pullup", "pulldown", "adc", "pwm"] }
+          },
+          "reserved": { "type": "string", "description": "Why it must never be driven; the host and the firmware both refuse it." },
+          "note": { "type": "string", "description": "A caution that does not forbid the pin." }
+        }
+      }
+    },
+    "onboard": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kind", "name", "pin"],
+        "additionalProperties": false,
+        "properties": {
+          "kind": { "enum": ["led", "button", "switch"], "description": "Same names as Kmila's Visual widgets (KvizWidgetKinds)." },
+          "name": { "type": "string" },
+          "pin": { "type": "string" },
+          "activeLow": { "type": "boolean", "default": false },
+          "note": { "type": "string" }
+        }
+      }
+    }
+  }
+}

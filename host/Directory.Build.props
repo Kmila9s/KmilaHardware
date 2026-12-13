@@ -1,0 +1,17 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <!-- The engine and Kmila.Shared are siblings (../../App/Kmila, ../../Interpreter, …), read from this stream's own
+         tree (rule 37). Build with -p:TargetFrameworks=net10.0 so Kmila.Shared does not pull its MAUI targets. -->
+    <KmilaAppDir>$(MSBuildThisFileDirectory)../../App/Kmila/</KmilaAppDir>
+    <!-- Culture-independent by construction (rule M7): no host code reads the OS culture. -->
+    <AnalysisLevel>latest</AnalysisLevel>
+    <WarningsAsErrors>$(WarningsAsErrors);CA1304;CA1305;CA1309;CA1310;CA1311</WarningsAsErrors>
+  </PropertyGroup>
+</Project>

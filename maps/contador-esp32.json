@@ -1,0 +1,11 @@
+{
+  "board": "esp32-devkitc",
+  "bindings": [
+    { "port": "q[0]", "pin": "GPIO2",  "dir": "out" },
+    { "port": "q[1]", "pin": "GPIO4",  "dir": "out" },
+    { "port": "q[2]", "pin": "GPIO16", "dir": "out" },
+    { "port": "q[3]", "pin": "GPIO17", "dir": "out" },
+    { "port": "rst",  "pin": "GPIO0",  "dir": "in", "activeLow": true, "pull": "up" },
+    { "port": "en",   "pin": "GPIO13", "dir": "in", "pull": "up" }
+  ]
+}
