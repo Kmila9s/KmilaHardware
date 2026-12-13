@@ -31,11 +31,15 @@ public sealed record BridgeSummary(TimeSpan Elapsed, ulong Ticks, long WritesSen
 /// <param name="Waited">How long it waited in all.</param>
 /// <param name="Lost">Edges of a pin source that came with the window full.</param>
 /// <param name="RequestedHz">The timer's frequency asked for (null for a pin source).</param>
-/// <param name="MeasuredHz">Cycles per second by the board's own clock, waits included (null with too few reports).</param>
+/// <param name="MeasuredHz">Cycles per second by the board's own clock, waits included: the pace the design really had (null with too few reports).</param>
 /// <param name="DesignHz">The frequency the design was written for (the map's designHz), or null.</param>
+/// <param name="Span">Board time between its first and last announcement.</param>
 public sealed record ClockSummary(string Port, uint Issued, uint Applied, uint Waits, TimeSpan Waited, uint Lost,
-    double? RequestedHz, double? MeasuredHz, double? DesignHz)
+    double? RequestedHz, double? MeasuredHz, double? DesignHz, TimeSpan Span)
 {
+    /// <summary>The timer's own frequency: cycles per second of board time not spent waiting for the PC (null for a pin, or with too few reports).</summary>
+    public double? TimerHz => RequestedHz is not null && Span > Waited && Issued > 0 ? Issued / (Span - Waited).TotalSeconds : null;
+
     /// <summary>Seconds one second of the design takes here (designHz ÷ measured Hz), or null.</summary>
     public double? SecondsPerDesignSecond => DesignHz is { } d && MeasuredHz is { } m && m > 0 ? d / m : null;
 }
@@ -222,13 +226,15 @@ public sealed class BridgeRunner
             coordinator.OnEnded += message => ending.TrySetResult($"the design ended: {message}");
             session.Faulted += fault => ending.TrySetException(fault);
 
+            // The stop only interrupts the wait between writes: a write already taken from the queue is always sent, or
+            // the board would miss a state the design had (the final flush below cannot send it again).
             async Task PumpOutputsAsync(CancellationToken token)
             {
                 await foreach (var _ in outputsChanged.Reader.ReadAllAsync(token).ConfigureAwait(false))
                 {
                     while (outputs.Take() is { } changes)
                     {
-                        await session.WriteAsync(changes, token).ConfigureAwait(false);
+                        await session.WriteAsync(changes, CancellationToken.None).ConfigureAwait(false);
                         writes++;
                         _options.Wrote?.Invoke(changes);
                     }
@@ -275,9 +281,9 @@ public sealed class BridgeRunner
                     foreach (var f in feeders)
                     {
                         if (f.TakeDigits() is { } digits)
-                            await session.DisplayDigitsAsync(f.Id, 0, digits, token).ConfigureAwait(false);
+                            await session.DisplayDigitsAsync(f.Id, 0, digits, CancellationToken.None).ConfigureAwait(false);
                         for (var states = f.TakeFeed(); states.Count > 0; states = f.TakeFeed())
-                            await session.DisplayFeedAsync(f.Id, states, token).ConfigureAwait(false);
+                            await session.DisplayFeedAsync(f.Id, states, CancellationToken.None).ConfigureAwait(false);
                     }
                 }
             }
@@ -423,15 +429,16 @@ public sealed class BridgeRunner
     {
         var (first, last) = gate.Reports;
         double? measured = null;
+        uint micros = 0;
         if (first is not null && last is not null && last.Issued > first.Issued)
         {
-            uint micros = last.TimestampMicros - first.TimestampMicros; // unsigned: the board's clock wraps every 71 min
+            micros = last.TimestampMicros - first.TimestampMicros; // unsigned: the board's clock wraps every 71 min
             if (micros > 0)
                 measured = (last.Issued - first.Issued) / (micros / 1e6);
         }
         return new ClockSummary(clock.Port, gate.Issued, gate.Applied, last?.Waits ?? 0,
             TimeSpan.FromTicks((long)(last?.WaitedMicros ?? 0) * 10), last?.Lost ?? 0,
-            clock.Source == ClockKind.Timer ? clock.EffectiveHz : null, measured, clock.DesignHz);
+            clock.Source == ClockKind.Timer ? clock.EffectiveHz : null, measured, clock.DesignHz, TimeSpan.FromTicks(micros * 10L));
     }
 
     /// <summary>A std_logic or bit read as a pin level: '1' and 'H' drive high; '0', 'L', 'U', 'X', 'Z', '-' and '' drive low.</summary>

@@ -154,7 +154,9 @@ public static class Program
         if (summary.Clock is { } c)
         {
             string measured = c.MeasuredHz is { } hz ? $"la placa dio {hz:0.##} Hz" : "la placa no anunció ciclos suficientes para medir su frecuencia";
-            string asked = c.RequestedHz is { } want ? $" (pedidos {want:0.###})" : "";
+            string asked = c.RequestedHz is { } want
+                ? $" (pedidos {want:0.###}{(c.Waits > 0 && c.TimerHz is { } timer ? $"; su temporizador, sin las esperas, {timer:0.##}" : "")})"
+                : "";
             Console.WriteLine($"reloj de la placa en {c.Port}: {measured}{asked}; Kmila aplicó {c.Applied} de {c.Issued} ciclos; " +
                               $"esperó a la PC {c.Waits} {(c.Waits == 1 ? "vez" : "veces")} ({c.Waited.TotalMilliseconds:0} ms)" +
                               (c.Lost > 0 ? $"; {c.Lost} flancos perdidos (el pin dio más ciclos de los que la PC alcanzó a aplicar)." : "."));
