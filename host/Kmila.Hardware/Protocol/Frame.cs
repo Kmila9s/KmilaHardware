@@ -2,7 +2,7 @@ using System.Globalization;
 
 namespace Kmila.Hardware.Protocol;
 
-/// <summary>Message types of protocol v0 (docs/PROTOCOLO.md).</summary>
+/// <summary>Message types of protocol v0, revisions 0 and 1 (docs/PROTOCOLO.md).</summary>
 public enum MessageType : byte
 {
     Hello = 0x01,
@@ -10,12 +10,28 @@ public enum MessageType : byte
     Write = 0x03,
     Reset = 0x04,
     Ping = 0x05,
+    /// <summary>Revision 1: start the board clock.</summary>
+    ClockStart = 0x06,
+    /// <summary>Revision 1: the cycles the host has applied.</summary>
+    ClockDone = 0x07,
+    /// <summary>Revision 1: stop the board clock.</summary>
+    ClockStop = 0x08,
+    /// <summary>Revision 1: wire a 7-segment display.</summary>
+    DisplayConfig = 0x09,
+    /// <summary>Revision 1: segments of some digits.</summary>
+    DisplayDigits = 0x0A,
+    /// <summary>Revision 1: what a multiplexed design drives, cycle by cycle.</summary>
+    DisplayFeed = 0x0B,
     HelloReply = 0x81,
     Ack = 0x82,
     Input = 0x83,
     Log = 0x84,
     Stats = 0x85,
     Pong = 0x86,
+    /// <summary>Revision 1: the board clock's counters.</summary>
+    Clock = 0x87,
+    /// <summary>Revision 1, debug variant: one scan round read from the display's pads.</summary>
+    DisplayTrace = 0x88,
 }
 
 /// <summary>The status a board answers in an <see cref="MessageType.Ack"/> (docs/PROTOCOLO.md, «Estados»).</summary>
@@ -29,6 +45,14 @@ public enum AckStatus : byte
     PinNotOutput = 5,
     VersionMismatch = 6,
     BadArgument = 7,
+    /// <summary>Revision 1: the pin is already used by the clock, a display or CONFIG_PIN.</summary>
+    PinInUse = 8,
+    /// <summary>Revision 1: the frequency is outside the range the board announced.</summary>
+    BadFrequency = 9,
+    /// <summary>Revision 1: CLOCK_START while the clock runs.</summary>
+    ClockRunning = 10,
+    /// <summary>Revision 1: the board or its variant does not have that function.</summary>
+    NotSupported = 11,
 }
 
 /// <summary>Pin modes of <see cref="MessageType.ConfigPin"/>.</summary>

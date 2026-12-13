@@ -1,0 +1,7 @@
+{
+  "name": "kmila_clock",
+  "version": "0.2.0",
+  "description": "Board clock: issues the design's cycles within a window of the host (docs/PROTOCOLO.md, Reloj de la placa)",
+  "frameworks": "*",
+  "platforms": "*"
+}
