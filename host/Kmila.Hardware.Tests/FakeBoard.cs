@@ -289,6 +289,13 @@ internal sealed class FakeBoard
         }
     }
 
+    /// <summary>A copy of display <paramref name="id"/>'s DISPLAY_FEED states taken under the board's lock.</summary>
+    public List<(byte Segments, byte Selected)> FeedSnapshot(byte id)
+    {
+        lock (_gate)
+            return DisplayFeeds.TryGetValue(id, out var feeds) ? [.. feeds] : [];
+    }
+
     /// <summary>A copy of <see cref="History"/> taken under the board's lock.</summary>
     public List<(byte Pin, bool High)> HistorySnapshot()
     {
@@ -359,10 +366,26 @@ internal sealed class FakeBoard
         if (status != AckStatus.Ok)
             return;
         await ReportAsync(force: true).ConfigureAwait(false);
+        var cts = _timer = new CancellationTokenSource();
         if (source == ClockSource.Timer)
-        {
-            var cts = _timer = new CancellationTokenSource();
             _ = Task.Run(() => RunTimerAsync(cts.Token));
+        _ = Task.Run(() => PollReportsAsync(cts.Token));
+    }
+
+    // The firmware's loop() checks every pass whether a CLOCK is due (20 ms, half a window, the heartbeat).
+    private async Task PollReportsAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                await Task.Delay(5, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            await ReportAsync(force: false).ConfigureAwait(false);
         }
     }
 
