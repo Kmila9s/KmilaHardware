@@ -4,8 +4,8 @@
   "name": "ESP32 DevKit (WROOM-32)",
   "mcu": "ESP32",
   "voltage": 3.3,
-  "verified": false,
-  "verifiedNote": "2026-12-12, placa del homelab (10.0.0.3, /dev/ttyUSB0): esptool identifica ESP32-D0WD-V3 rev. 3.1, cristal 40 MHz, flash 4 MB (fabricante 0x5e, dispositivo 0x4016), sin PSRAM (módulo WROOM-32), puente USB CP2102 (flashear a 115200: el stub falla a 460800). El firmware de puente saluda (debug, protocolo v0, ida y vuelta 14.9 ms) y corre el contador por GPIO2/4/16/17 con entradas GPIO0/13. Falta confirmar a la vista el LED de GPIO2 y el botón BOOT; hasta entonces verified=false.",
+  "verified": true,
+  "verifiedNote": "2026-12-12/13, placa del homelab (10.0.0.3, /dev/ttyUSB0): esptool identifica ESP32-D0WD-V3 rev. 3.1, cristal 40 MHz, flash 4 MB (fabricante 0x5e, dispositivo 0x4016), sin PSRAM (módulo WROOM-32), puente USB CP2102 (flashear a 115200: el stub falla a 460800). El firmware de puente saluda (debug y raw, protocolo v0) y corre el contador por GPIO2/4/16/17 con entradas GPIO0/13. El usuario confirmó a la vista (2026-12-13) que el LED de GPIO2 parpadea durante la corrida y que la placa trae dos botones: BOOT (GPIO0) y EN/RST. EN no es un GPIO: reinicia el chip, lo que cierra la sesión del puente.",
   "firmware": {
     "platformio": "esp32dev"
   },
@@ -370,14 +370,14 @@
       "name": "BOOT",
       "pin": "GPIO0",
       "activeLow": true,
-      "note": "botón a tierra; el pin tiene pull-up interno"
+      "note": "botón a tierra; el pin tiene pull-up interno. El otro botón de la placa, EN/RST, no es un GPIO: reinicia el chip"
     },
     {
       "kind": "led",
       "name": "LED",
       "pin": "GPIO2",
       "activeLow": false,
-      "note": "en la DOIT DevKit V1 y clones; la DevKitC oficial de Espressif no trae LED de usuario"
+      "note": "confirmado en esta placa (clon DOIT DevKit V1); la DevKitC oficial de Espressif no trae LED de usuario"
     }
   ]
 }
