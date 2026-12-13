@@ -149,7 +149,8 @@ public static class Program
             limit.CancelAfter(TimeSpan.FromSeconds(s));
         var summary = await runner.RunAsync(session, limit.Token);
         Console.WriteLine($"fin: {summary.Ending}. {summary.Elapsed.TotalSeconds:0.0} s, {summary.Ticks} ticks, " +
-                          $"{summary.WritesSent} escrituras a la placa, {summary.InputEdges} flancos de entrada.");
+                          $"{summary.WritesSent} escrituras a la placa, {summary.InputEdges} flancos de entrada" +
+                          (summary.OutputStatesMerged > 0 ? $", {summary.OutputStatesMerged} estados de salida fusionados porque el enlace no alcanzó." : "."));
         if (summary.Clock is { } c)
         {
             string measured = c.MeasuredHz is { } hz ? $"la placa dio {hz:0.##} Hz" : "la placa no anunció ciclos suficientes para medir su frecuencia";

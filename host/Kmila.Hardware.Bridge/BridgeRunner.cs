@@ -19,6 +19,8 @@ public sealed record BridgeSummary(TimeSpan Elapsed, ulong Ticks, long WritesSen
     public long DisplayChanges { get; init; }
     /// <summary>States of multiplexed displays merged away because the link could not keep up.</summary>
     public long DisplayStatesMerged { get; init; }
+    /// <summary>Output states merged into a later write because the link could not keep up.</summary>
+    public long OutputStatesMerged { get; init; }
 }
 
 /// <summary>What the board clock did (counts from the board, applied from the host).</summary>
@@ -174,6 +176,7 @@ public sealed class BridgeRunner
         session.DisplayTrace += OnTrace;
 
         var feeders = new List<DisplayFeeder>();
+        var outputs = new OutputSampler(_outputs, coordinator.LatestSlicedValue, coordinator.LatestPortValue);
         var ending = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         long writes = 0;
         bool clockStarted = false;
@@ -203,45 +206,31 @@ public sealed class BridgeRunner
                     $"{d.RefreshHz} scans/s, flags {config.Flags}");
             }
 
-            var frames = Channel.CreateBounded<ulong>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
+            var outputsChanged = Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite, SingleReader = true });
             var displayChanged = Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite, SingleReader = true });
             coordinator.OnFrame += tick =>
             {
                 if (gate is not null)
                     coordinator.CustomTickDelayMs = gate.OnFrame(tick);
+                if (outputs.Sample())
+                    outputsChanged.Writer.TryWrite(true);
                 foreach (var f in feeders)
                     if (f.Sample())
                         displayChanged.Writer.TryWrite(true);
-                frames.Writer.TryWrite(tick);
             };
             coordinator.OnError += message => ending.TrySetException(new BridgeException($"{_design.Path}: the simulation stopped: {message}"));
             coordinator.OnEnded += message => ending.TrySetResult($"the design ended: {message}");
             session.Faulted += fault => ending.TrySetException(fault);
 
-            var last = new Dictionary<byte, bool>();
-            foreach (var (b, pin) in _outputs)
-                last[pin] = b.ActiveLow;
-
             async Task PumpOutputsAsync(CancellationToken token)
             {
-                var changes = new List<(byte Pin, bool High)>(_outputs.Count);
-                await foreach (var _ in frames.Reader.ReadAllAsync(token).ConfigureAwait(false))
+                await foreach (var _ in outputsChanged.Reader.ReadAllAsync(token).ConfigureAwait(false))
                 {
-                    changes.Clear();
-                    foreach (var (b, pin) in _outputs)
-                    {
-                        bool high = IsLogicHigh(coordinator.LatestSlicedValue(b.Port)) ^ b.ActiveLow;
-                        if (last[pin] != high)
-                        {
-                            last[pin] = high;
-                            changes.Add((pin, high));
-                        }
-                    }
-                    if (changes.Count > 0)
+                    while (outputs.Take() is { } changes)
                     {
                         await session.WriteAsync(changes, token).ConfigureAwait(false);
                         writes++;
-                        _options.Wrote?.Invoke([.. changes]);
+                        _options.Wrote?.Invoke(changes);
                     }
                 }
             }
@@ -325,6 +314,7 @@ public sealed class BridgeRunner
             if (clockStarted && session.Fault is null)
                 await StopClockAsync(session, gate!, coordinator, log).ConfigureAwait(false);
             coordinator.Stop();
+            await coordinator.WaitForStopAsync().ConfigureAwait(false);
             await stop.CancelAsync().ConfigureAwait(false);
             try
             {
@@ -341,6 +331,30 @@ public sealed class BridgeRunner
             }
             if (session.Fault is null)
             {
+                try
+                {
+                    // The last state the design reached goes to the board too (the pumps may have stopped before it).
+                    outputs.Sample();
+                    while (outputs.Take() is { } changes)
+                    {
+                        await session.WriteAsync(changes, CancellationToken.None).ConfigureAwait(false);
+                        writes++;
+                        _options.Wrote?.Invoke(changes);
+                    }
+                    foreach (var f in feeders)
+                    {
+                        f.Sample();
+                        if (f.TakeDigits() is { } digits)
+                            await session.DisplayDigitsAsync(f.Id, 0, digits, CancellationToken.None).ConfigureAwait(false);
+                        for (var states = f.TakeFeed(); states.Count > 0; states = f.TakeFeed())
+                            await session.DisplayFeedAsync(f.Id, states, CancellationToken.None).ConfigureAwait(false);
+                    }
+                }
+                catch (BoardException ex)
+                {
+                    // Best effort: the board may not show the design's very last state; the reset below still runs.
+                    log($"could not send the design's last state to the board: {ex.Message}");
+                }
                 try
                 {
                     await session.ResetAsync(_options.Timeout, CancellationToken.None).ConfigureAwait(false);
@@ -362,6 +376,7 @@ public sealed class BridgeRunner
             Clock = gate is null ? null : Summarize(clock!, gate),
             DisplayChanges = feeders.Sum(f => f.Changes),
             DisplayStatesMerged = feeders.Sum(f => f.Merged),
+            OutputStatesMerged = outputs.Merged,
         };
     }
 
@@ -383,6 +398,10 @@ public sealed class BridgeRunner
         var waited = Stopwatch.StartNew();
         while (coordinator.IsRunning && gate.Applied < gate.Issued && waited.Elapsed < CatchUpLimit)
             await Task.Delay(5, CancellationToken.None).ConfigureAwait(false);
+        // The last edge reaches the design on the tick after it was written: let that tick run.
+        ulong landed = coordinator.CurrentTick + 2;
+        while (coordinator.IsRunning && coordinator.CurrentTick < landed && waited.Elapsed < CatchUpLimit)
+            await Task.Delay(1, CancellationToken.None).ConfigureAwait(false);
         if (gate.Applied < gate.Issued)
             log($"the board issued {gate.Issued} cycles and Kmila applied {gate.Applied}: " +
                 (coordinator.IsRunning ? $"the engine did not catch up within {CatchUpLimit.TotalSeconds:0} s." : "the simulation had already stopped."));
