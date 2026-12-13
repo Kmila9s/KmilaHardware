@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Threading.Channels;
 using Kmila.Hardware.Boards;
 using Kmila.Hardware.Protocol;
@@ -10,27 +11,65 @@ namespace Kmila.Hardware.Bridge;
 public sealed class BridgeException(string message, Exception? inner = null) : Exception(message, inner);
 
 /// <summary>How a bridge run ended, and what it did.</summary>
-public sealed record BridgeSummary(TimeSpan Elapsed, ulong Ticks, long WritesSent, long InputEdges, string Ending);
+public sealed record BridgeSummary(TimeSpan Elapsed, ulong Ticks, long WritesSent, long InputEdges, string Ending)
+{
+    /// <summary>The board clock's account; null with the PC clock.</summary>
+    public ClockSummary? Clock { get; init; }
+    /// <summary>Changes of the design shown on the displays.</summary>
+    public long DisplayChanges { get; init; }
+    /// <summary>States of multiplexed displays merged away because the link could not keep up.</summary>
+    public long DisplayStatesMerged { get; init; }
+}
+
+/// <summary>What the board clock did (counts from the board, applied from the host).</summary>
+/// <param name="Port">The design's clock input.</param>
+/// <param name="Issued">Cycles the board issued.</param>
+/// <param name="Applied">Cycles Kmila applied.</param>
+/// <param name="Waits">Times the board's timer waited for the PC.</param>
+/// <param name="Waited">How long it waited in all.</param>
+/// <param name="Lost">Edges of a pin source that came with the window full.</param>
+/// <param name="RequestedHz">The timer's frequency asked for (null for a pin source).</param>
+/// <param name="MeasuredHz">Cycles per second by the board's own clock, waits included (null with too few reports).</param>
+/// <param name="DesignHz">The frequency the design was written for (the map's designHz), or null.</param>
+public sealed record ClockSummary(string Port, uint Issued, uint Applied, uint Waits, TimeSpan Waited, uint Lost,
+    double? RequestedHz, double? MeasuredHz, double? DesignHz)
+{
+    /// <summary>Seconds one second of the design takes here (designHz ÷ measured Hz), or null.</summary>
+    public double? SecondsPerDesignSecond => DesignHz is { } d && MeasuredHz is { } m && m > 0 ? d / m : null;
+}
 
 /// <summary>Options of a bridge run.</summary>
 public sealed record BridgeOptions
 {
-    /// <summary>Delay per engine tick in ms (0: as fast as the engine goes). Null: Visual mode's normal speed.</summary>
+    /// <summary>Delay per engine tick in ms (0: as fast as the engine goes). Null: Visual mode's normal speed. Not with <see cref="Clock"/>.</summary>
     public int? TickDelayMs { get; init; }
+    /// <summary>The board clock (D-HW12); null: the PC clock (Visual mode's auto-clock).</summary>
+    public MapClock? Clock { get; init; }
     /// <summary>How long to wait for the board's answers.</summary>
     public TimeSpan Timeout { get; init; } = TimeSpan.FromSeconds(3);
     /// <summary>Lines for the person (configuration, logs of a debug board, dropped bytes).</summary>
     public Action<string>? Log { get; init; }
     /// <summary>Each set of pin levels sent to the board (only the pins that changed), after the board took it.</summary>
     public Action<IReadOnlyList<(byte Pin, bool High)>>? Wrote { get; init; }
+    /// <summary>Each announcement of the board clock, as it arrives.</summary>
+    public Action<ClockReport>? ClockAnnounced { get; init; }
+    /// <summary>Each scan round a debug board read back from a display's pads (maps with "trace": true).</summary>
+    public Action<DisplayTrace>? DisplayTraced { get; init; }
 }
 
 /// <summary>
 /// M-Puente: runs a design in Kmila's engine (<see cref="VisualRunCoordinator"/>, consumed as Visual mode uses it)
-/// and makes a board its hands and eyes: mapped outputs drive pins, mapped input pins feed ports.
+/// and makes a board its hands and eyes: mapped outputs drive pins, mapped input pins feed ports, the board's clock
+/// sets the pace (<see cref="BoardClockGate"/>), and the board scans 7-segment displays (<see cref="DisplayFeeder"/>).
 /// </summary>
 public sealed class BridgeRunner
 {
+    /// <summary>The fewest time between two CLOCK_DONE while less than half the window is unanswered (docs/PROTOCOLO.md).</summary>
+    public static readonly TimeSpan ClockDoneInterval = TimeSpan.FromMilliseconds(20);
+
+    /// <summary>How long the engine may take to apply the cycles the board issued before it stopped.</summary>
+    public static readonly TimeSpan CatchUpLimit = TimeSpan.FromSeconds(2);
+
     private readonly LoadedDesign _design;
     private readonly BoardModel _board;
     private readonly PinMap _map;
@@ -42,12 +81,12 @@ public sealed class BridgeRunner
     {
         _design = design;
         _board = board;
-        _map = map;
         _options = options ?? new BridgeOptions();
-        var problems = map.Validate(board, design.Ports);
-        if (problems.Count > 0)
-            throw new BridgeException(
-                $"the map cannot drive {board.Name} with design '{design.Top}' ({design.Path}):\n  - " + string.Join("\n  - ", problems));
+        // The clock a run uses is the options' (kmila-board passes the map's, or the one --clock chose).
+        _map = map with { Clock = _options.Clock };
+        if (_options.Clock is not null && _options.TickDelayMs is not null)
+            throw new BridgeException("a tick delay and the board clock exclude each other: with the board clock the board sets the pace.");
+        EnsureUsable(design, board, _map);
         foreach (var b in map.Bindings)
         {
             byte pin = (byte)board.Pin(b.Pin)!.Number;
@@ -56,6 +95,15 @@ public sealed class BridgeRunner
             else
                 _inputsByPin[pin] = b;
         }
+    }
+
+    /// <summary>Throws, with every reason one per line, when <paramref name="map"/> cannot drive <paramref name="board"/> with <paramref name="design"/>.</summary>
+    public static void EnsureUsable(LoadedDesign design, BoardModel board, PinMap map)
+    {
+        var problems = map.Validate(board, design.Ports);
+        if (problems.Count > 0)
+            throw new BridgeException(
+                $"the map cannot drive {board.Name} with design '{design.Top}' ({design.Path}):\n  - " + string.Join("\n  - ", problems));
     }
 
     /// <summary>
@@ -80,13 +128,21 @@ public sealed class BridgeRunner
             log($"  {b.Port,-12} → {b.Pin} (output{(b.ActiveLow ? ", active low" : "")})");
         }
 
-        // Inputs are driven by the board: the auto-clock of Visual mode must not toggle them.
-        var driven = _inputsByPin.Values.Select(b => PinMap.SplitPort(b.Port).Name).Distinct(StringComparer.OrdinalIgnoreCase);
+        // Inputs are driven by the board: the auto-clock of Visual mode must not toggle them, nor the board's clock.
+        var clock = _map.Clock;
+        var driven = _inputsByPin.Values.Select(b => PinMap.SplitPort(b.Port).Name)
+            .Concat(clock is null ? [] : [clock.Port])
+            .Distinct(StringComparer.OrdinalIgnoreCase);
         using var coordinator = new VisualRunCoordinator(_design.Ir, ringCapacity: 64, userDrivenPorts: driven)
         {
             SourceName = _design.Path,
-            CustomTickDelayMs = _options.TickDelayMs,
+            CustomTickDelayMs = clock is null ? _options.TickDelayMs : BoardClockGate.IdleTickDelayMs,
         };
+
+        var applied = Channel.CreateBounded<uint>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
+        var gate = clock is null
+            ? null
+            : new BoardClockGate(clock.Port, coordinator.WriteInput) { AppliedChanged = n => applied.Writer.TryWrite(n) };
 
         long inputEdges = 0;
         void OnInput(InputEvent e)
@@ -97,93 +153,177 @@ public sealed class BridgeRunner
                 return;
             }
             Interlocked.Increment(ref inputEdges);
-            coordinator.WriteInput(b.Port, e.High ^ b.ActiveLow ? "1" : "0");
+            string value = e.High ^ b.ActiveLow ? "1" : "0";
+            if (gate is null)
+                coordinator.WriteInput(b.Port, value);
+            else
+                gate.Enqueue(e.Cycle, b.Port, value);
         }
         void OnLog(BoardLog l) => log($"[board] {l.Text}");
         void OnDropped(string why) => log($"[serial] {why}");
+        void OnClock(ClockReport r)
+        {
+            gate?.Announce(r);
+            _options.ClockAnnounced?.Invoke(r);
+        }
+        void OnTrace(DisplayTrace t) => _options.DisplayTraced?.Invoke(t);
         session.Input += OnInput;
         session.Log += OnLog;
         session.Dropped += OnDropped;
+        session.Clock += OnClock;
+        session.DisplayTrace += OnTrace;
 
-        foreach (var (pin, b) in _inputsByPin)
-        {
-            var mode = b.Pull switch { Pull.Up => PinMode.InputPullUp, Pull.Down => PinMode.InputPullDown, _ => PinMode.Input };
-            // The board answers a configured input with its current level (an INPUT message), so the design starts
-            // with the real value, not a guess.
-            await session.ConfigurePinAsync(pin, mode, false, _options.Timeout, ct).ConfigureAwait(false);
-            log($"  {b.Port,-12} ← {b.Pin} (input{(b.Pull == Pull.None ? "" : $", pull-{b.Pull.ToString().ToLowerInvariant()}")}{(b.ActiveLow ? ", active low" : "")})");
-        }
-
+        var feeders = new List<DisplayFeeder>();
         var ending = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var frames = Channel.CreateBounded<ulong>(new BoundedChannelOptions(1)
-        {
-            FullMode = BoundedChannelFullMode.DropOldest,
-            SingleReader = true,
-        });
-        coordinator.OnFrame += tick => frames.Writer.TryWrite(tick);
-        coordinator.OnError += message => ending.TrySetException(new BridgeException($"{_design.Path}: the simulation stopped: {message}"));
-        coordinator.OnEnded += message => ending.TrySetResult($"the design ended: {message}");
-        session.Faulted += fault => ending.TrySetException(fault);
-
         long writes = 0;
-        var last = new Dictionary<byte, bool>();
-        foreach (var (b, pin) in _outputs)
-            last[pin] = b.ActiveLow;
-
-        async Task PumpOutputsAsync(CancellationToken token)
-        {
-            var changes = new List<(byte Pin, bool High)>(_outputs.Count);
-            await foreach (var _ in frames.Reader.ReadAllAsync(token).ConfigureAwait(false))
-            {
-                changes.Clear();
-                foreach (var (b, pin) in _outputs)
-                {
-                    bool high = IsLogicHigh(coordinator.LatestSlicedValue(b.Port)) ^ b.ActiveLow;
-                    if (last[pin] != high)
-                    {
-                        last[pin] = high;
-                        changes.Add((pin, high));
-                    }
-                }
-                if (changes.Count > 0)
-                {
-                    await session.WriteAsync(changes, token).ConfigureAwait(false);
-                    writes++;
-                    _options.Wrote?.Invoke([.. changes]);
-                }
-            }
-        }
-
-        // The board returns every pin to input after 3 s without a frame (docs/PROTOCOLO.md): a design whose outputs do
-        // not change still keeps the session alive, and a host that dies leaves no pin driven.
-        async Task KeepAliveAsync(CancellationToken token)
-        {
-            while (!token.IsCancellationRequested)
-            {
-                await Task.Delay(TimeSpan.FromSeconds(1), token).ConfigureAwait(false);
-                await session.PingAsync(_options.Timeout, token).ConfigureAwait(false);
-            }
-        }
-
-        var started = System.Diagnostics.Stopwatch.StartNew();
+        bool clockStarted = false;
+        var started = Stopwatch.StartNew();
         // Not linked to ct: when the person stops the run, the pumps must not finish first and turn the stop into an
         // OperationCanceledException; they are cancelled below, once the ending is decided.
         using var stop = new CancellationTokenSource();
-        await coordinator.StartAsync().ConfigureAwait(false);
-        var pump = Task.WhenAll(
-            Task.Run(() => PumpOutputsAsync(stop.Token), CancellationToken.None),
-            Task.Run(() => KeepAliveAsync(stop.Token), CancellationToken.None));
+        Task pump = Task.CompletedTask;
         string endingText;
         try
         {
+            foreach (var (pin, b) in _inputsByPin)
+            {
+                var mode = b.Pull switch { Pull.Up => PinMode.InputPullUp, Pull.Down => PinMode.InputPullDown, _ => PinMode.Input };
+                // The board answers a configured input with its current level (an INPUT message), so the design starts
+                // with the real value, not a guess.
+                await session.ConfigurePinAsync(pin, mode, false, _options.Timeout, ct).ConfigureAwait(false);
+                log($"  {b.Port,-12} ← {b.Pin} (input{(b.Pull == Pull.None ? "" : $", pull-{b.Pull.ToString().ToLowerInvariant()}")}{(b.ActiveLow ? ", active low" : "")})");
+            }
+            for (int i = 0; i < _map.Displays.Count; i++)
+            {
+                var d = _map.Displays[i];
+                var config = DisplayFeeder.ConfigFor((byte)i, d, _board);
+                await session.ConfigureDisplayAsync(config, _options.Timeout, ct).ConfigureAwait(false);
+                feeders.Add(new DisplayFeeder((byte)i, d, coordinator.LatestSlicedValue, coordinator.LatestPortValue));
+                log($"  display #{i + 1}: {d.Type}, {d.Digits} digit(s), {d.Config.Mode}{(d.IsMux ? $" ({d.Config.Wiring}, persistence {(d.Config.Persistence ? "on" : "off")})" : "")}, " +
+                    $"{d.RefreshHz} scans/s, flags {config.Flags}");
+            }
+
+            var frames = Channel.CreateBounded<ulong>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
+            var displayChanged = Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite, SingleReader = true });
+            coordinator.OnFrame += tick =>
+            {
+                if (gate is not null)
+                    coordinator.CustomTickDelayMs = gate.OnFrame(tick);
+                foreach (var f in feeders)
+                    if (f.Sample())
+                        displayChanged.Writer.TryWrite(true);
+                frames.Writer.TryWrite(tick);
+            };
+            coordinator.OnError += message => ending.TrySetException(new BridgeException($"{_design.Path}: the simulation stopped: {message}"));
+            coordinator.OnEnded += message => ending.TrySetResult($"the design ended: {message}");
+            session.Faulted += fault => ending.TrySetException(fault);
+
+            var last = new Dictionary<byte, bool>();
+            foreach (var (b, pin) in _outputs)
+                last[pin] = b.ActiveLow;
+
+            async Task PumpOutputsAsync(CancellationToken token)
+            {
+                var changes = new List<(byte Pin, bool High)>(_outputs.Count);
+                await foreach (var _ in frames.Reader.ReadAllAsync(token).ConfigureAwait(false))
+                {
+                    changes.Clear();
+                    foreach (var (b, pin) in _outputs)
+                    {
+                        bool high = IsLogicHigh(coordinator.LatestSlicedValue(b.Port)) ^ b.ActiveLow;
+                        if (last[pin] != high)
+                        {
+                            last[pin] = high;
+                            changes.Add((pin, high));
+                        }
+                    }
+                    if (changes.Count > 0)
+                    {
+                        await session.WriteAsync(changes, token).ConfigureAwait(false);
+                        writes++;
+                        _options.Wrote?.Invoke([.. changes]);
+                    }
+                }
+            }
+
+            // The board returns every pin to input after 3 s without a frame (docs/PROTOCOLO.md): a design whose outputs
+            // do not change still keeps the session alive, and a host that dies leaves no pin driven.
+            async Task KeepAliveAsync(CancellationToken token)
+            {
+                while (!token.IsCancellationRequested)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(1), token).ConfigureAwait(false);
+                    await session.PingAsync(_options.Timeout, token).ConfigureAwait(false);
+                }
+            }
+
+            // Tells the board what the engine applied: at once when half the window is unanswered, else every 20 ms.
+            async Task PumpClockDoneAsync(CancellationToken token)
+            {
+                uint sent = 0;
+                uint halfWindow = Math.Max(1, clock!.Window / 2);
+                long lastSend = 0;
+                await foreach (var _ in applied.Reader.ReadAllAsync(token).ConfigureAwait(false))
+                {
+                    uint now = gate!.Applied;
+                    if (now - sent < halfWindow && Stopwatch.GetElapsedTime(lastSend) is var since && since < ClockDoneInterval)
+                    {
+                        await Task.Delay(ClockDoneInterval - since, token).ConfigureAwait(false);
+                        now = gate.Applied;
+                    }
+                    if (now == sent)
+                        continue;
+                    await session.ClockDoneAsync(now, token).ConfigureAwait(false);
+                    sent = now;
+                    lastSend = Stopwatch.GetTimestamp();
+                }
+            }
+
+            async Task PumpDisplaysAsync(CancellationToken token)
+            {
+                await foreach (var _ in displayChanged.Reader.ReadAllAsync(token).ConfigureAwait(false))
+                {
+                    foreach (var f in feeders)
+                    {
+                        if (f.TakeDigits() is { } digits)
+                            await session.DisplayDigitsAsync(f.Id, 0, digits, token).ConfigureAwait(false);
+                        for (var states = f.TakeFeed(); states.Count > 0; states = f.TakeFeed())
+                            await session.DisplayFeedAsync(f.Id, states, token).ConfigureAwait(false);
+                    }
+                }
+            }
+
+            await coordinator.StartAsync().ConfigureAwait(false);
+            var pumps = new List<Task>
+            {
+                Task.Run(() => PumpOutputsAsync(stop.Token), CancellationToken.None),
+                Task.Run(() => KeepAliveAsync(stop.Token), CancellationToken.None),
+            };
+            if (gate is not null)
+                pumps.Add(Task.Run(() => PumpClockDoneAsync(stop.Token), CancellationToken.None));
+            if (feeders.Count > 0)
+                pumps.Add(Task.Run(() => PumpDisplaysAsync(stop.Token), CancellationToken.None));
+            pump = Task.WhenAll(pumps);
+            if (clock is not null)
+            {
+                var start = ClockStartFor(clock);
+                await session.StartClockAsync(start, _options.Timeout, ct).ConfigureAwait(false);
+                clockStarted = true;
+                log(clock.Source == ClockKind.Timer
+                    ? $"  {clock.Port,-12} ← board timer at {clock.EffectiveHz:0.###} Hz (window {clock.Window} cycle(s){(clock.EchoPin is null ? "" : $", echo on {clock.EchoPin}")})"
+                    : $"  {clock.Port,-12} ← {clock.Pin} ({clock.Edge.ToString().ToLowerInvariant()} edges, debounce {clock.DebounceMs:0.#} ms, window {clock.Window} cycle(s))");
+            }
+
             var cancelled = Task.Delay(Timeout.Infinite, ct);
             var first = await Task.WhenAny(ending.Task, pump, cancelled).ConfigureAwait(false);
             if (first == pump)
-                await pump.ConfigureAwait(false); // surfaces the write or keep-alive failure
+                await pump.ConfigureAwait(false); // surfaces the write, keep-alive or display failure
             endingText = first == cancelled ? "stopped by the user" : await ending.Task.ConfigureAwait(false);
         }
         finally
         {
+            if (clockStarted && session.Fault is null)
+                await StopClockAsync(session, gate!, coordinator, log).ConfigureAwait(false);
             coordinator.Stop();
             await stop.CancelAsync().ConfigureAwait(false);
             try
@@ -192,16 +332,13 @@ public sealed class BridgeRunner
             }
             catch (OperationCanceledException)
             {
-                // The pump ends by cancellation once the run is over: expected.
+                // The pumps end by cancellation once the run is over: expected.
             }
             catch (BoardException ex)
             {
                 // Already reported as the run's ending when it caused it; logged here when it came during shutdown.
                 log($"while stopping: {ex.Message}");
             }
-            session.Input -= OnInput;
-            session.Log -= OnLog;
-            session.Dropped -= OnDropped;
             if (session.Fault is null)
             {
                 try
@@ -214,8 +351,68 @@ public sealed class BridgeRunner
                     log($"could not return the pins to inputs: {ex.Message}. Unplug the board or press its reset button.");
                 }
             }
+            session.Input -= OnInput;
+            session.Log -= OnLog;
+            session.Dropped -= OnDropped;
+            session.Clock -= OnClock;
+            session.DisplayTrace -= OnTrace;
         }
-        return new BridgeSummary(started.Elapsed, coordinator.CurrentTick, writes, Interlocked.Read(ref inputEdges), endingText);
+        return new BridgeSummary(started.Elapsed, coordinator.CurrentTick, writes, Interlocked.Read(ref inputEdges), endingText)
+        {
+            Clock = gate is null ? null : Summarize(clock!, gate),
+            DisplayChanges = feeders.Sum(f => f.Changes),
+            DisplayStatesMerged = feeders.Sum(f => f.Merged),
+        };
+    }
+
+    /// <summary>
+    /// Stops the board clock, then lets the engine apply what the board issued before it stopped, so the run ends with
+    /// every issued cycle applied (bounded by <see cref="CatchUpLimit"/>; a design that already ended applies no more).
+    /// </summary>
+    private async Task StopClockAsync(BoardSession session, BoardClockGate gate, VisualRunCoordinator coordinator, Action<string> log)
+    {
+        try
+        {
+            await session.StopClockAsync(_options.Timeout, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (BoardException ex)
+        {
+            log($"could not stop the board clock: {ex.Message}");
+            return;
+        }
+        var waited = Stopwatch.StartNew();
+        while (coordinator.IsRunning && gate.Applied < gate.Issued && waited.Elapsed < CatchUpLimit)
+            await Task.Delay(5, CancellationToken.None).ConfigureAwait(false);
+        if (gate.Applied < gate.Issued)
+            log($"the board issued {gate.Issued} cycles and Kmila applied {gate.Applied}: " +
+                (coordinator.IsRunning ? $"the engine did not catch up within {CatchUpLimit.TotalSeconds:0} s." : "the simulation had already stopped."));
+    }
+
+    /// <summary>The CLOCK_START of a map's clock on this board.</summary>
+    public ClockStart ClockStartFor(MapClock clock)
+    {
+        byte Pin(string? name) => name is null ? Messages.NoPin : (byte)_board.Pin(name)!.Number;
+        return clock.Source == ClockKind.Timer
+            ? new ClockStart(ClockSource.Timer, (uint)Math.Round(clock.EffectiveHz!.Value * 1000), Messages.NoPin, false, PinMode.Input,
+                0, clock.Window, Pin(clock.EchoPin))
+            : new ClockStart(ClockSource.Pin, 0, Pin(clock.Pin), clock.Edge == ClockEdge.Falling,
+                clock.Pull switch { Pull.Up => PinMode.InputPullUp, Pull.Down => PinMode.InputPullDown, _ => PinMode.Input },
+                (uint)Math.Round(clock.DebounceMs * 1000), clock.Window, Pin(clock.EchoPin));
+    }
+
+    private static ClockSummary Summarize(MapClock clock, BoardClockGate gate)
+    {
+        var (first, last) = gate.Reports;
+        double? measured = null;
+        if (first is not null && last is not null && last.Issued > first.Issued)
+        {
+            uint micros = last.TimestampMicros - first.TimestampMicros; // unsigned: the board's clock wraps every 71 min
+            if (micros > 0)
+                measured = (last.Issued - first.Issued) / (micros / 1e6);
+        }
+        return new ClockSummary(clock.Port, gate.Issued, gate.Applied, last?.Waits ?? 0,
+            TimeSpan.FromTicks((long)(last?.WaitedMicros ?? 0) * 10), last?.Lost ?? 0,
+            clock.Source == ClockKind.Timer ? clock.EffectiveHz : null, measured, clock.DesignHz);
     }
 
     /// <summary>A std_logic or bit read as a pin level: '1' and 'H' drive high; '0', 'L', 'U', 'X', 'Z', '-' and '' drive low.</summary>

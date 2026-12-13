@@ -44,11 +44,115 @@ public sealed record DesignPort(string Name, bool IsInput, bool IsOutput, int Wi
     public string IndexRange => Width == 1 && Low == High ? "a single bit" : $"bits {Low}…{High}";
 }
 
+/// <summary>Where the board clock comes from (map <c>clock.source</c>).</summary>
+public enum ClockKind
+{
+    /// <summary>The board's hardware timer at <see cref="MapClock.Hz"/>.</summary>
+    [JsonStringEnumMemberName("timer")] Timer,
+    /// <summary>Edges on <see cref="MapClock.Pin"/>: an oscillator, or a button to go cycle by cycle.</summary>
+    [JsonStringEnumMemberName("pin")] Pin,
+}
+
+/// <summary>Which edge of a clock pin counts as a cycle.</summary>
+public enum ClockEdge
+{
+    [JsonStringEnumMemberName("rising")] Rising,
+    [JsonStringEnumMemberName("falling")] Falling,
+}
+
+/// <summary>
+/// The board clock of a map (<c>"clock": {…}</c>): the board issues the design's cycles and Kmila runs one per cycle
+/// (decision D-HW12). The design is simulated as written: <see cref="DesignHz"/> only says how much slower than its
+/// original board it runs here.
+/// </summary>
+public sealed record MapClock
+{
+    /// <summary>The board clock's frequency when nobody chooses one: Visual mode's normal speed (D-HW13).</summary>
+    public const double DefaultHz = 4;
+    /// <summary>How far behind the board the host may fall before the board waits (timer) or loses edges (pin).</summary>
+    public const double DefaultMaxLagMs = 100;
+
+    /// <summary>The design's clock input (one bit).</summary>
+    public required string Port { get; init; }
+    public ClockKind Source { get; init; } = ClockKind.Timer;
+    /// <summary>Timer: its frequency (default <see cref="DefaultHz"/>). Pin: the expected frequency, which sizes the window.</summary>
+    public double? Hz { get; init; }
+    /// <summary>Pin source: the board pin.</summary>
+    public string? Pin { get; init; }
+    public ClockEdge Edge { get; init; } = ClockEdge.Rising;
+    public Pull Pull { get; init; } = Pull.None;
+    /// <summary>Pin source: how long a level must hold to count (a button bounces; an oscillator needs 0).</summary>
+    public double DebounceMs { get; init; }
+    public double MaxLagMs { get; init; } = DefaultMaxLagMs;
+    /// <summary>An output pin that copies the clock (an LED to see it, or a probe).</summary>
+    public string? EchoPin { get; init; }
+    /// <summary>The frequency the design was written for (its original board), for the honest scale in the summary.</summary>
+    public double? DesignHz { get; init; }
+
+    /// <summary>The timer's frequency, or the pin's expected one (null when a pin source gives none).</summary>
+    [JsonIgnore] public double? EffectiveHz => Source == ClockKind.Timer ? Hz ?? DefaultHz : Hz;
+
+    /// <summary>Cycles the board may run ahead of the host: max(1, f × maxLag); 1 for a pin without an expected frequency.</summary>
+    [JsonIgnore] public uint Window => EffectiveHz is { } f && f > 0 && MaxLagMs > 0
+        ? (uint)Math.Clamp(Math.Ceiling(f * MaxLagMs / 1000.0), 1, uint.MaxValue)
+        : 1;
+}
+
+/// <summary>
+/// A 7-segment display of a map (<c>"displays": [{…}]</c>). <see cref="Type"/>, <see cref="Config"/> and
+/// <see cref="Bindings"/> are those of Visual mode's widgets (<c>seven-seg</c>, <c>seven-seg-bank</c> in a .kviz file),
+/// so a component can be copied as is; the rest says where the physical display is wired.
+/// </summary>
+public sealed record MapDisplay
+{
+    public required string Type { get; init; }
+    public DisplayWidgetConfig Config { get; init; } = new();
+    /// <summary>Widget pin (a…g, dp, an0…, seg, sel, value, d0_a…) → the design's port or bits.</summary>
+    public IReadOnlyDictionary<string, string> Bindings { get; init; } = new Dictionary<string, string>();
+    /// <summary>Board pins of segments a…g, and optionally dp (7 or 8 names).</summary>
+    public IReadOnlyList<string> SegmentPins { get; init; } = [];
+    /// <summary>Board pin of each digit's common, digit 0 first (none for a single digit with its common tied).</summary>
+    public IReadOnlyList<string> DigitPins { get; init; } = [];
+    /// <summary>The physical display lights a segment with a low pin; default: as the design's <c>polarity</c>.</summary>
+    public bool? SegmentsActiveLow { get; init; }
+    /// <summary>The physical display selects a digit with a low pin; default: as the design's <c>selectActiveLow</c>.</summary>
+    public bool? DigitsActiveLow { get; init; }
+    /// <summary>Full scans per second of the board.</summary>
+    public int RefreshHz { get; init; } = 100;
+    /// <summary>Debug variant: the board reads its pads back and reports the scan (DISPLAY_TRACE).</summary>
+    public bool Trace { get; init; }
+
+    [JsonIgnore] public bool IsBank => string.Equals(Type, "seven-seg-bank", StringComparison.Ordinal);
+    [JsonIgnore] public int Digits => IsBank ? Config.Digits : 1;
+    [JsonIgnore] public bool IsMux => IsBank && Config.Mode == "mux";
+    [JsonIgnore] public bool DesignSegmentsActiveLow => Config.Polarity == "anode";
+}
+
+/// <summary>The widget's <c>config</c> keys that matter to a board (same names and defaults as Visual mode's).</summary>
+public sealed record DisplayWidgetConfig
+{
+    public int Digits { get; init; } = 4;
+    /// <summary>raw | hex | dec | mux.</summary>
+    public string Mode { get; init; } = "raw";
+    /// <summary>mux only: packed (seg + sel) | explicit (a…g + an0…).</summary>
+    public string Wiring { get; init; } = "packed";
+    /// <summary>cathode: a segment is lit by '1'; anode: by '0' (raw and mux).</summary>
+    public string Polarity { get; init; } = "cathode";
+    /// <summary>mux only: a digit is selected by '0'.</summary>
+    public bool SelectActiveLow { get; init; } = true;
+    /// <summary>mux only: a digit keeps what it last showed while the design selects the others.</summary>
+    public bool Persistence { get; init; } = true;
+}
+
 /// <summary>A map file (maps/*.json): which board, and the bindings.</summary>
 public sealed record PinMap
 {
     public required string Board { get; init; }
     public required IReadOnlyList<PinBinding> Bindings { get; init; }
+    /// <summary>The board clock (D-HW12); null when the map does not choose one (kmila-board decides, D-HW13).</summary>
+    public MapClock? Clock { get; init; }
+    /// <summary>7-segment displays the board scans itself (docs/PROTOCOLO.md, «Displays»).</summary>
+    public IReadOnlyList<MapDisplay> Displays { get; init; } = [];
 
     /// <summary>The file it was read from (for messages).</summary>
     [JsonIgnore] public string Source { get; init; } = "<map>";
@@ -71,64 +175,8 @@ public sealed record PinMap
     /// Every reason this map cannot drive <paramref name="board"/> with <paramref name="ports"/>, one line each, naming
     /// the map file, the binding, the port, the pin and why (rule 25). Empty when the map is usable.
     /// </summary>
-    public IReadOnlyList<string> Validate(BoardModel board, IReadOnlyList<DesignPort> ports)
-    {
-        var problems = new List<string>();
-        if (!string.Equals(Board, board.Id, StringComparison.OrdinalIgnoreCase))
-            problems.Add($"{Source}: the map is for board '{Board}' but the session uses '{board.Id}'.");
-        var usedPins = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        var drivenPorts = new Dictionary<string, int>(StringComparer.Ordinal);
-        for (int i = 0; i < Bindings.Count; i++)
-        {
-            var b = Bindings[i];
-            string at = $"{Source}: binding #{i + 1} ({b.Port} → {b.Pin})";
-            var (portName, bit) = SplitPort(b.Port);
-            var port = ports.FirstOrDefault(p => string.Equals(p.Name, portName, StringComparison.OrdinalIgnoreCase));
-            if (port is null)
-                problems.Add($"{at}: the design has no port '{portName}'; its ports are {string.Join(", ", ports.Select(p => p.Name))}.");
-            else
-            {
-                if (bit == -1)
-                    problems.Add($"{at}: '{b.Port}' does not select one bit; a pin carries one, so write {port.Name}[n] with n in {port.IndexRange}.");
-                else if (bit is { } k && (k < port.Low || k > port.High || port.Width == 1))
-                    problems.Add($"{at}: port '{port.Name}' has {port.IndexRange}; bit {k} does not exist.");
-                if (bit is null && port.Width != 1)
-                    problems.Add($"{at}: port '{port.Name}' has {port.Width} bits; a pin carries one, so name the bit ({port.Name}[{port.Low}]…{port.Name}[{port.High}]).");
-                if (b.Dir == BindingDirection.Out && !port.IsOutput)
-                    problems.Add($"{at}: 'out' drives a board pin from the design, but '{port.Name}' is an input of the design; use \"dir\": \"in\".");
-                if (b.Dir == BindingDirection.In && !port.IsInput)
-                    problems.Add($"{at}: 'in' feeds the design from a board pin, but '{port.Name}' is an output of the design; use \"dir\": \"out\".");
-                if (b.Dir == BindingDirection.In && drivenPorts.TryGetValue(b.Port, out int first))
-                    problems.Add($"{at}: '{b.Port}' is already fed by binding #{first}; one input bit has one source.");
-                else if (b.Dir == BindingDirection.In)
-                    drivenPorts[b.Port] = i + 1;
-            }
-
-            var pin = board.Pin(b.Pin);
-            if (pin is null)
-            {
-                problems.Add($"{at}: board '{board.Id}' has no pin '{b.Pin}' (boards/{board.Id}.json).");
-                continue;
-            }
-            if (pin.Reserved is { } why)
-                problems.Add($"{at}: pin {pin.Name} is reserved on {board.Name}: {why}.");
-            else if (b.Dir == BindingDirection.Out && !pin.Can(PinCapability.Out))
-                problems.Add($"{at}: pin {pin.Name} of {board.Name} cannot be an output ({DescribeCaps(pin)}).");
-            else if (b.Dir == BindingDirection.In && !pin.Can(PinCapability.In))
-                problems.Add($"{at}: pin {pin.Name} of {board.Name} cannot be an input ({DescribeCaps(pin)}).");
-            if (b.Dir == BindingDirection.In && b.Pull == Pull.Up && !pin.Can(PinCapability.PullUp))
-                problems.Add($"{at}: pin {pin.Name} has no internal pull-up; use an external resistor and \"pull\": \"none\".");
-            if (b.Dir == BindingDirection.In && b.Pull == Pull.Down && !pin.Can(PinCapability.PullDown))
-                problems.Add($"{at}: pin {pin.Name} has no internal pull-down; use an external resistor and \"pull\": \"none\".");
-            if (b.Dir == BindingDirection.Out && b.Pull != Pull.None)
-                problems.Add($"{at}: \"pull\" applies to inputs only.");
-            if (usedPins.TryGetValue(pin.Name, out int other))
-                problems.Add($"{at}: pin {pin.Name} is already used by binding #{other}; one pin, one binding.");
-            else
-                usedPins[pin.Name] = i + 1;
-        }
-        return problems;
-    }
+    public IReadOnlyList<string> Validate(BoardModel board, IReadOnlyList<DesignPort> ports) =>
+        new PinMapValidator(this, board, ports).Problems();
 
     /// <summary>Port name and bit of a binding (<c>q[3]</c> → q, 3; <c>rst</c> → rst, null).</summary>
     public static (string Name, int? Bit) SplitPort(string binding)
@@ -142,7 +190,4 @@ public sealed record PinMap
             ? (name, bit)
             : (name, -1);
     }
-
-    private static string DescribeCaps(BoardPin pin) =>
-        pin.Caps.Count == 0 ? "no capabilities listed" : "it can: " + string.Join(", ", pin.Caps).ToLowerInvariant();
 }

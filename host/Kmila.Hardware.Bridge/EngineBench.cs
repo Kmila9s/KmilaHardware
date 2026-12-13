@@ -18,20 +18,37 @@ public sealed record BenchResult(string Design, string? ClockPort, TimeSpan Elap
 /// <summary>Runs a design at Visual mode's Free speed, without a board, and counts what the engine did.</summary>
 public static class EngineBench
 {
-    public static async Task<BenchResult> RunAsync(LoadedDesign design, TimeSpan duration, CancellationToken ct = default)
+    /// <param name="design">The design.</param>
+    /// <param name="duration">How long to measure.</param>
+    /// <param name="boardClockGate">
+    /// Drive the clock through <see cref="BoardClockGate"/> with an in-memory board that is always ahead: the ceiling
+    /// of the board clock on this machine (E2.1). False: Visual mode's auto-clock.
+    /// </param>
+    /// <param name="ct">Stops the measurement.</param>
+    public static async Task<BenchResult> RunAsync(LoadedDesign design, TimeSpan duration, bool boardClockGate = false, CancellationToken ct = default)
     {
         // The auto-clock toggles input ports named like a clock; the one Kmila suggests is the one counted.
         var clock = ClockPortPolicy.Suggest(design.Ir) is { PortMode: Interpreter.Ir.IrPortMode.In or Interpreter.Ir.IrPortMode.InOut } c ? c.Name : null;
-        using var coordinator = new VisualRunCoordinator(design.Ir, ringCapacity: 64)
+        bool gated = boardClockGate && clock is not null;
+        using var coordinator = new VisualRunCoordinator(design.Ir, ringCapacity: 64, userDrivenPorts: gated ? [clock!] : null)
         {
             SourceName = design.Path,
             Speed = VisualSpeed.Free,
         };
+        BoardClockGate? gate = null;
+        if (gated)
+        {
+            gate = new BoardClockGate(clock!, coordinator.WriteInput);
+            gate.Announce(new Protocol.ClockReport(uint.MaxValue, 0, 0, 0, 0, 0)); // a board always ahead
+            coordinator.CustomTickDelayMs = 0;
+        }
         long rising = 0;
         bool wasHigh = false;
         string? error = null;
-        coordinator.OnFrame += _ =>
+        coordinator.OnFrame += tick =>
         {
+            if (gate is not null)
+                coordinator.CustomTickDelayMs = gate.OnFrame(tick);
             if (clock is null)
                 return;
             bool high = BridgeRunner.IsLogicHigh(coordinator.LatestPortValue(clock));
