@@ -188,6 +188,8 @@ public sealed class BridgeRunner
         // Not linked to ct: when the person stops the run, the pumps must not finish first and turn the stop into an
         // OperationCanceledException; they are cancelled below, once the ending is decided.
         using var stop = new CancellationTokenSource();
+        // Cancelled when the board clock is being stopped: a CLOCK_DONE after CLOCK_STOP would only be ignored by the board.
+        using var clockDoneStop = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
         Task pump = Task.CompletedTask;
         string endingText;
         try
@@ -295,7 +297,7 @@ public sealed class BridgeRunner
                 Task.Run(() => KeepAliveAsync(stop.Token), CancellationToken.None),
             };
             if (gate is not null)
-                pumps.Add(Task.Run(() => PumpClockDoneAsync(stop.Token), CancellationToken.None));
+                pumps.Add(Task.Run(() => PumpClockDoneAsync(clockDoneStop.Token), CancellationToken.None));
             if (feeders.Count > 0)
                 pumps.Add(Task.Run(() => PumpDisplaysAsync(stop.Token), CancellationToken.None));
             pump = Task.WhenAll(pumps);
@@ -317,6 +319,7 @@ public sealed class BridgeRunner
         }
         finally
         {
+            await clockDoneStop.CancelAsync().ConfigureAwait(false);
             if (clockStarted && session.Fault is null)
                 await StopClockAsync(session, gate!, coordinator, log).ConfigureAwait(false);
             coordinator.Stop();
