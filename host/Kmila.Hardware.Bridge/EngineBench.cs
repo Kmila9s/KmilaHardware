@@ -28,7 +28,7 @@ public static class EngineBench
     public static async Task<BenchResult> RunAsync(LoadedDesign design, TimeSpan duration, bool boardClockGate = false, CancellationToken ct = default)
     {
         // The auto-clock toggles input ports named like a clock; the one Kmila suggests is the one counted.
-        var clock = ClockPortPolicy.Suggest(design.Ir) is { PortMode: Interpreter.Ir.IrPortMode.In or Interpreter.Ir.IrPortMode.InOut } c ? c.Name : null;
+        var clock = ClockChoice.SuggestedPort(design);
         bool gated = boardClockGate && clock is not null;
         using var coordinator = new VisualRunCoordinator(design.Ir, ringCapacity: 64, userDrivenPorts: gated ? [clock!] : null)
         {

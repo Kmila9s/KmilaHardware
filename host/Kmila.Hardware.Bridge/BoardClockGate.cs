@@ -39,7 +39,6 @@ public sealed class BoardClockGate
     private ulong _lastEdge;
     private ClockReport? _first;
     private ClockReport? _last;
-    private long _inputsApplied;
 
     /// <param name="port">The design's clock input.</param>
     /// <param name="writeInput">Writes a port (VisualRunCoordinator.WriteInput): it reaches the design on the next tick.</param>
@@ -57,9 +56,6 @@ public sealed class BoardClockGate
 
     /// <summary>Cycles the engine applied (rising edges written to the clock port).</summary>
     public uint Applied => Volatile.Read(ref _applied);
-
-    /// <summary>Inputs applied through the gate.</summary>
-    public long InputsApplied => Interlocked.Read(ref _inputsApplied);
 
     /// <summary>The first and the latest announcement of the board (null until it sends one).</summary>
     public (ClockReport? First, ClockReport? Last) Reports
@@ -108,7 +104,6 @@ public sealed class BoardClockGate
         {
             _inputs.TryDequeue(out _);
             _writeInput(input.Port, input.Value);
-            Interlocked.Increment(ref _inputsApplied);
             drained = true;
         }
         if (_high)

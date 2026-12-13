@@ -27,26 +27,29 @@ public static class ClockChoice
         if (map.Clock is { } declared)
             return declared;
 
-        if (ClockPortPolicy.Suggest(design.Ir) is not { PortMode: IrPortMode.In or IrPortMode.InOut } port)
+        if (SuggestedPort(design) is not { } portName)
             return null;
-        int fed = map.Bindings.ToList().FindIndex(b => b.Dir == BindingDirection.In &&
-            string.Equals(PinMap.SplitPort(b.Port).Name, port.Name, StringComparison.OrdinalIgnoreCase));
+        int fed = map.InputBindingFor(portName);
         if (fed >= 0)
         {
-            note($"clock: '{port.Name}' is fed by binding #{fed + 1} of {map.Source}; the board does not generate it.");
+            note($"clock: '{portName}' is fed by binding #{fed + 1} of {map.Source}; the board does not generate it.");
             return null;
         }
         if (!hello.Capabilities.Has(BoardFeatures.ClockTimer))
         {
-            note($"clock: the PC drives '{port.Name}' (Visual mode's auto-clock): the board's firmware {hello.Firmware} has no " +
+            note($"clock: the PC drives '{portName}' (Visual mode's auto-clock): the board's firmware {hello.Firmware} has no " +
                  "board clock. Flash this KmilaHardware version's firmware (firmware/, `pio run -e esp32dev_debug -t upload`) " +
                  "so the board sets the pace.");
             return null;
         }
-        note($"clock: the board generates '{port.Name}' at {MapClock.DefaultHz:0.###} Hz (Visual mode's normal speed). " +
+        note($"clock: the board generates '{portName}' at {MapClock.DefaultHz:0.###} Hz (Visual mode's normal speed). " +
              "Change it with --clock timer:HZ, or --clock pc for the PC's clock.");
-        return new MapClock { Port = port.Name, Source = ClockKind.Timer, Hz = MapClock.DefaultHz };
+        return new MapClock { Port = portName, Source = ClockKind.Timer, Hz = MapClock.DefaultHz };
     }
+
+    /// <summary>The input port Kmila recognizes as the design's clock (<see cref="ClockPortPolicy.Suggest"/>), or null.</summary>
+    public static string? SuggestedPort(LoadedDesign design) =>
+        ClockPortPolicy.Suggest(design.Ir) is { PortMode: IrPortMode.In or IrPortMode.InOut } port ? port.Name : null;
 
     private static MapClock? FromOption(string option, PinMap map, LoadedDesign design)
     {
@@ -54,7 +57,7 @@ public static class ClockChoice
             return null;
         string[] parts = option.Split(':');
         string port = map.Clock?.Port
-            ?? (ClockPortPolicy.Suggest(design.Ir) is { PortMode: IrPortMode.In or IrPortMode.InOut } p ? p.Name : null)
+            ?? SuggestedPort(design)
             ?? throw new BridgeException(
                 $"--clock {option}: design '{design.Top}' has no clock port Kmila recognizes (clk, clock, sys_clk…) and the map " +
                 $"{map.Source} has no \"clock\" section naming one. Add \"clock\": {{ \"port\": \"…\" }} to the map.");

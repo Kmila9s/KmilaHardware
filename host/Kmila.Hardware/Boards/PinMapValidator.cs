@@ -10,7 +10,7 @@ internal sealed class PinMapValidator(PinMap map, BoardModel board, IReadOnlyLis
     /// <summary>The shortest time a digit may be on: the firmware refuses a faster scan (docs/PROTOCOLO.md, DISPLAY_CONFIG).</summary>
     public const int MinDisplaySlotMicros = 100;
 
-    private static readonly string[] SegmentNames = ["a", "b", "c", "d", "e", "f", "g"];
+    private static IReadOnlyList<string> SegmentNames => MapDisplay.SegmentNames;
 
     private readonly List<string> _problems = [];
     // Board pin → who uses it, as written in messages; binding owners keep the «binding #n» wording.
@@ -93,8 +93,7 @@ internal sealed class PinMapValidator(PinMap map, BoardModel board, IReadOnlyLis
                 _problems.Add($"{at}: '{port.Name}' is an output of the design; the board clock feeds an input.");
             if (bit is not null || port.Width != 1)
                 _problems.Add($"{at}: a clock is one bit, but '{c.Port}' is {(bit is null ? $"a {port.Width}-bit port" : "a bit of a vector port")}; name a one-bit input port.");
-            int fed = map.Bindings.ToList().FindIndex(b => b.Dir == BindingDirection.In &&
-                string.Equals(PinMap.SplitPort(b.Port).Name, port.Name, StringComparison.OrdinalIgnoreCase));
+            int fed = map.InputBindingFor(port.Name);
             if (fed >= 0)
                 _problems.Add($"{at}: '{port.Name}' is also fed by binding #{fed + 1}; one input has one source, so remove that binding or the clock.");
         }

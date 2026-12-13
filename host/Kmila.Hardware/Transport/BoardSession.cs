@@ -119,19 +119,29 @@ public sealed class BoardSession : IAsyncDisposable
             throw new BoardException(
                 $"{_where}: the board's timer gives {caps.MinMilliHz / 1000.0:0.###} Hz to {caps.MaxMilliHz / 1000.0:0.###} Hz; " +
                 $"{clock.MilliHz / 1000.0:0.###} Hz is outside. Choose a frequency in that range.");
+        _clockStopped = false;
         return CommandAsync(Messages.StartClock(NextSeq(), clock), timeout, "start the clock", ct);
     }
+
+    // Set when CLOCK_STOP is sent: a CLOCK_DONE after it would only be ignored by the board, so it is not sent.
+    private volatile bool _clockStopped;
 
     /// <summary>Tells the board how many cycles the host applied (revision 1). No answer unless it is an error.</summary>
     public Task ClockDoneAsync(uint applied, CancellationToken ct = default)
     {
         ThrowIfFaulted();
-        return SendAsync(Messages.ClockDone(NextSeq(), applied), ct);
+        return _clockStopped ? Task.CompletedTask : SendAsync(Messages.ClockDone(NextSeq(), applied), ct);
     }
 
-    /// <summary>Stops the board clock and waits for the acknowledgement (the board then sends its final CLOCK).</summary>
-    public Task StopClockAsync(TimeSpan timeout, CancellationToken ct = default) =>
-        CommandAsync(Messages.StopClock(NextSeq()), timeout, "stop the clock", ct);
+    /// <summary>
+    /// Stops the board clock and waits for the acknowledgement (the board sends its final CLOCK first). From here on
+    /// <see cref="ClockDoneAsync"/> sends nothing.
+    /// </summary>
+    public Task StopClockAsync(TimeSpan timeout, CancellationToken ct = default)
+    {
+        _clockStopped = true;
+        return CommandAsync(Messages.StopClock(NextSeq()), timeout, "stop the clock", ct);
+    }
 
     /// <summary>Configures a display the board scans itself (revision 1) and waits for the acknowledgement.</summary>
     public Task ConfigureDisplayAsync(DisplayConfig display, TimeSpan timeout, CancellationToken ct = default)

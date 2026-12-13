@@ -68,6 +68,7 @@ bool session = false;
 
 // Board clock.
 BoardClock board_clock;
+bool clock_running = false;  // mirror of board_clock.running(), written only by loop()'s handlers
 esp_timer_handle_t clock_timer = nullptr;
 uint32_t clock_half_us = 0;
 uint8_t clock_pin = kNoPin;
@@ -88,7 +89,7 @@ struct DisplaySlot {
   uint8_t round[SevenSegDisplay::kMaxDigits][2];
   uint32_t round_t = 0;
   // Written by the timer task, read by the loop (under `shared`).
-  bool trace_ready = false;
+  volatile bool trace_ready = false;  // peeked without the lock by loop(); set and cleared under it
   uint8_t trace_n = 0;
   uint8_t trace_out[SevenSegDisplay::kMaxDigits][2];
   uint32_t trace_t = 0;
@@ -107,6 +108,22 @@ bool in_list(const uint8_t* list, size_t n, uint8_t pin) {
   return false;
 }
 #define IN(list, pin) in_list(list, sizeof(list), pin)
+
+// Whether the board allows `pin` in protocol mode `mode` (0–2 inputs, 3 output).
+bool pin_allowed(uint8_t pin, uint8_t mode) {
+  if (pin >= kMaxPin) return false;
+  switch (mode) {
+    case kModeOutput: return IN(kOutputPins, pin);
+    case kModeInputPullUp: return IN(kPullUpPins, pin);
+    case kModeInputPullDown: return IN(kPullDownPins, pin);
+    default: return IN(kInputPins, pin);
+  }
+}
+
+// The Arduino pin mode of a protocol input mode.
+uint8_t arduino_input_mode(uint8_t mode) {
+  return mode == kModeInputPullUp ? INPUT_PULLUP : mode == kModeInputPullDown ? INPUT_PULLDOWN : INPUT;
+}
 
 uint32_t get_u32(const uint8_t* p) { return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24; }
 void put_u32(uint8_t* p, uint32_t v) {
@@ -195,6 +212,7 @@ void IRAM_ATTR clock_pin_isr() {
 }
 
 void report_clock(bool force) {
+  if (!clock_running && !force) return;  // the common case when idle: no lock taken on every loop()
   const uint32_t now = micros();
   portENTER_CRITICAL(&shared);
   const bool running = board_clock.running();
@@ -236,6 +254,7 @@ void clock_stop() {
   }
   portENTER_CRITICAL(&shared);
   board_clock.stop(micros());
+  clock_running = false;
   portEXIT_CRITICAL(&shared);
   owners.release_all_of(kOwnerClock, release_pin_to_input);
   clock_pin = clock_echo = kNoPin;
@@ -265,10 +284,7 @@ void clock_start(const Frame& f) {
     }
   } else {
     if (edge > 1 || pull > kModeInputPullDown) return ack(f.seq, kBadArgument);
-    const bool allowed = pin < kMaxPin && (pull == kModeInputPullUp     ? IN(kPullUpPins, pin)
-                                           : pull == kModeInputPullDown ? IN(kPullDownPins, pin)
-                                                                        : IN(kInputPins, pin));
-    if (!allowed) return ack(f.seq, kPinNotAllowed);
+    if (!pin_allowed(pin, pull)) return ack(f.seq, kPinNotAllowed);
     if (pin == echo || !owners.available(pin, kOwnerClock)) return ack(f.seq, kPinInUse);
   }
 
@@ -283,6 +299,7 @@ void clock_start(const Frame& f) {
   portENTER_CRITICAL(&shared);
   board_clock.start(ClockSource(source), window, now);
   portEXIT_CRITICAL(&shared);
+  clock_running = true;
   if (source == kClockFromTimer) {
     esp_err_t err = esp_timer_start_periodic(clock_timer, half);
     if (err != ESP_OK) {
@@ -292,7 +309,7 @@ void clock_start(const Frame& f) {
     }
   } else {
     owners.claim(pin, kOwnerClock);
-    pinMode(pin, pull == kModeInputPullUp ? INPUT_PULLUP : pull == kModeInputPullDown ? INPUT_PULLDOWN : INPUT);
+    pinMode(pin, arduino_input_mode(pull));
     clock_pin = pin;
     clock_falling = edge == 1;
     clock_debounce_us = debounce_us;
@@ -468,6 +485,7 @@ void display_feed(const Frame& f) {
 void send_traces() {
   for (uint8_t id = 0; id < kMaxDisplays; id++) {
     DisplaySlot& s = displays[id];
+    if (!s.trace_ready) continue;  // the common case: no lock taken on every loop()
     uint8_t body[10 + 2 * SevenSegDisplay::kMaxDigits];
     portENTER_CRITICAL(&shared);
     const bool ready = s.trace_ready;
@@ -520,12 +538,7 @@ void config_pin(const Frame& f) {
   if (f.body_len != 3) return ack(f.seq, kBadLength);
   const uint8_t pin = f.body[0], mode = f.body[1], level = f.body[2];
   if (mode > kModeOutput || level > 1) return ack(f.seq, kBadArgument);
-  bool allowed = pin < kMaxPin &&
-                 (mode == kModeOutput        ? IN(kOutputPins, pin)
-                  : mode == kModeInputPullUp ? IN(kPullUpPins, pin)
-                  : mode == kModeInputPullDown ? IN(kPullDownPins, pin)
-                                         : IN(kInputPins, pin));
-  if (!allowed) {
+  if (!pin_allowed(pin, mode)) {
     DEBUG_LOG(2, "pin %u refused for mode %u (reserved, nonexistent or without that capability)", pin, mode);
     return ack(f.seq, kPinNotAllowed);
   }
@@ -538,7 +551,7 @@ void config_pin(const Frame& f) {
     digitalWrite(pin, level);  // set the level before enabling the driver: no glitch
     pinMode(pin, OUTPUT);
   } else {
-    pinMode(pin, mode == kModeInputPullUp ? INPUT_PULLUP : mode == kModeInputPullDown ? INPUT_PULLDOWN : INPUT);
+    pinMode(pin, arduino_input_mode(mode));
   }
   mode_of[pin] = mode;
   ack(f.seq, kOk);

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Kmila.Hardware.Protocol;
 
 namespace Kmila.Hardware.Boards;
 
@@ -16,6 +17,17 @@ public enum Pull
     [JsonStringEnumMemberName("none")] None,
     [JsonStringEnumMemberName("up")] Up,
     [JsonStringEnumMemberName("down")] Down,
+}
+
+/// <summary>The pull of an input as the protocol's pin mode.</summary>
+public static class PullExtensions
+{
+    public static PinMode ToPinMode(this Pull pull) => pull switch
+    {
+        Pull.Up => PinMode.InputPullUp,
+        Pull.Down => PinMode.InputPullDown,
+        _ => PinMode.Input,
+    };
 }
 
 /// <summary>One binding of a map: a port (or one bit of it) of the design to a pin of the board.</summary>
@@ -105,6 +117,9 @@ public sealed record MapClock
 /// </summary>
 public sealed record MapDisplay
 {
+    /// <summary>The widgets' segment pin names, a…g (bit 0 = a on the board).</summary>
+    public static readonly IReadOnlyList<string> SegmentNames = ["a", "b", "c", "d", "e", "f", "g"];
+
     public required string Type { get; init; }
     public DisplayWidgetConfig Config { get; init; } = new();
     /// <summary>Widget pin (a…g, dp, an0…, seg, sel, value, d0_a…) → the design's port or bits.</summary>
@@ -177,6 +192,15 @@ public sealed record PinMap
     /// </summary>
     public IReadOnlyList<string> Validate(BoardModel board, IReadOnlyList<DesignPort> ports) =>
         new PinMapValidator(this, board, ports).Problems();
+
+    /// <summary>The 0-based index of the input binding that feeds design port <paramref name="port"/>, or -1.</summary>
+    public int InputBindingFor(string port)
+    {
+        for (int i = 0; i < Bindings.Count; i++)
+            if (Bindings[i].Dir == BindingDirection.In && string.Equals(SplitPort(Bindings[i].Port).Name, port, StringComparison.OrdinalIgnoreCase))
+                return i;
+        return -1;
+    }
 
     /// <summary>Port name and bit of a binding (<c>q[3]</c> → q, 3; <c>rst</c> → rst, null).</summary>
     public static (string Name, int? Bit) SplitPort(string binding)

@@ -22,14 +22,11 @@ public sealed class DisplayFeeder
     /// <summary>States of a multiplexed display waiting for the link before the oldest are merged away.</summary>
     public const int MaxPendingStates = 4096;
 
-    private static readonly string[] SegmentNames = ["a", "b", "c", "d", "e", "f", "g"];
-
     private readonly MapDisplay _display;
     private readonly Func<string, string> _readBinding;
-    private readonly Func<string, string> _readPort;
-    private readonly string[] _watched;
-    private readonly string?[] _lastWatched;
+    private readonly PortWatch _watch;
     private readonly ConcurrentQueue<(byte Segments, byte Selected)> _feed = new();
+    private int _feedCount; // ConcurrentQueue.Count walks its segments under a lock
     private (byte Segments, byte Selected)? _lastState;
     private byte[]? _lastDigits;
     private byte[]? _pendingDigits;
@@ -45,9 +42,7 @@ public sealed class DisplayFeeder
         Id = id;
         _display = display;
         _readBinding = readBinding;
-        _readPort = readPort;
-        _watched = [.. display.Bindings.Values.Select(b => PinMap.SplitPort(b).Name).Distinct(StringComparer.OrdinalIgnoreCase)];
-        _lastWatched = new string?[_watched.Length];
+        _watch = new PortWatch(display.Bindings.Values, readPort);
     }
 
     public byte Id { get; }
@@ -82,17 +77,7 @@ public sealed class DisplayFeeder
     /// </summary>
     public bool Sample()
     {
-        bool changed = false;
-        for (int i = 0; i < _watched.Length; i++)
-        {
-            string value = _readPort(_watched[i]);
-            if (!string.Equals(value, _lastWatched[i], StringComparison.Ordinal))
-            {
-                _lastWatched[i] = value;
-                changed = true;
-            }
-        }
-        if (!changed)
+        if (!_watch.Changed())
             return false;
 
         if (_display.IsMux)
@@ -102,9 +87,13 @@ public sealed class DisplayFeeder
                 return false;
             _lastState = state;
             _feed.Enqueue(state);
+            Interlocked.Increment(ref _feedCount);
             Interlocked.Increment(ref _states);
-            while (_feed.Count > MaxPendingStates && _feed.TryDequeue(out _))
+            while (Volatile.Read(ref _feedCount) > MaxPendingStates && _feed.TryDequeue(out _))
+            {
+                Interlocked.Decrement(ref _feedCount);
                 Interlocked.Increment(ref _merged);
+            }
             return true;
         }
 
@@ -122,7 +111,10 @@ public sealed class DisplayFeeder
     {
         var states = new List<(byte, byte)>();
         while (states.Count < max && _feed.TryDequeue(out var s))
+        {
+            Interlocked.Decrement(ref _feedCount);
             states.Add(s);
+        }
         return states;
     }
 
@@ -163,9 +155,15 @@ public sealed class DisplayFeeder
             string seg = Read("seg");
             return LitMask(seg.Length >= 7 ? seg[..7] : seg.PadLeft(7, '0'), Anode);
         }
+        return LineSegments();
+    }
+
+    /// <summary>The segments a…g wired one line each, as lit (bit 0 = a).</summary>
+    private byte LineSegments()
+    {
         byte mask = 0;
         for (int s = 0; s < 7; s++)
-            if (Lit(Read(SegmentNames[s]), Anode))
+            if (Lit(Read(MapDisplay.SegmentNames[s]), Anode))
                 mask |= (byte)(1 << s);
         return mask;
     }
@@ -201,9 +199,7 @@ public sealed class DisplayFeeder
         {
             if (mode == "raw")
             {
-                for (int s = 0; s < 7; s++)
-                    if (Lit(Read(SegmentNames[s]), Anode))
-                        digits[0] |= (byte)(1 << s);
+                digits[0] = LineSegments();
                 if (Lit(Read("dp"), Anode))
                     digits[0] |= 0x80;
                 return digits;

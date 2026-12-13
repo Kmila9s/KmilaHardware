@@ -17,11 +17,10 @@ public sealed class OutputSampler
 
     private readonly IReadOnlyList<(PinBinding Binding, byte Pin)> _outputs;
     private readonly Func<string, string> _readBinding;
-    private readonly Func<string, string> _readPort;
-    private readonly string[] _watched;
-    private readonly string?[] _lastWatched;
+    private readonly PortWatch _watch;
     private readonly bool[] _levels;
     private readonly ConcurrentQueue<(byte Pin, bool High)[]> _pending = new();
+    private int _pendingCount; // ConcurrentQueue.Count walks its segments under a lock
     private long _merged;
 
     /// <param name="outputs">The output bindings and their pins.</param>
@@ -31,9 +30,7 @@ public sealed class OutputSampler
     {
         _outputs = outputs;
         _readBinding = readBinding;
-        _readPort = readPort;
-        _watched = [.. outputs.Select(o => PinMap.SplitPort(o.Binding.Port).Name).Distinct(StringComparer.OrdinalIgnoreCase)];
-        _lastWatched = new string?[_watched.Length];
+        _watch = new PortWatch(outputs.Select(o => o.Binding.Port), readPort);
         // Logical 0 at start: an active-low output starts electrically high (as the pins were configured).
         _levels = [.. outputs.Select(o => o.Binding.ActiveLow)];
     }
@@ -44,17 +41,7 @@ public sealed class OutputSampler
     /// <summary>Reads the outputs (the engine's loop) and queues the pins that changed. True when it queued a write.</summary>
     public bool Sample()
     {
-        bool changed = false;
-        for (int i = 0; i < _watched.Length; i++)
-        {
-            string value = _readPort(_watched[i]);
-            if (!string.Equals(value, _lastWatched[i], StringComparison.Ordinal))
-            {
-                _lastWatched[i] = value;
-                changed = true;
-            }
-        }
-        if (!changed)
+        if (!_watch.Changed())
             return false;
         List<(byte Pin, bool High)>? changes = null;
         for (int i = 0; i < _outputs.Count; i++)
@@ -70,6 +57,7 @@ public sealed class OutputSampler
         if (changes is null)
             return false;
         _pending.Enqueue([.. changes]);
+        Interlocked.Increment(ref _pendingCount);
         return true;
     }
 
@@ -79,12 +67,18 @@ public sealed class OutputSampler
     /// </summary>
     public IReadOnlyList<(byte Pin, bool High)>? Take()
     {
-        if (_pending.Count <= MaxPendingWrites)
-            return _pending.TryDequeue(out var next) ? next : null;
+        if (Volatile.Read(ref _pendingCount) <= MaxPendingWrites)
+        {
+            if (!_pending.TryDequeue(out var next))
+                return null;
+            Interlocked.Decrement(ref _pendingCount);
+            return next;
+        }
         var net = new Dictionary<byte, bool>();
         int states = 0;
         while (_pending.TryDequeue(out var write))
         {
+            Interlocked.Decrement(ref _pendingCount);
             states++;
             foreach (var (pin, high) in write)
                 net[pin] = high;

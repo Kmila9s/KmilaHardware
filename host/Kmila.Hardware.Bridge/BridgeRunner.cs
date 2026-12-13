@@ -173,6 +173,9 @@ public sealed class BridgeRunner
             _options.ClockAnnounced?.Invoke(r);
         }
         void OnTrace(DisplayTrace t) => _options.DisplayTraced?.Invoke(t);
+        var ending = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnFaulted(BoardException fault) => ending.TrySetException(fault);
+        Action finishPumps = () => { };
         session.Input += OnInput;
         session.Log += OnLog;
         session.Dropped += OnDropped;
@@ -181,22 +184,19 @@ public sealed class BridgeRunner
 
         var feeders = new List<DisplayFeeder>();
         var outputs = new OutputSampler(_outputs, coordinator.LatestSlicedValue, coordinator.LatestPortValue);
-        var ending = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         long writes = 0;
         bool clockStarted = false;
         var started = Stopwatch.StartNew();
         // Not linked to ct: when the person stops the run, the pumps must not finish first and turn the stop into an
         // OperationCanceledException; they are cancelled below, once the ending is decided.
         using var stop = new CancellationTokenSource();
-        // Cancelled when the board clock is being stopped: a CLOCK_DONE after CLOCK_STOP would only be ignored by the board.
-        using var clockDoneStop = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
         Task pump = Task.CompletedTask;
         string endingText;
         try
         {
             foreach (var (pin, b) in _inputsByPin)
             {
-                var mode = b.Pull switch { Pull.Up => PinMode.InputPullUp, Pull.Down => PinMode.InputPullDown, _ => PinMode.Input };
+                var mode = b.Pull.ToPinMode();
                 // The board answers a configured input with its current level (an INPUT message), so the design starts
                 // with the real value, not a guess.
                 await session.ConfigurePinAsync(pin, mode, false, _options.Timeout, ct).ConfigureAwait(false);
@@ -226,21 +226,35 @@ public sealed class BridgeRunner
             };
             coordinator.OnError += message => ending.TrySetException(new BridgeException($"{_design.Path}: the simulation stopped: {message}"));
             coordinator.OnEnded += message => ending.TrySetResult($"the design ended: {message}");
-            session.Faulted += fault => ending.TrySetException(fault);
+            session.Faulted += OnFaulted;
 
-            // The stop only interrupts the wait between writes: a write already taken from the queue is always sent, or
-            // the board would miss a state the design had (the final flush below cannot send it again).
-            async Task PumpOutputsAsync(CancellationToken token)
+            async Task SendOutputsAsync()
             {
-                await foreach (var _ in outputsChanged.Reader.ReadAllAsync(token).ConfigureAwait(false))
+                while (outputs.Take() is { } changes)
                 {
-                    while (outputs.Take() is { } changes)
-                    {
-                        await session.WriteAsync(changes, CancellationToken.None).ConfigureAwait(false);
-                        writes++;
-                        _options.Wrote?.Invoke(changes);
-                    }
+                    await session.WriteAsync(changes).ConfigureAwait(false);
+                    writes++;
+                    _options.Wrote?.Invoke(changes);
                 }
+            }
+
+            async Task SendDisplaysAsync()
+            {
+                foreach (var f in feeders)
+                {
+                    if (f.TakeDigits() is { } digits)
+                        await session.DisplayDigitsAsync(f.Id, 0, digits).ConfigureAwait(false);
+                    for (var states = f.TakeFeed(); states.Count > 0; states = f.TakeFeed())
+                        await session.DisplayFeedAsync(f.Id, states).ConfigureAwait(false);
+                }
+            }
+
+            // The output and display pumps are not cancelled: they end when their channel is completed, after the engine
+            // stopped, so every state the design reached (the last one included) goes to the board.
+            async Task PumpAsync(ChannelReader<bool> changed, Func<Task> send)
+            {
+                await foreach (var _ in changed.ReadAllAsync().ConfigureAwait(false))
+                    await send().ConfigureAwait(false);
             }
 
             // The board returns every pin to input after 3 s without a frame (docs/PROTOCOLO.md): a design whose outputs
@@ -276,30 +290,23 @@ public sealed class BridgeRunner
                 }
             }
 
-            async Task PumpDisplaysAsync(CancellationToken token)
-            {
-                await foreach (var _ in displayChanged.Reader.ReadAllAsync(token).ConfigureAwait(false))
-                {
-                    foreach (var f in feeders)
-                    {
-                        if (f.TakeDigits() is { } digits)
-                            await session.DisplayDigitsAsync(f.Id, 0, digits, CancellationToken.None).ConfigureAwait(false);
-                        for (var states = f.TakeFeed(); states.Count > 0; states = f.TakeFeed())
-                            await session.DisplayFeedAsync(f.Id, states, CancellationToken.None).ConfigureAwait(false);
-                    }
-                }
-            }
-
             await coordinator.StartAsync().ConfigureAwait(false);
             var pumps = new List<Task>
             {
-                Task.Run(() => PumpOutputsAsync(stop.Token), CancellationToken.None),
+                Task.Run(() => PumpAsync(outputsChanged.Reader, SendOutputsAsync), CancellationToken.None),
                 Task.Run(() => KeepAliveAsync(stop.Token), CancellationToken.None),
             };
             if (gate is not null)
-                pumps.Add(Task.Run(() => PumpClockDoneAsync(clockDoneStop.Token), CancellationToken.None));
-            if (feeders.Count > 0)
-                pumps.Add(Task.Run(() => PumpDisplaysAsync(stop.Token), CancellationToken.None));
+                pumps.Add(Task.Run(() => PumpClockDoneAsync(stop.Token), CancellationToken.None));
+            pumps.Add(Task.Run(() => PumpAsync(displayChanged.Reader, SendDisplaysAsync), CancellationToken.None));
+            finishPumps = () =>
+            {
+                // The engine has stopped: what it sampled last is queued; the pumps send it and end.
+                outputsChanged.Writer.TryWrite(true);
+                outputsChanged.Writer.Complete();
+                displayChanged.Writer.TryWrite(true);
+                displayChanged.Writer.Complete();
+            };
             pump = Task.WhenAll(pumps);
             if (clock is not null)
             {
@@ -319,51 +326,28 @@ public sealed class BridgeRunner
         }
         finally
         {
-            await clockDoneStop.CancelAsync().ConfigureAwait(false);
             if (clockStarted && session.Fault is null)
                 await StopClockAsync(session, gate!, coordinator, log).ConfigureAwait(false);
             coordinator.Stop();
             await coordinator.WaitForStopAsync().ConfigureAwait(false);
-            await stop.CancelAsync().ConfigureAwait(false);
+            finishPumps();
+            await stop.CancelAsync().ConfigureAwait(false); // the keep-alive and the CLOCK_DONE pump
             try
             {
                 await pump.ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
-                // The pumps end by cancellation once the run is over: expected.
+                // The keep-alive and the CLOCK_DONE pump end by cancellation once the run is over: expected.
             }
             catch (BoardException ex)
             {
-                // Already reported as the run's ending when it caused it; logged here when it came during shutdown.
+                // Already reported as the run's ending when it caused it; logged here when it came during shutdown
+                // (the design's last state may not have reached the board).
                 log($"while stopping: {ex.Message}");
             }
             if (session.Fault is null)
             {
-                try
-                {
-                    // The last state the design reached goes to the board too (the pumps may have stopped before it).
-                    outputs.Sample();
-                    while (outputs.Take() is { } changes)
-                    {
-                        await session.WriteAsync(changes, CancellationToken.None).ConfigureAwait(false);
-                        writes++;
-                        _options.Wrote?.Invoke(changes);
-                    }
-                    foreach (var f in feeders)
-                    {
-                        f.Sample();
-                        if (f.TakeDigits() is { } digits)
-                            await session.DisplayDigitsAsync(f.Id, 0, digits, CancellationToken.None).ConfigureAwait(false);
-                        for (var states = f.TakeFeed(); states.Count > 0; states = f.TakeFeed())
-                            await session.DisplayFeedAsync(f.Id, states, CancellationToken.None).ConfigureAwait(false);
-                    }
-                }
-                catch (BoardException ex)
-                {
-                    // Best effort: the board may not show the design's very last state; the reset below still runs.
-                    log($"could not send the design's last state to the board: {ex.Message}");
-                }
                 try
                 {
                     await session.ResetAsync(_options.Timeout, CancellationToken.None).ConfigureAwait(false);
@@ -379,6 +363,7 @@ public sealed class BridgeRunner
             session.Dropped -= OnDropped;
             session.Clock -= OnClock;
             session.DisplayTrace -= OnTrace;
+            session.Faulted -= OnFaulted;
         }
         return new BridgeSummary(started.Elapsed, coordinator.CurrentTick, writes, Interlocked.Read(ref inputEdges), endingText)
         {
@@ -417,14 +402,14 @@ public sealed class BridgeRunner
     }
 
     /// <summary>The CLOCK_START of a map's clock on this board.</summary>
-    public ClockStart ClockStartFor(MapClock clock)
+    private ClockStart ClockStartFor(MapClock clock)
     {
         byte Pin(string? name) => name is null ? Messages.NoPin : (byte)_board.Pin(name)!.Number;
         return clock.Source == ClockKind.Timer
             ? new ClockStart(ClockSource.Timer, (uint)Math.Round(clock.EffectiveHz!.Value * 1000), Messages.NoPin, false, PinMode.Input,
                 0, clock.Window, Pin(clock.EchoPin))
             : new ClockStart(ClockSource.Pin, 0, Pin(clock.Pin), clock.Edge == ClockEdge.Falling,
-                clock.Pull switch { Pull.Up => PinMode.InputPullUp, Pull.Down => PinMode.InputPullDown, _ => PinMode.Input },
+                clock.Pull.ToPinMode(),
                 (uint)Math.Round(clock.DebounceMs * 1000), clock.Window, Pin(clock.EchoPin));
     }
 
