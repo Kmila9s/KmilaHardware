@@ -1,0 +1,233 @@
+{
+  "$schema": "./schema.json",
+  "id": "nano",
+  "name": "Arduino Nano (ATmega328P)",
+  "mcu": "ATmega328P",
+  "voltage": 5.0,
+  "verified": false,
+  "verifiedNote": "Sin verificar: falta la placa física.",
+  "firmware": {
+    "platformio": "nanoatmega328"
+  },
+  "pins": [
+    {
+      "name": "D0",
+      "number": 0,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ],
+      "reserved": "UART (RX/TX): es el USB serie por el que Kmila habla con la placa"
+    },
+    {
+      "name": "D1",
+      "number": 1,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ],
+      "reserved": "UART (RX/TX): es el USB serie por el que Kmila habla con la placa"
+    },
+    {
+      "name": "D2",
+      "number": 2,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D3",
+      "number": 3,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pwm"
+      ]
+    },
+    {
+      "name": "D4",
+      "number": 4,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D5",
+      "number": 5,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pwm"
+      ]
+    },
+    {
+      "name": "D6",
+      "number": 6,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pwm"
+      ]
+    },
+    {
+      "name": "D7",
+      "number": 7,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D8",
+      "number": 8,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D9",
+      "number": 9,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pwm"
+      ]
+    },
+    {
+      "name": "D10",
+      "number": 10,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pwm"
+      ]
+    },
+    {
+      "name": "D11",
+      "number": 11,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pwm"
+      ]
+    },
+    {
+      "name": "D12",
+      "number": 12,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ]
+    },
+    {
+      "name": "D13",
+      "number": 13,
+      "caps": [
+        "in",
+        "out",
+        "pullup"
+      ],
+      "note": "tiene el LED integrado «L»: con pull-up interno lee mal como entrada"
+    },
+    {
+      "name": "A0",
+      "number": 14,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "adc"
+      ]
+    },
+    {
+      "name": "A1",
+      "number": 15,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "adc"
+      ]
+    },
+    {
+      "name": "A2",
+      "number": 16,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "adc"
+      ]
+    },
+    {
+      "name": "A3",
+      "number": 17,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "adc"
+      ]
+    },
+    {
+      "name": "A4",
+      "number": 18,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "adc"
+      ]
+    },
+    {
+      "name": "A5",
+      "number": 19,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "adc"
+      ]
+    },
+    {
+      "name": "A6",
+      "number": 20,
+      "caps": [
+        "adc"
+      ],
+      "note": "solo analógico: no es una entrada ni salida digital"
+    },
+    {
+      "name": "A7",
+      "number": 21,
+      "caps": [
+        "adc"
+      ],
+      "note": "solo analógico: no es una entrada ni salida digital"
+    }
+  ],
+  "onboard": [
+    {
+      "kind": "led",
+      "name": "L",
+      "pin": "D13",
+      "activeLow": false
+    }
+  ]
+}

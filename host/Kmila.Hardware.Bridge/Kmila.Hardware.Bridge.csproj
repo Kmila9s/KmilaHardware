@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- M-Puente: drives a board from Kmila's engine through VisualRunCoordinator (consumed, never modified). -->
+  <PropertyGroup>
+    <RootNamespace>Kmila.Hardware.Bridge</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Kmila.Hardware/Kmila.Hardware.csproj" />
+    <ProjectReference Include="$(KmilaAppDir)Kmila.Shared/Kmila.Shared.csproj" />
+  </ItemGroup>
+</Project>

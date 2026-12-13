@@ -1,0 +1,60 @@
+# KmilaHardware
+
+**ES** · Kmila en el mundo físico: placas (ESP32, Arduino, Pico) como manos y ojos de Kmila, firmware propio y,
+más adelante, una FPGA virtual que corre en la placa o dentro de Kmila. Vertiente «hardware y circuitos»
+(regla 37 del handoff; planes `PLAN_2026-12-12_hardware_y_circuitos.md` y `PLAN_2026-12-12_hw_E1_repo_y_puente.md`
+en el repo Documentation).
+
+**EN** · Kmila in the physical world: boards (ESP32, Arduino, Pico) as Kmila's hands and eyes, our own firmware and,
+later, a virtual FPGA running on the board or inside Kmila.
+
+## Tres modos / Three modes
+| Modo | Qué hace | Estado |
+|---|---|---|
+| **M-Puente** | Kmila simula el HDL; la placa solo mueve pines (LEDs, botones, switches). Sin diseño cargado: apagada, no guarda nada. | E1 (este repo) |
+| **M-FPGA-placa** | Kmila carga su propio bitstream a la placa; persiste al apagarla y corre sin Kmila. | Futuro (HW4–HW6) |
+| **M-FPGA-Kmila** | El mismo núcleo de FPGA virtual, emulado dentro de Kmila, sin hardware. | Futuro |
+
+Cada firmware tiene dos variantes: **debug** (bus de depuración propio: logs y contadores) y **raw** (sin watchers,
+toda la placa para el diseño). Ver [`docs/ARQUITECTURA.md`](docs/ARQUITECTURA.md) y
+[`docs/PROTOCOLO.md`](docs/PROTOCOLO.md).
+
+## Estructura
+| Carpeta | Contenido |
+|---|---|
+| `boards/` | Modelo de tarjeta: `schema.json` y una ficha por placa |
+| `maps/` | Mapas puerto del diseño → pin de la placa |
+| `designs/` | Diseños de demostración |
+| `conformance/` | Vectores del protocolo, los mismos para C++ y .NET |
+| `firmware/` | PlatformIO: firmware de puente (ESP32) y pruebas nativas del protocolo |
+| `host/` | .NET 10: `Kmila.Hardware` (protocolo, tarjetas, transporte), `Kmila.Hardware.Bridge` (puente con el motor), `kmila-board` (herramienta), pruebas |
+| `tools/` | `bench-all.sh`: la medición HW0 sobre todas las prácticas ([`docs/MEDICIONES.md`](docs/MEDICIONES.md)) |
+| `core/` | Reservado: núcleo C/C++ de la FPGA virtual |
+
+## Dependencias
+El producto no lleva dependencias de terceros: firmware y protocolo propios; en la PC solo `System.IO.Ports`
+(Microsoft). GHDL y yosys solo en CI/desarrollo, nunca en el producto.
+
+## Compilar y probar
+Los proyectos de `host/` referencian `Kmila.Shared` y el motor como hermanos (`../App/Kmila`, `../Interpreter`, …),
+igual que SimulatorBench. Lee esos repos desde un árbol propio (regla 37), nunca desde el árbol de otro agente.
+
+```bash
+cd host
+dotnet build -c Release -p:TargetFrameworks=net10.0
+dotnet test  -c Release -p:TargetFrameworks=net10.0
+
+cd ../firmware
+pio test -e native          # protocolo en C++ contra conformance/
+pio run  -e esp32dev_debug  # firmware de puente, variante debug
+pio run  -e esp32dev_raw    # variante raw
+```
+
+## Uso (M-Puente)
+```bash
+kmila-board boards                                   # placas del catálogo
+kmila-board hello --port /dev/ttyUSB0                # saludo: versión, variante y placa
+kmila-board run --design designs/contador.vhdl \
+                --map maps/contador-esp32.json --port /dev/ttyUSB0
+kmila-board bench --design designs/contador.vhdl --seconds 5   # tiempo real del motor (HW0)
+```
