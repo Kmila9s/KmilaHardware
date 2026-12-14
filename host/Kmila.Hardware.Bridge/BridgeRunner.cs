@@ -21,6 +21,10 @@ public sealed record BridgeSummary(TimeSpan Elapsed, ulong Ticks, long WritesSen
     public long DisplayStatesMerged { get; init; }
     /// <summary>Output states merged into a later write because the link could not keep up.</summary>
     public long OutputStatesMerged { get; init; }
+    /// <summary>The board's last link counters (debug firmware, every 5 s), or null (raw firmware, or a short run).</summary>
+    public BoardStats? BoardStats { get; init; }
+    /// <summary>Frames from the board the PC dropped (bad CRC, bad COBS, malformed body).</summary>
+    public long FramesDropped { get; init; }
 }
 
 /// <summary>What the board clock did (counts from the board, applied from the host).</summary>
@@ -166,7 +170,14 @@ public sealed class BridgeRunner
                 gate.Enqueue(e.Cycle, b.Port, value);
         }
         void OnLog(BoardLog l) => log($"[board] {l.Text}");
-        void OnDropped(string why) => log($"[serial] {why}");
+        long dropped = 0;
+        BoardStats? stats = null;
+        void OnDropped(string why)
+        {
+            Interlocked.Increment(ref dropped);
+            log($"[serial] {why}");
+        }
+        void OnStats(BoardStats s) => Volatile.Write(ref stats, s);
         void OnClock(ClockReport r)
         {
             gate?.Announce(r);
@@ -179,6 +190,7 @@ public sealed class BridgeRunner
         session.Input += OnInput;
         session.Log += OnLog;
         session.Dropped += OnDropped;
+        session.Stats += OnStats;
         session.Clock += OnClock;
         session.DisplayTrace += OnTrace;
 
@@ -361,6 +373,7 @@ public sealed class BridgeRunner
             session.Input -= OnInput;
             session.Log -= OnLog;
             session.Dropped -= OnDropped;
+            session.Stats -= OnStats;
             session.Clock -= OnClock;
             session.DisplayTrace -= OnTrace;
             session.Faulted -= OnFaulted;
@@ -371,6 +384,8 @@ public sealed class BridgeRunner
             DisplayChanges = feeders.Sum(f => f.Changes),
             DisplayStatesMerged = feeders.Sum(f => f.Merged),
             OutputStatesMerged = outputs.Merged,
+            BoardStats = Volatile.Read(ref stats),
+            FramesDropped = Interlocked.Read(ref dropped),
         };
     }
 

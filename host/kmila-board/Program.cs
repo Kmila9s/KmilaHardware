@@ -163,6 +163,11 @@ public static class Program
             if (c.SecondsPerDesignSecond is { } scale)
                 Console.WriteLine($"escala: 1 s de tu diseño (a {Hz(c.DesignHz!.Value)}) tarda {Duration(scale)} aquí.");
         }
+        if (summary.BoardStats is { } st)
+            Console.WriteLine($"enlace: la placa recibió {st.FramesOk} tramas bien y {st.FramesBadCrc} con CRC malo; " +
+                              $"Kmila descartó {summary.FramesDropped} tramas de la placa.");
+        else if (summary.FramesDropped > 0)
+            Console.WriteLine($"enlace: Kmila descartó {summary.FramesDropped} tramas de la placa.");
         if (summary.DisplayChanges > 0 || summary.DisplayStatesMerged > 0)
             Console.WriteLine($"displays: {summary.DisplayChanges} cambios del diseño" +
                               (summary.DisplayStatesMerged > 0 ? $", {summary.DisplayStatesMerged} estados fusionados porque el enlace no alcanzó." : "."));
