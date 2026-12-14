@@ -656,6 +656,8 @@ void scan_inputs() {
 
 void setup() {
   memset(mode_of, 0xFF, sizeof mode_of);
+  // 1 KiB of receive buffer (Arduino's default is 256 B): the PC sends many WRITEs in one USB transfer.
+  Serial.setRxBufferSize(1024);
   Serial.begin(KMILA_BAUD);
   esp_timer_create_args_t args = {};
   args.callback = clock_tick;

@@ -78,5 +78,22 @@ visual (`VisualRunCoordinator`, `VisualSpeed.Free`, sin placa) y cuenta ticks y 
 - Escala del `Contador_9999`: escrito para 50 MHz, a 50 Hz un segundo del diseño tarda 11,7 días.
 - Las pruebas 1–5 de `Esp32ClockHardwareTests` y la de E1 pasaron **5 veces seguidas** con la variante debug. Con la
   variante raw pasaron las pruebas 1–4: la 5 necesita `DISPLAY_TRACE`, que solo existe en debug.
-- **Pendiente:** probar 460 800 y 921 600 baudios contra 115 200 (cero CRC malos en 10 min). Una velocidad mayor solo
-  se propone si se mide.
+
+### Velocidad del enlace (`tools/baud-soak.sh`, 2026-12-13)
+- Para cada velocidad: firmware debug compilado con `KMILA_BAUD`, y el `contador` con el temporizador a 10 kHz durante
+  10 min. El enlace va saturado de `WRITE`. Corrió en el homelab con carga entre 4 y 23.
+- La línea `enlace:` del resumen trae los contadores de la placa (`STATS`) y las tramas que descartó la PC.
+
+| Baudios | Ida y vuelta | `WRITE`/s, una por envío | `WRITE`/s, en lotes (60 s) | CRC malos | Esperas de la placa |
+|---|---|---|---|---|---|
+| 115 200 | 5,7 ms | 71 | 338 | 0 de 59 505 | 3 686 (38,7 s) |
+| 460 800 | 5,8 ms | 133 | — | 0 de 100 866 | 1 515 (14,5 s) |
+| 921 600 | 3,1 ms | 283 | 1 731 | 0 de 194 333 | 283 (2,9 s) |
+
+- **Ninguna trama con CRC malo** en 30 min, en ningún sentido: la placa no vio ninguna y la PC no descartó ninguna.
+- **El límite no eran los baudios, sino un `flush` por trama.** Cada `WRITE` era una transferencia USB, unos 3–14 ms
+  en el CP2102.
+  - Ahora el puente manda todo lo pendiente en lotes de hasta 512 bytes: 4,8× a 115 200 y 6,1× a 921 600.
+  - El firmware lee con un búfer serie de 1 KiB.
+- **Propuesta (no aplicada):** 921 600 como velocidad por omisión. Hoy es 115 200: se cambia en el firmware y en
+  `SerialLink.DefaultBaud` a la vez, con la decisión del usuario.

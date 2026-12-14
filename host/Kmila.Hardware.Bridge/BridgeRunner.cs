@@ -240,14 +240,18 @@ public sealed class BridgeRunner
             coordinator.OnEnded += message => ending.TrySetResult($"the design ended: {message}");
             session.Faulted += OnFaulted;
 
+            // Every state waiting goes in one batch (one USB transfer), in order.
             async Task SendOutputsAsync()
             {
+                var batch = new List<IReadOnlyList<(byte Pin, bool High)>>();
                 while (outputs.Take() is { } changes)
-                {
-                    await session.WriteAsync(changes).ConfigureAwait(false);
-                    writes++;
+                    batch.Add(changes);
+                if (batch.Count == 0)
+                    return;
+                await session.WriteBatchAsync(batch).ConfigureAwait(false);
+                writes += batch.Count;
+                foreach (var changes in batch)
                     _options.Wrote?.Invoke(changes);
-                }
             }
 
             async Task SendDisplaysAsync()
