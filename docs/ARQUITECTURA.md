@@ -1,6 +1,7 @@
 # Arquitectura
 
-Decisiones del usuario del 2026-12-12 (D-HW1–D-HW11 en `PLAN_2026-12-12_hardware_y_circuitos.md`).
+Decisiones del usuario del 2026-12-12 y 2026-12-13 (D-HW1–D-HW15 en `PLAN_2026-12-12_hardware_y_circuitos.md`; el reloj
+de la placa y los displays, en `PLAN_2026-12-13_hw_E2_reloj_de_placa_y_displays.md`).
 
 ## Tres modos
 - **M-Puente (E1):** Kmila ejecuta el diseño con su motor; la placa es sus manos, ojos y cuerpo. El firmware de puente
@@ -22,6 +23,12 @@ La variante se compila con `-DKMILA_VARIANT_DEBUG=1` o `-DKMILA_VARIANT_DEBUG=0`
 | Formato de trama (COBS + CRC-16) | `firmware/lib/kmila_proto` (C++) y `host/Kmila.Hardware/Protocol` (C#); el contrato es `docs/PROTOCOLO.md` y los dos lados se prueban contra `conformance/frames.txt` |
 | Qué pines puede mover una placa | `boards/<placa>.json` (PC) y la tabla del firmware de esa placa; la PC rechaza antes de enviar y la placa vuelve a comprobar (defensa en profundidad) |
 | Simular el diseño | El motor de Kmila, a través de `VisualRunCoordinator` (`Kmila.Shared/Services/VisualRun`), sin modificarlo |
+| Reloj de la placa: ventana, esperas, perdidos | `firmware/lib/kmila_clock` (la placa); en la PC, `BoardClockGate` solo decide cuándo escribir los flancos |
+| Antirrebote y rebotes | `firmware/lib/kmila_inputs` |
+| Barrido de un display de 7 segmentos, persistencia, polaridad | `firmware/lib/kmila_display` (servirá también a M-FPGA-placa); en la PC, `DisplayFeeder` solo lee las salidas como los widgets |
+| Qué función usa cada pin de la placa | `firmware/lib/kmila_pins`; en la PC, `PinMapValidator` |
+| Leer las salidas del diseño | `OutputSampler` (pines) y `DisplayFeeder` (displays), en el ciclo del motor |
+| Patrones de 7 segmentos (hex/dec) | `SevenSegPatterns` de Kmila (reuso, sin copia) |
 | Núcleo de FPGA virtual (futuro) | `core/` en C/C++: firmware, librería nativa de Kmila y Wasm |
 
 ## Flujo de M-Puente
@@ -32,10 +39,58 @@ diseño.vhdl ──► front-end de Kmila ──► IrDesign ──► VisualRun
                                               entradas mapeadas ◄── INPUT ◄── placa ◄── WRITE
 ```
 - Las entradas mapeadas se pasan como `userDrivenPorts`: el reloj automático del modo visual no las toca.
-- Un puerto de reloj (`clk`, `clock`, …) sin mapa recibe el reloj automático del modo visual (~4 Hz a velocidad
-  normal; `--tick-ms` lo cambia).
+- Las salidas se leen en el ciclo del motor, después de cada tick (`OutputSampler`): cada `WRITE` lleva un estado que el
+  diseño tuvo de verdad, todos sus bits del mismo tick. Si el enlace se atrasa, el atraso se fusiona en una escritura
+  y se cuenta en el resumen.
 - Límite de tiempo real: el motor no corre a la frecuencia de una FPGA. `kmila-board bench` mide cuántos ciclos reales
   por segundo da cada diseño (`docs/MEDICIONES.md`).
+
+## El reloj lo dicta la placa (D-HW12, D-HW13)
+La placa decide **cuándo** ocurre cada ciclo del diseño y el motor decide **qué** pasa en él. Por eso las salidas por
+ciclo son las mismas que con el reloj de la PC, a cualquier velocidad y aunque la PC se atrase.
+- **Fuentes:**
+  - el temporizador de la placa (`esp_timer`, de 0.01 Hz a 10 kHz);
+  - o los flancos de un pin: un oscilador, o un botón para ir ciclo a ciclo, con antirrebote.
+- **Ventana:** la placa nunca va más de `max(1, f × maxLagMs)` ciclos adelante de los que la PC dice haber aplicado
+  (`CLOCK_DONE`). Con la ventana llena:
+  - el temporizador **espera a la PC**: no se pierde ningún ciclo, baja el paso, y las esperas se cuentan;
+  - un pin no puede esperar: los flancos de más se cuentan como **perdidos**.
+- **En la PC, `BoardClockGate`, dentro de `OnFrame`:**
+  - el puerto de reloj va en `userDrivenPorts`, así que el reloj automático no lo toca;
+  - la compuerta escribe un flanco de subida solo si la placa anunció un ciclo que la PC no ha aplicado;
+  - usa el mismo espaciado del reloj automático, 8 ticks por medio periodo. Con la placa adelantada, la línea de tiempo
+    simulada es exactamente la del modo visual;
+  - entre ciclos el motor sigue corriendo, con 1 ms por tick en espera: un reset asíncrono o la lógica combinacional
+    reaccionan enseguida, como en una FPGA;
+  - el tiempo simulado entre ciclos no es fijo: un diseño con `after` o `wait for` lo nota; uno síncrono no.
+- **Entradas con ciclo:** cada `INPUT` lleva los ciclos que la placa había emitido. Una entrada con ciclo c se aplica
+  después del ciclo c y estrictamente antes del c + 1, vaya como vaya la PC: la placa la manda antes del `CLOCK` que
+  anuncia el c + 1, y la compuerta lee los anuncios antes que las entradas.
+- **Al detener:**
+  1. la placa para su reloj y manda sus contadores antes del `ACK`;
+  2. Kmila aplica lo que se emitió y deja aterrizar el último flanco;
+  3. el último estado llega a la placa;
+  4. `RESET`.
+- **Por omisión** (`kmila-board run` sin `--clock`):
+  - la sección `clock` del mapa;
+  - si no la hay, la placa genera a 4 Hz el puerto que `ClockPortPolicy` reconoce;
+  - con un firmware sin reloj de placa, la PC lo genera y se dice cómo flashear.
+  - En `BridgeOptions`, `Clock = null` sigue siendo el reloj de la PC.
+- **Escala honesta:** el resumen da la frecuencia que midió la placa y la de su temporizador sin las esperas. Con
+  `designHz` también da cuánto tarda aquí un segundo del diseño. El diseño nunca se reescribe.
+
+## Displays de 7 segmentos
+- El mapa describe cada display con el mismo vocabulario de los widgets del modo visual: `type`, `config` y
+  `bindings` de `seven-seg` y `seven-seg-bank`, copiables tal cual desde un `.kviz`. Además lleva los pines físicos y
+  la polaridad del display.
+- `DisplayFeeder` lee las salidas como los widgets: orden MSB = a, selección MSB primero, polaridad `anode`/`cathode`,
+  hex/dec con `SevenSegPatterns`.
+  - En `mux` manda cada cambio de (segmentos, dígitos seleccionados) en orden (`DISPLAY_FEED`).
+  - En `raw`/`hex`/`dec` manda los dígitos cuando cambian (`DISPLAY_DIGITS`).
+- La placa barre el display con su propio temporizador, por omisión 100 barridos por segundo. Con **persistencia**,
+  cada dígito conserva lo último que mostró, así que un diseño multiplexado lento se ve estable.
+- Sin display físico, la variante debug lee sus propios pads (`DISPLAY_TRACE`). Las pruebas comprueban el barrido y el
+  número que se vería sin nadie junto a la placa. Cableado seguro en `docs/CABLEADO.md`.
 
 ## Seguridad eléctrica
 - Todo pin arranca como entrada (alta impedancia); la placa vuelve a entradas al recibir `RESET`, al perder la sesión

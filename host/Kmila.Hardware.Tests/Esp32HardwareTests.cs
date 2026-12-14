@@ -28,6 +28,7 @@ public sealed class Esp32HardwareFactAttribute : FactAttribute
 /// does: on the DevKit's auto-reset circuit, DTR asserted with RTS released pulls GPIO0 low without resetting the chip.
 /// </summary>
 [Trait("Category", "Hardware")]
+[Collection(Esp32Board.Collection)]
 public class Esp32HardwareTests
 {
     private static string Dir(string name) => Path.Combine(AppContext.BaseDirectory, name);

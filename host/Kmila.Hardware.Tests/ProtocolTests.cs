@@ -23,6 +23,9 @@ public class ProtocolTests
             .ToList();
     });
 
+    /// <summary>Every vector of conformance/frames.txt, in file order.</summary>
+    internal static IReadOnlyList<Vector> Reference => Vectors.Value;
+
     public static TheoryData<Vector> All()
     {
         var data = new TheoryData<Vector>();

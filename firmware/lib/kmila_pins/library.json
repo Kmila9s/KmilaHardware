@@ -1,0 +1,7 @@
+{
+  "name": "kmila_pins",
+  "version": "0.2.0",
+  "description": "Which function owns each pin of the board (CONFIG_PIN, clock, displays)",
+  "frameworks": "*",
+  "platforms": "*"
+}

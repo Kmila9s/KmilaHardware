@@ -1,0 +1,7 @@
+{
+  "name": "kmila_display",
+  "version": "0.2.0",
+  "description": "7-segment display the board scans itself, with persistence (docs/PROTOCOLO.md, Displays)",
+  "frameworks": "*",
+  "platforms": "*"
+}

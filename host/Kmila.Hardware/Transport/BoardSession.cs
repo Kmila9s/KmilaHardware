@@ -8,8 +8,9 @@ public sealed class BoardException(string message, Exception? inner = null) : Ex
 
 /// <summary>
 /// One conversation with a board over a byte stream (a serial port, or an in-memory stream in tests): handshake,
-/// pin configuration, output writes, and the board's spontaneous messages (input edges; logs and stats of the debug
-/// variant). Thread-safe for one writer at a time.
+/// pin configuration, output writes, the board clock and displays (revision 1), and the board's spontaneous messages
+/// (input edges, clock announcements; logs, stats and display traces of the debug variant). Sends are serialized, so
+/// several tasks may send at once.
 /// </summary>
 public sealed class BoardSession : IAsyncDisposable
 {
@@ -47,6 +48,10 @@ public sealed class BoardSession : IAsyncDisposable
     public event Action<string>? Dropped;
     /// <summary>The session failed (see <see cref="Fault"/>).</summary>
     public event Action<BoardException>? Faulted;
+    /// <summary>The board clock announced its counters (revision 1).</summary>
+    public event Action<ClockReport>? Clock;
+    /// <summary>A debug-variant board read a display's pads back (revision 1).</summary>
+    public event Action<DisplayTrace>? DisplayTrace;
 
     /// <summary>
     /// Says hello until the board answers or <paramref name="timeout"/> passes. Retries because opening a serial port
@@ -95,6 +100,80 @@ public sealed class BoardSession : IAsyncDisposable
     {
         ThrowIfFaulted();
         return levels.Count == 0 ? Task.CompletedTask : SendAsync(Messages.Write(NextSeq(), levels), ct);
+    }
+
+    /// <summary>
+    /// Starts the board clock (revision 1) and waits for the acknowledgement. A board without it (older firmware, or a
+    /// source it lacks) is refused here with what to do, before anything is sent.
+    /// </summary>
+    public Task StartClockAsync(ClockStart clock, TimeSpan timeout, CancellationToken ct = default)
+    {
+        var caps = (Board ?? throw new InvalidOperationException("StartClockAsync before HelloAsync.")).Capabilities;
+        var needed = clock.Source == ClockSource.Timer ? BoardFeatures.ClockTimer : BoardFeatures.ClockPin;
+        if (!caps.Has(needed))
+            throw new BoardException(
+                $"{_where}: the board's firmware {Board.Firmware} has no {(clock.Source == ClockSource.Timer ? "timer" : "pin")} clock " +
+                "(it is older than this host, or its variant lacks it). Flash this KmilaHardware version's firmware " +
+                "(firmware/, `pio run -e esp32dev_debug -t upload`), or run with --clock pc.");
+        if (clock.Source == ClockSource.Timer && (clock.MilliHz < caps.MinMilliHz || clock.MilliHz > caps.MaxMilliHz))
+            throw new BoardException(
+                $"{_where}: the board's timer gives {caps.MinMilliHz / 1000.0:0.###} Hz to {caps.MaxMilliHz / 1000.0:0.###} Hz; " +
+                $"{clock.MilliHz / 1000.0:0.###} Hz is outside. Choose a frequency in that range.");
+        _clockStopped = false;
+        return CommandAsync(Messages.StartClock(NextSeq(), clock), timeout, "start the clock", ct);
+    }
+
+    // Set when CLOCK_STOP is sent: a CLOCK_DONE after it would only be ignored by the board, so it is not sent.
+    private volatile bool _clockStopped;
+
+    /// <summary>Tells the board how many cycles the host applied (revision 1). No answer unless it is an error.</summary>
+    public Task ClockDoneAsync(uint applied, CancellationToken ct = default)
+    {
+        ThrowIfFaulted();
+        return _clockStopped ? Task.CompletedTask : SendAsync(Messages.ClockDone(NextSeq(), applied), ct);
+    }
+
+    /// <summary>
+    /// Stops the board clock and waits for the acknowledgement (the board sends its final CLOCK first). From here on
+    /// <see cref="ClockDoneAsync"/> sends nothing.
+    /// </summary>
+    public Task StopClockAsync(TimeSpan timeout, CancellationToken ct = default)
+    {
+        _clockStopped = true;
+        return CommandAsync(Messages.StopClock(NextSeq()), timeout, "stop the clock", ct);
+    }
+
+    /// <summary>Configures a display the board scans itself (revision 1) and waits for the acknowledgement.</summary>
+    public Task ConfigureDisplayAsync(DisplayConfig display, TimeSpan timeout, CancellationToken ct = default)
+    {
+        var caps = (Board ?? throw new InvalidOperationException("ConfigureDisplayAsync before HelloAsync.")).Capabilities;
+        if (!caps.Has(BoardFeatures.Display))
+            throw new BoardException(
+                $"{_where}: the board's firmware {Board.Firmware} cannot scan displays (it is older than this host). Flash this " +
+                "KmilaHardware version's firmware (firmware/, `pio run -e esp32dev_debug -t upload`).");
+        if (display.Id >= caps.MaxDisplays || display.DigitPins.Count > caps.MaxDigits)
+            throw new BoardException(
+                $"{_where}: display #{display.Id + 1} with {display.DigitPins.Count} digit(s) does not fit: the board scans " +
+                $"{caps.MaxDisplays} display(s) of up to {caps.MaxDigits} digits.");
+        if (display.Flags.HasFlag(DisplayFlags.Trace) && !caps.Has(BoardFeatures.DisplayTrace))
+            throw new BoardException(
+                $"{_where}: \"trace\" needs the debug variant of the firmware; this board runs {Board.Variant.ToString().ToLowerInvariant()}. " +
+                "Flash `pio run -e esp32dev_debug -t upload`, or remove \"trace\" from the map.");
+        return CommandAsync(Messages.ConfigureDisplay(NextSeq(), display), timeout, $"configure display #{display.Id + 1}", ct);
+    }
+
+    /// <summary>Sets the segments of some digits (bit 0 = a … bit 7 = dp, 1 = lit). No answer unless it is an error.</summary>
+    public Task DisplayDigitsAsync(byte id, byte first, IReadOnlyList<byte> segments, CancellationToken ct = default)
+    {
+        ThrowIfFaulted();
+        return SendAsync(Messages.DisplayDigits(NextSeq(), id, first, segments), ct);
+    }
+
+    /// <summary>What a multiplexed design drove, in order. No answer unless it is an error.</summary>
+    public Task DisplayFeedAsync(byte id, IReadOnlyList<(byte Segments, byte Selected)> states, CancellationToken ct = default)
+    {
+        ThrowIfFaulted();
+        return SendAsync(Messages.DisplayFeed(NextSeq(), id, states), ct);
     }
 
     /// <summary>Round trip to the board; the time it took.</summary>
@@ -215,6 +294,12 @@ public sealed class BoardSession : IAsyncDisposable
                     break;
                 case MessageType.Pong:
                     _pendingPong?.TrySetResult();
+                    break;
+                case MessageType.Clock:
+                    Clock?.Invoke(Messages.ParseClock(frame));
+                    break;
+                case MessageType.DisplayTrace:
+                    DisplayTrace?.Invoke(Messages.ParseDisplayTrace(frame));
                     break;
                 default:
                     Dropped?.Invoke($"unexpected message {frame.Type} (0x{(byte)frame.Type:x2}) from the board; ignored");

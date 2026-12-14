@@ -26,7 +26,7 @@ toda la placa para el diseño). Ver [`docs/ARQUITECTURA.md`](docs/ARQUITECTURA.m
 | `maps/` | Mapas puerto del diseño → pin de la placa |
 | `designs/` | Diseños de demostración |
 | `conformance/` | Vectores del protocolo, los mismos para C++ y .NET |
-| `firmware/` | PlatformIO: firmware de puente (ESP32) y pruebas nativas del protocolo |
+| `firmware/` | PlatformIO: firmware de puente (ESP32) y sus bibliotecas de lógica pura (`kmila_proto`, `kmila_clock`, `kmila_inputs`, `kmila_display`, `kmila_pins`), probadas en la PC |
 | `host/` | .NET 10: `Kmila.Hardware` (protocolo, tarjetas, transporte), `Kmila.Hardware.Bridge` (puente con el motor), `kmila-board` (herramienta), pruebas |
 | `tools/` | `bench-all.sh`: la medición HW0 sobre todas las prácticas ([`docs/MEDICIONES.md`](docs/MEDICIONES.md)) |
 | `core/` | Reservado: núcleo C/C++ de la FPGA virtual |
@@ -45,7 +45,7 @@ dotnet build -c Release -p:TargetFrameworks=net10.0
 dotnet test  -c Release -p:TargetFrameworks=net10.0
 
 cd ../firmware
-pio test -e native          # protocolo en C++ contra conformance/
+pio test -e native          # protocolo (contra conformance/), reloj, entradas, display y pines, en la PC
 pio run  -e esp32dev_debug  # firmware de puente, variante debug
 pio run  -e esp32dev_raw    # variante raw
 ```
@@ -57,6 +57,21 @@ sin reiniciar el chip). Solo corre si `KMILA_HW_PORT` nombra el puerto; si no, s
 ```bash
 KMILA_HW_PORT=/dev/ttyUSB0 dotnet test -c Release -p:TargetFrameworks=net10.0 --filter Category=Hardware
 ```
+
+`Esp32ClockHardwareTests` agrega el reloj de la placa y los displays en la placa real:
+- el temporizador a 50 Hz, 2 kHz y 10 kHz;
+- BOOT como reloj, paso a paso, y como reset;
+- el `Contador_9999` leído de los pads, sin display.
+
+Cómo operar el banco del homelab: [`docs/BANCO.md`](docs/BANCO.md).
+
+**Una corrida con el reloj de la placa:**
+
+```bash
+kmila-board run --design designs/contador_9999.vhdl --map maps/contador_9999-esp32.json --port /dev/ttyUSB0 --seconds 20
+```
+
+El mapa pide 50 Hz, y el resumen da la escala frente a los 50 MHz de la tarjeta original del diseño.
 
 ## Uso (M-Puente)
 ```bash

@@ -15,13 +15,25 @@ public static class Program
           kmila-board ports                                     puertos serie de esta máquina
           kmila-board hello --port P [--baud N]                 saludo: firmware, variante y placa
           kmila-board run --design F [--design F2 …] [--entity E] --map M --port P
-                          [--boards DIR] [--tick-ms N] [--seconds S] [--baud N]
+                          [--boards DIR] [--clock C] [--tick-ms N] [--seconds S] [--baud N]
                                                                 el diseño en Kmila, la placa como manos y ojos
-          kmila-board bench --design F [--entity E] [--seconds S]
+          kmila-board bench --design F [--entity E] [--seconds S] [--clock fake]
                                                                 ciclos reales por segundo del motor (HW0)
 
-        --tick-ms: retardo por tick del motor (0 = tan rápido como pueda; sin la opción: velocidad normal del modo
-        visual, reloj automático de ~4 Hz). Ctrl+C detiene la corrida y devuelve los pines a entradas.
+        --clock: quién marca el paso del diseño.
+          timer:HZ                  el temporizador de la placa (p. ej. timer:50); la placa espera a la PC si esta
+                                    se atrasa y lo cuenta
+          pin:NOMBRE[:falling][:up|:down][:20ms]
+                                    flancos en un pin de la placa: un oscilador, o un botón para ir ciclo a ciclo
+                                    (p. ej. pin:GPIO0:falling:up:20ms, el botón BOOT)
+          pc                        el reloj automático del modo visual, en la PC
+          Sin la opción: la sección "clock" del mapa; si no la hay y el diseño tiene un puerto de reloj (clk, clock…),
+          la placa lo genera a 4 Hz.
+        --tick-ms: con el reloj de la PC, retardo por tick del motor (0 = tan rápido como pueda; sin la opción:
+          velocidad normal del modo visual, ~4 Hz).
+        bench --clock fake: el mismo motor con la compuerta del reloj de la placa y una placa en memoria sin atraso
+          (el techo del reloj de la placa en esta máquina).
+        Ctrl+C detiene la corrida, para el reloj de la placa y devuelve los pines a entradas.
         """;
 
     public static async Task<int> Main(string[] args)
@@ -106,33 +118,87 @@ public static class Program
     private static async Task<int> RunAsync(Options o, CancellationToken ct)
     {
         var design = DesignLoader.Load(o.All("--design"), o.Get("--entity"));
+        // Rule 26: Kmila runs what it can, and says what GHDL or the standard would object to.
+        foreach (string warning in design.Warnings)
+            Console.WriteLine($"aviso: {warning}");
         var map = PinMap.Load(o.Require("--map"));
         var board = BoardCatalog.Load(o.BoardsDir).Get(map.Board);
+        BridgeRunner.EnsureUsable(design, board, map); // before touching the port
+        string? clockOption = o.Get("--clock");
+        if (o.Int("--tick-ms") is not null)
+        {
+            if (clockOption is not null and not "pc")
+                throw new UsageException($"--tick-ms paces the PC clock; it does not go with --clock {clockOption} (the board sets the pace).");
+            clockOption = "pc";
+        }
+
+        string port = o.Require("--port");
+        await using var session = new BoardSession(SerialLink.Open(port, o.Baud), port);
+        var hello = await session.HelloAsync(o.Timeout, ct);
+        var clock = ClockChoice.Resolve(clockOption, map, design, hello, Console.WriteLine);
         var runner = new BridgeRunner(design, board, map, new BridgeOptions
         {
-            TickDelayMs = o.Int("--tick-ms"),
+            TickDelayMs = clock is null ? o.Int("--tick-ms") : null,
+            Clock = clock,
             Timeout = o.Timeout,
             Log = Console.WriteLine,
         });
-        string port = o.Require("--port");
-        await using var session = new BoardSession(SerialLink.Open(port, o.Baud), port);
         Console.WriteLine($"diseño {design.Top} ({design.Path}) en {board.Name}, puerto {port}. Ctrl+C para detener.");
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         if (o.Int("--seconds") is { } s)
             limit.CancelAfter(TimeSpan.FromSeconds(s));
         var summary = await runner.RunAsync(session, limit.Token);
         Console.WriteLine($"fin: {summary.Ending}. {summary.Elapsed.TotalSeconds:0.0} s, {summary.Ticks} ticks, " +
-                          $"{summary.WritesSent} escrituras a la placa, {summary.InputEdges} flancos de entrada.");
+                          $"{summary.WritesSent} escrituras a la placa, {summary.InputEdges} flancos de entrada" +
+                          (summary.OutputStatesMerged > 0 ? $", {summary.OutputStatesMerged} estados de salida fusionados porque el enlace no alcanzó." : "."));
+        if (summary.Clock is { } c)
+        {
+            string measured = c.MeasuredHz is { } hz ? $"la placa dio {hz:0.##} Hz" : "la placa no anunció ciclos suficientes para medir su frecuencia";
+            string asked = c.RequestedHz is { } want
+                ? $" (pedidos {want:0.###}{(c.Waits > 0 && c.TimerHz is { } timer ? $"; su temporizador, sin las esperas, {timer:0.##}" : "")})"
+                : "";
+            Console.WriteLine($"reloj de la placa en {c.Port}: {measured}{asked}; Kmila aplicó {c.Applied} de {c.Issued} ciclos; " +
+                              $"esperó a la PC {c.Waits} {(c.Waits == 1 ? "vez" : "veces")} ({c.Waited.TotalMilliseconds:0} ms)" +
+                              (c.Lost > 0 ? $"; {c.Lost} flancos perdidos (el pin dio más ciclos de los que la PC alcanzó a aplicar)." : "."));
+            if (c.SecondsPerDesignSecond is { } scale)
+                Console.WriteLine($"escala: 1 s de tu diseño (a {Hz(c.DesignHz!.Value)}) tarda {Duration(scale)} aquí.");
+        }
+        if (summary.DisplayChanges > 0 || summary.DisplayStatesMerged > 0)
+            Console.WriteLine($"displays: {summary.DisplayChanges} cambios del diseño" +
+                              (summary.DisplayStatesMerged > 0 ? $", {summary.DisplayStatesMerged} estados fusionados porque el enlace no alcanzó." : "."));
         return 0;
     }
+
+    private static string Hz(double hz) => hz switch
+    {
+        >= 1e9 => $"{hz / 1e9:0.###} GHz",
+        >= 1e6 => $"{hz / 1e6:0.###} MHz",
+        >= 1e3 => $"{hz / 1e3:0.###} kHz",
+        _ => $"{hz:0.###} Hz",
+    };
+
+    private static string Duration(double seconds) => seconds switch
+    {
+        < 120 => $"{seconds:0.#} s",
+        < 7200 => $"{seconds / 60:0.#} min",
+        < 172800 => $"{seconds / 3600:0.#} h",
+        < 31557600 * 2.0 => $"{seconds / 86400:0.#} días",
+        _ => $"{seconds / 31557600:0.#} años",
+    };
 
     private static async Task<int> BenchAsync(Options o, CancellationToken ct)
     {
         var design = DesignLoader.Load(o.All("--design"), o.Get("--entity"));
-        var r = await EngineBench.RunAsync(design, TimeSpan.FromSeconds(o.Int("--seconds") ?? 5), ct);
+        bool gated = o.Get("--clock") switch
+        {
+            null => false,
+            "fake" => true,
+            var other => throw new UsageException($"bench --clock takes only 'fake' (the board clock's gate with an in-memory board), not '{other}'."),
+        };
+        var r = await EngineBench.RunAsync(design, TimeSpan.FromSeconds(o.Int("--seconds") ?? 5), gated, ct);
         Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
             $"{Path.GetFileName(r.Design)}\t{design.Top}\treloj={r.ClockPort ?? "-"}\t{r.Elapsed.TotalSeconds:0.00} s\t" +
-            $"{r.Ticks} ticks\t{r.TicksPerSecond:0} ticks/s\t{r.RisingEdges} flancos\t{r.ClockHz:0.0} Hz"));
+            $"{r.Ticks} ticks\t{r.TicksPerSecond:0} ticks/s\t{r.RisingEdges} flancos\t{r.ClockHz:0.0} Hz{(gated ? "\tcompuerta" : "")}"));
         return 0;
     }
 }

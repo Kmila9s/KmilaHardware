@@ -19,9 +19,15 @@ visual (`VisualRunCoordinator`, `VisualSpeed.Free`, sin placa) y cuenta ticks y 
 |---|---|---|
 | Mac M1, 8 GB, en reposo | 1 223 208 · 113 624 · 3 110 129 | 52 787 · 21 975 · 7 102 · 94 545 |
 | Raspberry Pi 5, 8 GB (homelab .3), **carga ≈ 21 en 4 núcleos** | 114 880 · 20 904 · 534 378 | 3 609 · 2 608 · 1 307 · 13 524 |
+| Raspberry Pi 5, 8 GB (homelab .3), **en reposo** (2026-12-13, carga < 1,5 en cada diseño) | 451 643 · 82 292 · 785 342 | 14 200 · 9 650 · 5 143 · 28 388 |
 
-- Mac / Pi (mediana de la razón por diseño): **13,3×**. La Pi estaba ocupada por los runners de CI y los contenedores
-  del homelab: sus números son un piso bajo carga, no su capacidad. Repetir con la Pi en reposo.
+- Mac / Pi con carga (mediana de la razón por diseño): **13,3×**. La Pi estaba ocupada por los runners de CI y los
+  contenedores del homelab: esos números son un piso bajo carga, no su capacidad.
+- **Pi en reposo (2026-12-13):** `tools/bench-all.sh` esperó a que `load1` bajara de 1,5 antes de cada diseño y anotó
+  la carga en el TSV (`docs/mediciones/2026-12-13-pi5-reposo.tsv`; los 140 diseños en reposo, ninguno medido con
+  carga). Mac / Pi en reposo: **3,4×** (mediana por diseño); la carga de la Pi la frenaba 4,4×.
+  `m1-from-zero/medium/04-counter-4bit` da 10 649 Hz en la Pi en reposo; el más lento con reloj es
+  `uart-start-bit` (5,1 kHz).
 - Ejemplo: `m1-from-zero/medium/04-counter-4bit` da 21 180 Hz en la Mac.
 - Los más lentos con reloj: `traffic_table_fill` (7,1 kHz Mac), `arbiter_rr` (1,3 kHz Pi).
 
@@ -35,3 +41,42 @@ visual (`VisualRunCoordinator`, `VisualSpeed.Free`, sin placa) y cuenta ticks y 
   resolverá M-FPGA-placa (el diseño corre en la placa).
 - Con la placa real (ESP32 del homelab, velocidad normal): el contador corrió 452 ticks en 7,7 s, 28 escrituras
   (una por flanco del reloj de ~4 Hz) y 2 lecturas iniciales de entrada; sin errores.
+
+## El reloj de la placa (HW-E2, 2026-12-13)
+### Techo de la compuerta (`kmila-board bench --clock fake`)
+- Cada diseño con reloj corre 2 s con el reloj automático del modo visual y 2 s con la compuerta del reloj de placa,
+  contra una placa en memoria que anunció todos los ciclos (`Announce(uint.MaxValue)`): el costo de la compuerta sin
+  esperar a nadie.
+- Mac M1 en reposo, las 59 prácticas con reloj de `wt-hw` (`docs/mediciones/2026-12-13-mac-m1-compuerta.tsv`; los 5
+  diseños de `cli-designs` no están en el árbol de esta vertiente):
+
+| | Mediana | p10 | Mínimo |
+|---|---|---|---|
+| Reloj automático (Hz) | 83 209 | | |
+| Con compuerta (Hz) | 70 891 | 57 316 | 46 693 (`arbiter_rr`) |
+| Compuerta / automático | 0,84 | 0,78 | 0,75 |
+
+- La compuerta cuesta ≈ 16 % (mediana): lee los anuncios y aplica las entradas en cada tick.
+- Las cifras del reloj automático difieren de las del 2026-12-12 porque el motor de `main` cambió entre las dos
+  mediciones (`wt-hw` al 2026-12-13); la razón se mide en la misma corrida.
+- **Pendiente:** la misma medición en la Pi en reposo. Hoy su carga estaba entre 20 y 30 por los runners de CI (ver
+  `NOTAS_vertiente_hardware.md`).
+
+### Con la placa real (ESP32 del homelab, Pi → USB → ESP32, Pi con carga ≈ 20)
+- `hello`: ida y vuelta de 10,0–10,2 ms con el firmware 0.2.0, debug y raw.
+
+| Corrida | La placa dio | Su temporizador sin las esperas | Ciclos aplicados | Esperas |
+|---|---|---|---|---|
+| `contador_9999`, 50 Hz, 8 s, display de 4 dígitos | 49,65 Hz | 49,96 Hz | 390 de 390 | 2 (50 ms) |
+| `contador`, 10 kHz, 4 s | 2 411 Hz | 9 981 Hz | 9 325 de 9 325 | 111 (2,9 s) |
+
+- **A 10 kHz la PC no alcanza a la placa:**
+  - la placa espera y no se pierde ningún ciclo;
+  - el paso real baja a 2,4 kHz y el resumen lo dice;
+  - las salidas cambian más rápido de lo que caben `WRITE` en el enlace: 8 849 estados se fusionaron, y el resumen
+    también lo dice.
+- Escala del `Contador_9999`: escrito para 50 MHz, a 50 Hz un segundo del diseño tarda 11,7 días.
+- Las pruebas 1–5 de `Esp32ClockHardwareTests` y la de E1 pasaron **5 veces seguidas** con la variante debug. Con la
+  variante raw pasaron las pruebas 1–4: la 5 necesita `DISPLAY_TRACE`, que solo existe en debug.
+- **Pendiente:** probar 460 800 y 921 600 baudios contra 115 200 (cero CRC malos en 10 min). Una velocidad mayor solo
+  se propone si se mide.

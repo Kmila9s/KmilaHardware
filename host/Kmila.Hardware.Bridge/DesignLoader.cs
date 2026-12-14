@@ -5,7 +5,14 @@ using Kmila.Hardware.Boards;
 namespace Kmila.Hardware.Bridge;
 
 /// <summary>A design ready to run: its flat IR and the ports the map validation sees.</summary>
-public sealed record LoadedDesign(string Path, string Top, IrDesign Ir, IReadOnlyList<DesignPort> Ports);
+public sealed record LoadedDesign(string Path, string Top, IrDesign Ir, IReadOnlyList<DesignPort> Ports)
+{
+    /// <summary>
+    /// What the front-end noticed but runs anyway (rule 26: execution is permissive; GHDL would reject the ones marked
+    /// so), formatted as <c>kmila check</c> and GHDL write them: <c>file:line:col: warning [code]: reason</c>.
+    /// </summary>
+    public IReadOnlyList<string> Warnings { get; init; } = [];
+}
 
 /// <summary>
 /// Loads an HDL design the way Kmila's Visual mode does (front-end chosen by the file, elaborated into one flat
@@ -52,7 +59,11 @@ public static class DesignLoader
                 $"{top}: no entity with an architecture{(entity is null ? "" : $" named '{entity}'")}; " +
                 $"entities found: {(design.Entities.Count == 0 ? "none" : string.Join(", ", design.Entities.Select(e => e.Name)))}.");
         var ir = design.Unit!.IrOf(entry);
-        return new LoadedDesign(top, entry.Name, ir, PortsOf(ir));
+        var warnings = design.Diagnostics
+            .Where(d => d.Severity >= Parser.Models.DiagnosticSeverity.Warning || d.GhdlRejects)
+            .Select(d => d.Format(top) + (d.GhdlRejects ? " (GHDL rejects this; Kmila runs it)" : ""))
+            .ToList();
+        return new LoadedDesign(top, entry.Name, ir, PortsOf(ir)) { Warnings = warnings };
     }
 
     /// <summary>The design's ports as the map validation sees them.</summary>

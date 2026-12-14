@@ -1,0 +1,7 @@
+{
+  "name": "kmila_inputs",
+  "version": "0.2.0",
+  "description": "Input debouncer with bounce count (docs/PROTOCOLO.md, INPUT rev. 1)",
+  "frameworks": "*",
+  "platforms": "*"
+}
