@@ -102,6 +102,37 @@ public sealed class BoardSession : IAsyncDisposable
         return levels.Count == 0 ? Task.CompletedTask : SendAsync(Messages.Write(NextSeq(), levels), ct);
     }
 
+    /// <summary>Bytes of frames sent in one write by <see cref="WriteBatchAsync"/> (the board's serial buffer holds 1 KiB).</summary>
+    public const int MaxBatchBytes = 512;
+
+    /// <summary>
+    /// Several WRITEs, in order, in as few writes to the link as fit in <see cref="MaxBatchBytes"/>: one USB transfer and
+    /// one flush for many states, instead of one each. No answer unless it is an error.
+    /// </summary>
+    public async Task WriteBatchAsync(IReadOnlyList<IReadOnlyList<(byte Pin, bool High)>> writes, CancellationToken ct = default)
+    {
+        ThrowIfFaulted();
+        var batch = new List<Frame>();
+        int bytes = 0;
+        foreach (var levels in writes)
+        {
+            if (levels.Count == 0)
+                continue;
+            var frame = Messages.Write(NextSeq(), levels);
+            int size = frame.Encode().Length;
+            if (batch.Count > 0 && bytes + size > MaxBatchBytes)
+            {
+                await SendAsync(batch, ct).ConfigureAwait(false);
+                batch.Clear();
+                bytes = 0;
+            }
+            batch.Add(frame);
+            bytes += size;
+        }
+        if (batch.Count > 0)
+            await SendAsync(batch, ct).ConfigureAwait(false);
+    }
+
     /// <summary>
     /// Starts the board clock (revision 1) and waits for the acknowledgement. A board without it (older firmware, or a
     /// source it lacks) is refused here with what to do, before anything is sent.
@@ -215,9 +246,11 @@ public sealed class BoardSession : IAsyncDisposable
         }
     }
 
-    private async Task SendAsync(Frame frame, CancellationToken ct)
+    private Task SendAsync(Frame frame, CancellationToken ct) => SendAsync([frame], ct);
+
+    private async Task SendAsync(IReadOnlyList<Frame> frames, CancellationToken ct)
     {
-        var bytes = frame.Encode();
+        byte[] bytes = frames.Count == 1 ? frames[0].Encode() : [.. frames.SelectMany(f => f.Encode())];
         await _writeLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -226,7 +259,7 @@ public sealed class BoardSession : IAsyncDisposable
         }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException or TimeoutException)
         {
-            throw Fail(new BoardException($"{_where}: could not send {frame.Type} to the board ({ex.Message}). Was it unplugged?", ex));
+            throw Fail(new BoardException($"{_where}: could not send {string.Join(", ", frames.Select(f => f.Type).Distinct())} to the board ({ex.Message}). Was it unplugged?", ex));
         }
         finally
         {
