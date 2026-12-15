@@ -53,3 +53,4 @@ ack_auth_failed | 82211b0f | 2b00 | 0582211b0f022b00
 ack_usb_only | 82221010 | 4d74 | 0782221010744d00
 ack_wifi_bad_config | 82230d11 | 1f4a | 0782230d114a1f00
 ack_pairing_full | 82241912 | 650e | 07822419120e6500
+bye | 1525 | 954e | 0515254e9500

@@ -151,6 +151,7 @@ CASES += [
     ("ack_usb_only", bytes([0x82, 0x22, 0x10, 16])),
     ("ack_wifi_bad_config", bytes([0x82, 0x23, 0x0D, 17])),
     ("ack_pairing_full", bytes([0x82, 0x24, 0x19, 18])),
+    ("bye", bytes([0x15, 0x25])),
 ]
 
 # The tags of a signed session (conformance/auth.txt): the handshake, then frames each way with their tag and the wire
@@ -173,6 +174,51 @@ for name, direction, n, payload in TAGGED:
     tag = frame_tag(SESSION_KEY, direction, n, raw)
     auth_lines.append(f"tag | {name} | {SESSION_KEY.hex()} | {direction.decode()} | {n} | {raw.hex()} | {tag.hex()} | {(cobs_encode(raw + tag) + b'\x00').hex()}")
 Path(__file__).with_name("auth.txt").write_text("\n".join(auth_lines) + "\n", encoding="utf-8")
+
+
+def c_bytes(data: bytes) -> str:
+    return "{" + ", ".join(f"0x{b:02x}" for b in data) + "}"
+
+
+# The same signed session as a C header: the firmware's tests run on the board too, where there is no file to read.
+header = [
+    "// Kmila board protocol, revision 2 — the signed session of conformance/auth.txt as C arrays, for the firmware's",
+    "// tests (natively and on the board). Written by gen_frames.py; do not edit.",
+    "#pragma once",
+    "#include <stddef.h>",
+    "#include <stdint.h>",
+    "",
+    "namespace kmila_vectors {",
+    "",
+    f"static const uint8_t kKey[32] = {c_bytes(AUTH_KEY)};",
+    f"static const uint8_t kNonceB[16] = {c_bytes(NONCE_B)};",
+    f"static const uint8_t kNonceH[16] = {c_bytes(NONCE_H)};",
+    f"static const uint8_t kTagH[32] = {c_bytes(TAG_H)};",
+    f"static const uint8_t kTagB[32] = {c_bytes(TAG_B)};",
+    f"static const uint8_t kSessionKey[32] = {c_bytes(SESSION_KEY)};",
+    "",
+    "struct TaggedVector {",
+    "  const char* name;",
+    "  uint8_t dir;",
+    "  uint32_t n;",
+    "  const uint8_t* raw;",
+    "  size_t raw_len;",
+    "  uint8_t tag[8];",
+    "  const uint8_t* wire;",
+    "  size_t wire_len;",
+    "};",
+    "",
+]
+entries = []
+for i, (name, direction, n, payload) in enumerate(TAGGED):
+    raw = raw_frame(payload)
+    tag = frame_tag(SESSION_KEY, direction, n, raw)
+    wire = cobs_encode(raw + tag) + b"\x00"
+    header.append(f"static const uint8_t kRaw{i}[] = {c_bytes(raw)};")
+    header.append(f"static const uint8_t kWire{i}[] = {c_bytes(wire)};")
+    entries.append(f'    {{"{name}", \'{direction.decode()}\', {n}u, kRaw{i}, sizeof kRaw{i}, {c_bytes(tag)}, kWire{i}, sizeof kWire{i}}},')
+header += ["", "static const TaggedVector kTagged[] = {"] + entries + ["};", "", "}  // namespace kmila_vectors", ""]
+Path(__file__).with_name("auth_vectors.h").write_text("\n".join(header), encoding="utf-8")
 
 lines = [
     "# Kmila board protocol v0 (revisions 0, 1 and 2) — conformance vectors (docs/PROTOCOLO.md). Written by gen_frames.py; do not edit.",

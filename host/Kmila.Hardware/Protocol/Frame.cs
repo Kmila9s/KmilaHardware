@@ -40,6 +40,8 @@ public enum MessageType : byte
     SetBaud = 0x13,
     /// <summary>Revision 2, USB only, debug variant: drop the Wi-Fi for a while (tests without hands on the board).</summary>
     WifiDrop = 0x14,
+    /// <summary>Revision 2: end this link's session now (pins back to input), instead of going quiet for 3 s.</summary>
+    Bye = 0x15,
     HelloReply = 0x81,
     Ack = 0x82,
     Input = 0x83,

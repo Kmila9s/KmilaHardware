@@ -21,6 +21,8 @@ enum MessageType : uint8_t {
   // AUTH only over TCP; WIFI_DROP only in the debug variant.
   kWifiScan = 0x0C, kWifiConfig = 0x0D, kWifiStatus = 0x0E, kWifiForget = 0x0F, kPair = 0x10, kUnpair = 0x11,
   kAuth = 0x12, kSetBaud = 0x13, kWifiDrop = 0x14,
+  // Revision 2, any link: the sender ends its session now (pins to input) instead of going quiet for 3 s.
+  kBye = 0x15,
   kHelloReply = 0x81, kAck = 0x82, kInput = 0x83, kLog = 0x84, kStats = 0x85, kPong = 0x86,
   // Revision 1.
   kClock = 0x87, kDisplayTrace = 0x88,
@@ -66,6 +68,7 @@ constexpr size_t kTagBytes = 32;         // HMAC-SHA256 in AUTH and AUTH_OK
 constexpr size_t kFrameTagBytes = 8;     // tag of each frame of a signed session
 constexpr size_t kPairingKeyBytes = 32;
 constexpr size_t kMaxSignedEncoded = kMaxEncoded + kFrameTagBytes;
+constexpr size_t kMaxSignedWire = kMaxSignedEncoded + 1;
 
 enum PinMode : uint8_t { kModeInput = 0, kModeInputPullUp = 1, kModeInputPullDown = 2, kModeOutput = 3 };
 
@@ -87,9 +90,16 @@ struct Frame {
 // Writes the frame as sent (COBS(type seq body crc) 0x00) into out (kMaxWire bytes); returns its length.
 size_t frame_encode(const Frame& f, uint8_t* out);
 
-enum DecodeResult { kDecoded, kBadCobs, kTooShort, kCrcMismatch, kTooLong };
+// kBadTag: a frame of a signed session (revision 2) whose tag does not check.
+enum DecodeResult { kDecoded, kBadCobs, kTooShort, kCrcMismatch, kTooLong, kBadTag };
 
 // Decodes one block (without its 0x00).
 DecodeResult frame_decode(const uint8_t* encoded, size_t len, Frame& f);
+
+// The bytes before COBS (type, seq, body, crc) into raw (kMaxRaw bytes); returns their length.
+size_t frame_raw(const Frame& f, uint8_t* raw);
+
+// The frame in raw (type, seq, body, crc), checking its length and CRC.
+DecodeResult frame_from_raw(const uint8_t* raw, size_t len, Frame& f);
 
 }  // namespace kmila

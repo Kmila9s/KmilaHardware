@@ -225,6 +225,8 @@ public static partial class Messages
         return new Frame(MessageType.Auth, seq, [.. hostNonce, .. hostTag]);
     }
 
+    public static Frame Bye(byte seq) => new(MessageType.Bye, seq, []);
+
     public static Frame SetBaud(byte seq, uint baud)
     {
         var body = new byte[4];

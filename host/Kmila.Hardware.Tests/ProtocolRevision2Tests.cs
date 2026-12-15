@@ -181,6 +181,7 @@ public class ProtocolRevision2Tests
         SameAs("auth", Messages.Auth(0x1B, HostNonce, LinkAuth.HostTag(Key, BoardNonce, HostNonce)));
         SameAs("set_baud_921600", Messages.SetBaud(0x1C, 921_600));
         SameAs("wifi_drop_3000ms", Messages.WifiDrop(0x1D, 3_000));
+        SameAs("bye", Messages.Bye(0x25));
     }
 
     [Fact]

@@ -57,6 +57,7 @@ El byte de versión solo cambia si un cambio deja de ser compatible.
 | 0x12 | `AUTH` | `nonce_pc:16, etiqueta:32` | `AUTH_OK`, o `ACK AUTH_FAILED`/`BUSY` y la placa cierra | 2, solo TCP |
 | 0x13 | `SET_BAUD` | `baudios:u32` | `ACK` (a la velocidad de antes) | 2, solo USB |
 | 0x14 | `WIFI_DROP` | `ms:u32` | `ACK`; la placa deja su red ese tiempo | 2, solo USB, solo debug |
+| 0x15 | `BYE` | — | `ACK`, y la sesión de ese enlace termina (pines a entrada) sin esperar 3 s | 2 |
 
 Al configurar un pin como entrada (modos 0–2) la placa responde el `ACK` y enseguida un `INPUT` con su nivel actual,
 para que el diseño arranque con el valor real. Después manda un `INPUT` por cada flanco (con antirrebote de 5 ms en la
@@ -207,7 +208,8 @@ emparejada (solo el nombre).
 
 **Una sesión a la vez:** el enlace que la abre (USB con `HELLO`; TCP con `AUTH_OK`) es su dueño. El otro recibe el
 saludo con el bit «ocupada» y `ACK BUSY` en todo lo demás. La sesión termina si el dueño cierra el enlace, si pasan 3 s
-sin tramas o si la placa pierde el Wi-Fi. Al terminar: pines a entrada, reloj detenido, displays apagados y la
+sin tramas, si manda `BYE` o si la placa pierde el Wi-Fi. `WIFI_STATUS` y `WIFI_DROP` por USB se atienden aunque la
+sesión sea de otro enlace (leen o son de prueba). Al terminar: pines a entrada, reloj detenido, displays apagados y la
 velocidad USB de vuelta a la de arranque.
 
 **Velocidad USB (`SET_BAUD`):**
