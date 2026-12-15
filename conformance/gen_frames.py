@@ -4,6 +4,8 @@
 The firmware (C++) and the host (.NET) are each tested against the file this writes; this script is only the
 tool that writes it, kept so the vectors can be regenerated and reviewed. Run: python3 -I conformance/gen_frames.py
 """
+import hashlib
+import hmac
 from pathlib import Path
 
 
@@ -91,11 +93,92 @@ CASES += [
     ("ack_no_session", bytes([0x82, 0x13, 0x05, 12])),
 ]
 
+
+# Revision 2 (2026-12-14, HW-E3): Wi-Fi (TCP with the same frames), pairing and per-frame tags, the board's own access
+# point, negotiated USB baud. Additive again: appended after revision 1. The SSIDs and passwords here are made up.
+AUTH_KEY = bytes(range(32))                      # a pairing key (32 bytes)
+NONCE_B = bytes(range(0xA0, 0xB0))               # the board's nonce (16 bytes)
+NONCE_H = bytes(range(0xC0, 0xD0))               # the host's nonce (16 bytes)
+
+
+def hmac256(key: bytes, data: bytes) -> bytes:
+    return hmac.new(key, data, hashlib.sha256).digest()
+
+
+TAG_H = hmac256(AUTH_KEY, b"kmila-auth-h" + NONCE_B + NONCE_H)
+TAG_B = hmac256(AUTH_KEY, b"kmila-auth-b" + NONCE_H + NONCE_B)
+SESSION_KEY = hmac256(AUTH_KEY, b"kmila-session" + NONCE_B + NONCE_H)
+
+
+def raw_frame(payload: bytes) -> bytes:
+    crc = crc16_ccitt_false(payload)
+    return payload + bytes([crc & 0xFF, crc >> 8])
+
+
+def frame_tag(session_key: bytes, direction: bytes, n: int, raw: bytes) -> bytes:
+    return hmac256(session_key, direction + n.to_bytes(4, "little") + raw)[:8]
+
+
+def lstr(text: bytes) -> bytes:
+    return bytes([len(text)]) + text
+
+
+CAPS_REV2 = bytes([0x7F]) + u32(10) + u32(10_000_000) + bytes([2, 8])   # bits 0-6: clock, displays, trace, Wi-Fi, AP, baud
+CASES += [
+    ("hello_reply_rev2_usb", bytes([0x81, 0x00, 0, 0, 3, 0, 1, 13]) + b"esp32-devkitc" + CAPS_REV2 + u32(921_600) + bytes([0x00])),
+    ("hello_reply_rev2_tcp_with_nonce", bytes([0x81, 0x00, 0, 0, 3, 0, 0, 13]) + b"esp32-devkitc" + CAPS_REV2 + u32(921_600)
+     + bytes([0x04]) + NONCE_B),
+    ("hello_reply_rev2_busy_over_wifi", bytes([0x81, 0x00, 0, 0, 3, 0, 1, 13]) + b"esp32-devkitc" + CAPS_REV2 + u32(921_600) + bytes([0x03])),
+    ("wifi_scan", bytes([0x0C, 0x14])),
+    ("wifi_scan_reply_two_networks", bytes([0x89, 0x14, 5, 2]) + bytes([0xC4, 6, 7]) + lstr(b"aula-2.4")
+     + bytes([0xB5, 11, 3]) + lstr(b"lab")),
+    ("wifi_config_station", bytes([0x0D, 0x15, 1, 0x01]) + lstr(b"aula-2.4") + lstr(b"contrasena-12") + lstr(b"") + lstr(b"")),
+    ("wifi_config_own_network_named", bytes([0x0D, 0x16, 2, 0x06]) + lstr(b"") + lstr(b"") + lstr(b"clave-de-la-placa") + lstr(b"lab1")),
+    ("wifi_status", bytes([0x0E, 0x17])),
+    ("wifi_status_reply_connected", bytes([0x8A, 0x17, 1, 2, 0, 0, 0xC4, 6, 192, 168, 0, 57]) + (7269).to_bytes(2, "little")
+     + bytes([0]) + lstr(b"aula-2.4") + lstr(b"kmila-a1b2c3") + bytes([2]) + lstr(b"mac") + lstr(b"homelab")),
+    ("wifi_forget", bytes([0x0F, 0x18])),
+    ("pair_mac", bytes([0x10, 0x19]) + lstr(b"mac") + AUTH_KEY),
+    ("unpair_all", bytes([0x11, 0x1A, 0])),
+    ("auth", bytes([0x12, 0x1B]) + NONCE_H + TAG_H),
+    ("auth_ok", bytes([0x8B, 0x1B]) + TAG_B),
+    ("set_baud_921600", bytes([0x13, 0x1C]) + u32(921_600)),
+    ("wifi_drop_3000ms", bytes([0x14, 0x1D]) + u32(3_000)),
+    ("stats_rev2", bytes([0x85, 0x1E]) + u32(10) + u32(0) + u32(7) + u32(3) + u32(1) + u32(2)),
+    ("ack_busy", bytes([0x82, 0x1F, 0x01, 13])),
+    ("ack_auth_required", bytes([0x82, 0x20, 0x02, 14])),
+    ("ack_auth_failed", bytes([0x82, 0x21, 0x1B, 15])),
+    ("ack_usb_only", bytes([0x82, 0x22, 0x10, 16])),
+    ("ack_wifi_bad_config", bytes([0x82, 0x23, 0x0D, 17])),
+    ("ack_pairing_full", bytes([0x82, 0x24, 0x19, 18])),
+]
+
+# The tags of a signed session (conformance/auth.txt): the handshake, then frames each way with their tag and the wire
+# bytes a TCP link carries after AUTH_OK: COBS(type seq body crc tag8) 0x00.
+TAGGED = [
+    ("host_ping_n0", b"H", 0, bytes([0x05, 0x01])),
+    ("host_write_n1", b"H", 1, bytes([0x03, 0x02, 2, 2, 1, 4, 0])),
+    ("board_pong_n0", b"B", 0, bytes([0x86, 0x01])),
+    ("board_clock_n7", b"B", 7, bytes([0x87, 0x09]) + u32(250) + u32(5_000_000) + u32(3) + u32(41_000) + u32(0) + u32(10_000)),
+    ("host_ping_n4294967295", b"H", 0xFFFFFFFF, bytes([0x05, 0xFF])),
+]
+auth_lines = [
+    "# Kmila board protocol, revision 2 — signed sessions over TCP (docs/PROTOCOLO.md, «Seguridad»). Written by gen_frames.py; do not edit.",
+    "# handshake | name | key | nonce_b | nonce_h | tag_h = HMAC(key, 'kmila-auth-h'|nonce_b|nonce_h) | tag_b = HMAC(key, 'kmila-auth-b'|nonce_h|nonce_b) | session key = HMAC(key, 'kmila-session'|nonce_b|nonce_h)",
+    "# tag | name | session key | direction (H host->board, B board->host) | n | raw (type seq body crc) | tag8 = HMAC(session key, dir|n u32 le|raw)[0:8] | wire = COBS(raw|tag8) 00",
+    f"handshake | session_a | {AUTH_KEY.hex()} | {NONCE_B.hex()} | {NONCE_H.hex()} | {TAG_H.hex()} | {TAG_B.hex()} | {SESSION_KEY.hex()}",
+]
+for name, direction, n, payload in TAGGED:
+    raw = raw_frame(payload)
+    tag = frame_tag(SESSION_KEY, direction, n, raw)
+    auth_lines.append(f"tag | {name} | {SESSION_KEY.hex()} | {direction.decode()} | {n} | {raw.hex()} | {tag.hex()} | {(cobs_encode(raw + tag) + b'\x00').hex()}")
+Path(__file__).with_name("auth.txt").write_text("\n".join(auth_lines) + "\n", encoding="utf-8")
+
 lines = [
-    "# Kmila board protocol v0 (revisions 0 and 1) — conformance vectors (docs/PROTOCOLO.md). Written by gen_frames.py; do not edit.",
+    "# Kmila board protocol v0 (revisions 0, 1 and 2) — conformance vectors (docs/PROTOCOLO.md). Written by gen_frames.py; do not edit.",
     "# name | payload (type seq body) hex | crc16 ccitt-false hex | cobs frame hex (with the trailing 00)",
 ]
 for name, payload in CASES:
     lines.append(f"{name} | {payload.hex()} | {crc16_ccitt_false(payload):04x} | {frame(payload).hex()}")
 Path(__file__).with_name("frames.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
-print(f"{len(CASES)} vectors written")
+print(f"{len(CASES)} vectors and {len(TAGGED) + 1} signed-session vectors written")

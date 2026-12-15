@@ -1,0 +1,9 @@
+# Kmila board protocol, revision 2 — signed sessions over TCP (docs/PROTOCOLO.md, «Seguridad»). Written by gen_frames.py; do not edit.
+# handshake | name | key | nonce_b | nonce_h | tag_h = HMAC(key, 'kmila-auth-h'|nonce_b|nonce_h) | tag_b = HMAC(key, 'kmila-auth-b'|nonce_h|nonce_b) | session key = HMAC(key, 'kmila-session'|nonce_b|nonce_h)
+# tag | name | session key | direction (H host->board, B board->host) | n | raw (type seq body crc) | tag8 = HMAC(session key, dir|n u32 le|raw)[0:8] | wire = COBS(raw|tag8) 00
+handshake | session_a | 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f | a0a1a2a3a4a5a6a7a8a9aaabacadaeaf | c0c1c2c3c4c5c6c7c8c9cacbcccdcecf | 2f757a9970a84eca05da834b93eda01276be493c841b92d49d040cbacc7e6f1e | b1af551d89fac78fea6fddd0567d66ad9f661884dfcc8f090afe0d577d8ffa22 | 22fd0a73dee5b70af5a456f4f5edf3f14973d73f2149f0ca5da750c16fa976b3
+tag | host_ping_n0 | 22fd0a73dee5b70af5a456f4f5edf3f14973d73f2149f0ca5da750c16fa976b3 | H | 0 | 0501dbf2 | db9931c502e6ebce | 0d0501dbf2db9931c502e6ebce00
+tag | host_write_n1 | 22fd0a73dee5b70af5a456f4f5edf3f14973d73f2149f0ca5da750c16fa976b3 | H | 1 | 0302020201040013f0 | ea28dea46c32c031 | 070302020201040b13f0ea28dea46c32c03100
+tag | board_pong_n0 | 22fd0a73dee5b70af5a456f4f5edf3f14973d73f2149f0ca5da750c16fa976b3 | B | 0 | 860110bc | bf0dc2013bd28458 | 0d860110bcbf0dc2013bd2845800
+tag | board_clock_n7 | 22fd0a73dee5b70af5a456f4f5edf3f14973d73f2149f0ca5da750c16fa976b3 | B | 7 | 8709fa000000404b4c000300000028a00000000000001027000086f0 | b7cc4b90b34672d6 | 048709fa010104404b4c020301010328a00101010101031027010b86f0b7cc4b90b34672d600
+tag | host_ping_n4294967295 | 22fd0a73dee5b70af5a456f4f5edf3f14973d73f2149f0ca5da750c16fa976b3 | H | 4294967295 | 05ff0afc | 7350449722c7805a | 0d05ff0afc7350449722c7805a00

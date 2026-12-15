@@ -1,14 +1,21 @@
-# Protocolo Kmila ↔ placa, versión 0 (revisión 1, 2026-12-13)
+# Protocolo Kmila ↔ placa, versión 0 (revisión 2, 2026-12-14)
 
-Transporte: USB serie, 115 200 baudios, 8N1 (configurable en la placa con `KMILA_BAUD`). Todo número multibyte va
-en little-endian.
+Transportes:
+- **USB serie:** 8N1; arranca a 115 200 baudios (`KMILA_BAUD` en la placa) y la PC puede subir la velocidad con
+  `SET_BAUD` (revisión 2).
+- **Wi-Fi (revisión 2):** TCP al puerto 7269 de la placa, con las mismas tramas. Antes de cualquier orden, la PC se
+  autentica (`AUTH`) y desde ahí cada trama va firmada (ver «Seguridad»).
+
+Todo número multibyte va en little-endian.
 
 **Revisiones.**
 - **Revisión 0 (2026-12-12, E1):** pines, saludo, sesión.
 - **Revisión 1 (2026-12-13, E2 = HW3):** reloj dictado por la placa, ciclo estampado en las entradas, displays de 7
   segmentos y capacidades en el saludo.
+- **Revisión 2 (2026-12-14, HW-E3):** Wi-Fi (TCP), emparejamiento y sesiones firmadas, red propia de la placa,
+  velocidad USB negociada.
 
-La revisión 1 es **aditiva**:
+Las revisiones 1 y 2 son **aditivas**:
 - el marco, los tipos y los cuerpos de la revisión 0 no cambian, y sus vectores siguen válidos;
 - el byte de versión del saludo sigue en 0;
 - la placa anuncia en su saludo qué sabe hacer (capacidades). Una placa con firmware 0.1, sin capacidades, sigue
@@ -41,6 +48,15 @@ El byte de versión solo cambia si un cambio deja de ser compatible.
 | 0x09 | `DISPLAY_CONFIG` | ver «Displays» (13 + dígitos bytes) | `ACK` | 1 |
 | 0x0A | `DISPLAY_DIGITS` | `id:u8, primero:u8, n:u8, segs:n bytes` | `ACK` solo si hay error | 1 |
 | 0x0B | `DISPLAY_FEED` | `id:u8, n:u8`, luego `n × (segs:u8, sel:u8)` | `ACK` solo si hay error | 1 |
+| 0x0C | `WIFI_SCAN` | — | `WIFI_SCAN_REPLY` | 2, solo USB |
+| 0x0D | `WIFI_CONFIG` | ver «Wi-Fi» | `ACK` | 2, solo USB |
+| 0x0E | `WIFI_STATUS` | — | `WIFI_STATUS_REPLY` | 2, solo USB |
+| 0x0F | `WIFI_FORGET` | — | `ACK` (olvida red, contraseñas y nombre; no las PCs emparejadas) | 2, solo USB |
+| 0x10 | `PAIR` | `n:u8, nombre:n bytes (1–16), clave:32` | `ACK` | 2, solo USB |
+| 0x11 | `UNPAIR` | `n:u8, nombre:n bytes` (`n` = 0: todas) | `ACK` | 2, solo USB |
+| 0x12 | `AUTH` | `nonce_pc:16, etiqueta:32` | `AUTH_OK`, o `ACK AUTH_FAILED`/`BUSY` y la placa cierra | 2, solo TCP |
+| 0x13 | `SET_BAUD` | `baudios:u32` | `ACK` (a la velocidad de antes) | 2, solo USB |
+| 0x14 | `WIFI_DROP` | `ms:u32` | `ACK`; la placa deja su red ese tiempo | 2, solo USB, solo debug |
 
 Al configurar un pin como entrada (modos 0–2) la placa responde el `ACK` y enseguida un `INPUT` con su nivel actual,
 para que el diseño arranque con el valor real. Después manda un `INPUT` por cada flanco (con antirrebote de 5 ms en la
@@ -67,6 +83,12 @@ polaridad aplicada por la PC).
 | 0x86 | `PONG` | — | 0 |
 | 0x87 | `CLOCK` | `emitidos:u32, t_us:u32, esperas:u32, esperado_us:u32, perdidos:u32, medio_periodo_us:u32` (24 bytes) | 1 |
 | 0x88 | `DISPLAY_TRACE` | ver «Displays» — **solo variante debug** | 1 |
+| 0x89 | `WIFI_SCAN_REPLY` | `vistas:u8, n:u8`, luego `n × (rssi:i8, canal:u8, seguridad:u8, len:u8, ssid:len)` | 2 |
+| 0x8A | `WIFI_STATUS_REPLY` | ver «Wi-Fi» | 2 |
+| 0x8B | `AUTH_OK` | `etiqueta_placa:32` | 2 |
+
+Las respuestas `WIFI_SCAN_REPLY`, `WIFI_STATUS_REPLY` y `AUTH_OK` llevan en `seq` el de la orden que contestan.
+`STATS` (debug) agrega en la revisión 2 `firmas_malas:u32, reconexiones:u32` (24 bytes).
 
 `variante`: 0 raw, 1 debug.
 
@@ -78,7 +100,20 @@ polaridad aplicada por la PC).
   - 2: displays;
   - 3: traza de displays (solo debug).
 - Las frecuencias van en milihercios: 0.5 Hz = 500.
+  - 4: Wi-Fi (rev. 2);
+  - 5: red propia (rev. 2);
+  - 6: `SET_BAUD` (rev. 2).
 - Un `HELLO_REPLY` sin estos 11 bytes (firmware 0.1) no tiene capacidades.
+
+### Saludo de la revisión 2
+Después de las capacidades: `baudios_max:u32, enlace:u8` y, si `enlace` tiene el bit 2, `nonce_placa:16`.
+- `baudios_max`: la velocidad más alta que acepta `SET_BAUD`.
+- `enlace`, por bit:
+  - 0: ocupada, otro enlace tiene la sesión (esta PC recibirá `BUSY`);
+  - 1: con el bit 0, la sesión es por Wi-Fi (si no, por USB);
+  - 2: este enlace es TCP y pide `AUTH`; el saludo trae el desafío de la placa.
+- El resto del saludo, después del id de la placa, mide 0 (rev. 0), 11 (rev. 1), 16 (rev. 2 por USB) o 32 bytes
+  (rev. 2 por TCP).
 
 ### `INPUT` en la revisión 1
 - `ciclo`: los ciclos que el reloj de la placa había emitido cuando detectó el flanco (0 sin reloj de placa). Con reloj
@@ -130,6 +165,87 @@ plan de visión).
 
 **`CLOCK_DONE`** con `aplicados > emitidos` responde `BAD_ARGUMENT`: la PC no puede aplicar ciclos que la placa no dio.
 
+## Wi-Fi (rev. 2)
+**`WIFI_CONFIG`:** `modo:u8, cambia:u8`, luego cuatro textos `n:u8, bytes`: red, contraseña de la red, contraseña de
+la red propia y nombre.
+- `modo`: 0 apagado, 1 estación (se une a una red), 2 red propia, 3 auto. En auto, si la red no conecta en 20 s, la
+  placa crea la propia hasta el siguiente arranque o el siguiente `WIFI_CONFIG`.
+- `cambia`, por bit (el modo siempre cambia; un texto vacío con su bit apagado no toca lo guardado):
+  - 0: la red y su contraseña;
+  - 1: la contraseña de la red propia;
+  - 2: el nombre.
+- Reglas (las comprueban la PC y la placa; si no se cumplen, `ACK WIFI_BAD_CONFIG`):
+  - red: 1 a 32 bytes;
+  - contraseña de la red: vacía (red abierta), de 8 a 63 caracteres ASCII imprimibles, o 64 dígitos hexadecimales;
+  - contraseña de la red propia: de 8 a 63 caracteres ASCII imprimibles (WPA2);
+  - nombre: 1 a 20 caracteres entre a-z, 0-9 y `-`, sin `-` al principio ni al final. La placa se anuncia como
+    `kmila-<nombre>.local`; sin nombre, `kmila-<6 hex de su MAC>`;
+  - los modos 1 y 3 necesitan una red guardada; el 2, una contraseña de red propia.
+- La placa guarda todo en su NVS. Las contraseñas solo llegan por USB y nunca salen de la placa: `WIFI_STATUS` no las
+  devuelve.
+
+**`WIFI_STATUS_REPLY`:** `modo:u8, estado:u8, motivo:u8, codigo_idf:u8, rssi:i8, canal:u8, ip:4, puerto:u16,
+clientes:u8`, luego los textos `red` y `nombre_mdns` (`n:u8, bytes`) y `emparejadas:u8` con un texto por PC
+emparejada (solo el nombre).
+- `estado`: 0 apagado, 1 conectando, 2 conectada, 3 sin red (reintenta: 1 s, 2 s… hasta 30 s), 4 red propia activa.
+- `motivo` del último fallo:
+  - 0 ninguno;
+  - 1 no ve la red (la ESP32 solo usa 2.4 GHz);
+  - 2 contraseña rechazada;
+  - 3 asociación rechazada;
+  - 4 sin dirección (DHCP);
+  - 5 conexión perdida;
+  - 6 otro.
+- `codigo_idf` es el motivo crudo del ESP-IDF, para el diagnóstico.
+- `clientes`: equipos unidos a la red propia.
+- `seguridad` en `WIFI_SCAN_REPLY`: 0 abierta, 1 WEP, 2 WPA, 3 WPA2, 4 WPA/WPA2, 5 WPA2-Enterprise, 6 WPA3,
+  7 WPA2/WPA3, 255 otra. Solo aparecen redes de 2.4 GHz. Van las más fuertes que caben en una trama; `vistas` dice
+  cuántas vio.
+
+**mDNS:** la placa anuncia `kmila-<nombre>.local` y el servicio `_kmila._tcp` (puerto 7269) con TXT `id` (placa),
+`fw` (versión), `var` (raw/debug) y `busy` (0/1).
+
+**Una sesión a la vez:** el enlace que la abre (USB con `HELLO`; TCP con `AUTH_OK`) es su dueño. El otro recibe el
+saludo con el bit «ocupada» y `ACK BUSY` en todo lo demás. La sesión termina si el dueño cierra el enlace, si pasan 3 s
+sin tramas o si la placa pierde el Wi-Fi. Al terminar: pines a entrada, reloj detenido, displays apagados y la
+velocidad USB de vuelta a la de arranque.
+
+**Velocidad USB (`SET_BAUD`):**
+1. La placa contesta `ACK OK` a la velocidad de antes, vacía su salida y cambia.
+2. La PC cambia y manda `PING`.
+3. Si la placa no recibe una trama válida en 1 s, vuelve a la velocidad de arranque. La PC, si no recibe `PONG` en
+   1 s, también vuelve.
+- Velocidades fuera de lo anunciado reciben `BAD_ARGUMENT`.
+
+## Seguridad (rev. 2)
+**Emparejar (solo por USB):** la PC genera una clave aleatoria `K` de 32 bytes y la manda con `PAIR` y su nombre.
+- La placa guarda hasta 4 PCs; con 4, `PAIRING_FULL`. El mismo nombre reemplaza su clave.
+- En la PC, la clave vive en el almacén de secretos del sistema, nunca en archivos.
+
+**Abrir una sesión por TCP:**
+1. PC: `HELLO`. Placa: `HELLO_REPLY` con `nonce_placa` (16 bytes aleatorios, nuevos en cada conexión).
+2. PC: `AUTH(nonce_pc, etiqueta_pc)` con `etiqueta_pc = HMAC-SHA256(K, "kmila-auth-h" | nonce_placa | nonce_pc)`.
+3. La placa busca una clave guardada que dé esa etiqueta, comparando en tiempo constante.
+   - Si la encuentra: `AUTH_OK(etiqueta_placa)` con `HMAC-SHA256(K, "kmila-auth-b" | nonce_pc | nonce_placa)`. La PC la
+     comprueba: así también sabe que la placa conoce `K`.
+   - Si no: `ACK AUTH_FAILED` y cierra. Después de 3 fallos seguidos, espera 1 s antes de atender otro `AUTH`.
+4. Clave de la sesión: `Ks = HMAC-SHA256(K, "kmila-session" | nonce_placa | nonce_pc)`.
+
+**Tramas firmadas:** desde `AUTH_OK`, en los dos sentidos, cada trama es
+```
+[ COBS( tipo | seq | cuerpo | crc | firma:8 ) ] 0x00
+```
+- `firma = HMAC-SHA256(Ks, dir | n:u32 | tipo seq cuerpo crc)[0..8]`.
+- `dir` es `'H'` (0x48) de la PC a la placa y `'B'` (0x42) de la placa a la PC.
+- `n` cuenta las tramas firmadas de ese sentido desde 0. No viaja: TCP entrega en orden.
+- Una firma que no coincide (trama alterada, inyectada o repetida) termina la sesión.
+- Por TCP, antes de `AUTH_OK` todo lo que no sea `HELLO` o `AUTH` recibe `AUTH_REQUIRED`. `WIFI_*`, `PAIR`, `UNPAIR` y
+  `SET_BAUD` reciben `USB_ONLY`.
+
+**Lo que esto no cubre:**
+- el tráfico no va cifrado: por la red viajan niveles de pines y contadores, nunca contraseñas ni claves;
+- quien tenga la placa en la mano puede leer su NVS. `WIFI_FORGET` y `UNPAIR` la borran.
+
 ## Displays de 7 segmentos (rev. 1)
 **Segmentos, en el orden de `SevenSegPatterns` de Kmila:** bit 0 = a … bit 6 = g, bit 7 = punto decimal. Un 1 es
 segmento **encendido** (lógico); la placa aplica la polaridad física.
@@ -178,11 +294,23 @@ segmento **encendido** (lógico); la placa aplica la polaridad física.
 | 10 | `CLOCK_RUNNING` | `CLOCK_START` con el reloj ya corriendo | 1 |
 | 11 | `NOT_SUPPORTED` | La placa o su variante no tiene esa función | 1 |
 | 12 | `NO_SESSION` | Una orden distinta de `HELLO` sin sesión abierta: la placa se reinició o venció su sesión | 1 |
+| 13 | `BUSY` | Otro enlace (USB o Wi-Fi) tiene la sesión | 2 |
+| 14 | `AUTH_REQUIRED` | Por TCP, una orden antes de `AUTH_OK` | 2 |
+| 15 | `AUTH_FAILED` | `AUTH` con una clave que la placa no tiene | 2 |
+| 16 | `USB_ONLY` | Una orden que solo viaja por USB (Wi-Fi, emparejar, velocidad) | 2 |
+| 17 | `WIFI_BAD_CONFIG` | Ajustes de Wi-Fi que no cumplen las reglas de «Wi-Fi» | 2 |
+| 18 | `PAIRING_FULL` | La placa ya recuerda 4 PCs | 2 |
 
 La PC traduce cada estado a un mensaje claro con la placa, el puerto del diseño, el pin y qué hacer (regla 25).
 
 ## Vectores de conformidad
 `conformance/frames.txt`: una trama por línea, `nombre | carga_hex | crc_hex | trama_cobs_hex` (la carga es
 `tipo | seq | cuerpo`; la trama COBS incluye el `0x00` final). La prueba de C++ (`pio test -e native`) y la de .NET
-(`dotnet test`) leen el mismo archivo. Los vectores de la revisión 1 se agregan al final: los de la revisión 0 no
+(`dotnet test`) leen el mismo archivo. Los vectores de cada revisión se agregan al final: los anteriores no
 cambian.
+
+`conformance/auth.txt` (revisión 2) trae una sesión firmada completa, calculada con `hmac` de Python:
+- **`handshake`:** clave, los dos nonces, las dos etiquetas y `Ks`;
+- **`tag`:** tramas en los dos sentidos, con su `n`, su firma y los bytes que viajan por TCP.
+
+Los leen la prueba de .NET y la de C++.

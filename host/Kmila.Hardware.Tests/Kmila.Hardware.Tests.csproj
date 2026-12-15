@@ -13,6 +13,7 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="../../conformance/frames.txt" Link="conformance/frames.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../conformance/auth.txt" Link="conformance/auth.txt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../boards/*.json" LinkBase="boards" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../maps/*.json" LinkBase="maps" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../firmware/include/*.h" LinkBase="firmware" CopyToOutputDirectory="PreserveNewest" />
