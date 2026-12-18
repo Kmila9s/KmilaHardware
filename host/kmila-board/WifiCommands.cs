@@ -76,8 +76,8 @@ internal static class WifiCommands
         string? name = o.Get("--name");
         if (name is not null)
             changes |= WifiChanges.Name;
-        await using var board = await UsbAsync(o, ct);
-        RequireWifi(board);
+        // Secrets are asked before opening the board: the board ends a session after 3 s without frames, and typing
+        // a password takes longer than that.
         string password = o.Flag("--open") ? "" : o.Flag("--password-stdin") ? ReadLineFromStdin("--password-stdin") : AskHidden($"Contraseña de «{ssid}»: ");
         string own = "";
         if (mode == WifiMode.Auto && !o.Flag("--password-stdin"))
@@ -88,6 +88,8 @@ internal static class WifiCommands
         }
         var settings = new WifiSettings(mode, changes, ssid, password, own, name ?? "");
         Refuse(settings);
+        await using var board = await UsbAsync(o, ct);
+        RequireWifi(board);
         await board.Session.ConfigureWifiAsync(settings, o.Timeout, ct);
         Console.WriteLine($"la placa guardó la red «{ssid}»; uniéndose…");
         return await FollowAsync(board, ct, until: s => s.State == WifiState.Connected || (mode == WifiMode.Auto && s.State == WifiState.AccessPoint));
@@ -96,13 +98,14 @@ internal static class WifiCommands
     private static async Task<int> AccessPointAsync(Options o, CancellationToken ct)
     {
         string? name = o.Get("--name");
+        // Asked before opening the board (see SetupAsync).
+        string own = o.Flag("--password-stdin") ? ReadLineFromStdin("--password-stdin") : AskHidden("Contraseña de la red propia (8 a 63 caracteres): ");
+        var settings = new WifiSettings(WifiMode.AccessPoint, WifiChanges.OwnNetworkPassword | (name is null ? 0 : WifiChanges.Name), "", "", own, name ?? "");
+        Refuse(settings);
         await using var board = await UsbAsync(o, ct);
         RequireWifi(board);
         if (!board.Hello.Capabilities.Has(BoardFeatures.AccessPoint))
             throw new BoardException($"{board.Link.Where}: this board's firmware cannot create its own network.");
-        string own = o.Flag("--password-stdin") ? ReadLineFromStdin("--password-stdin") : AskHidden("Contraseña de la red propia (8 a 63 caracteres): ");
-        var settings = new WifiSettings(WifiMode.AccessPoint, WifiChanges.OwnNetworkPassword | (name is null ? 0 : WifiChanges.Name), "", "", own, name ?? "");
-        Refuse(settings);
         await board.Session.ConfigureWifiAsync(settings, o.Timeout, ct);
         return await FollowAsync(board, ct, until: s => s.State == WifiState.AccessPoint);
     }
@@ -236,7 +239,9 @@ internal static class WifiCommands
         {
             await Task.Delay(TimeSpan.FromSeconds(1), ct);
             status = await board.Session.WifiStatusAsync(TimeSpan.FromSeconds(3), ct);
-            if (until(status) || DateTime.UtcNow > deadline)
+            // A rejected password or a network the board cannot see will not fix itself by waiting: say it now.
+            bool hopeless = status.State == WifiState.Retrying && status.Reason is WifiReason.PasswordRejected or WifiReason.NetworkNotFound;
+            if (until(status) || hopeless || DateTime.UtcNow > deadline)
                 break;
         }
         PrintStatus(status);

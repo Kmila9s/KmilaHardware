@@ -131,6 +131,22 @@ public class BridgeTests
     }
 
     [Fact]
+    public async Task A_hello_damaged_by_the_boards_reboot_is_said_again_not_taken_as_a_refusal()
+    {
+        var (board, session, _) = Connect();
+        board.DamagedHellos = 2;
+        var dropped = new List<string>();
+        session.Dropped += dropped.Add;
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        _ = board.RunAsync(cts.Token);
+        var hello = await session.HelloAsync(TimeSpan.FromSeconds(3), cts.Token);
+        Assert.True(hello.BoardId == "esp32-devkitc" && dropped.Count == 2 && dropped.All(d => d.Contains("reboots it", StringComparison.Ordinal)),
+            $"two damaged hellos (ACK BAD_CRC for order 0) must be reported as noise and the third answered; got board {hello.BoardId}, " +
+            $"reports: {string.Join(" / ", dropped)}");
+        await session.DisposeAsync();
+    }
+
+    [Fact]
     public async Task A_silent_port_says_what_to_check()
     {
         var (host, _) = PipeEnd.Create();

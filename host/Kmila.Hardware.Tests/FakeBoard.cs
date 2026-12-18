@@ -154,6 +154,11 @@ internal sealed class FakeBoard
     public bool CorruptNextSignedFrame { get; set; }
     /// <summary>Test knob: the next signed frame to the host is sent twice (a replay on the network).</summary>
     public bool ReplayNextSignedFrame { get; set; }
+    /// <summary>
+    /// Test knob: this many hellos arrive damaged, as when opening the port reboots the board and the first hellos fall
+    /// into its boot: the board answers each with ACK BAD_CRC for order 0, as the firmware does for a frame it cannot read.
+    /// </summary>
+    public int DamagedHellos { get; set; }
     private long _garbledUntil;
     private FakeLink? _owner;
     private readonly List<FakeLink> _tcpLinks = [];
@@ -320,6 +325,10 @@ internal sealed class FakeBoard
             return;
         switch (f.Type)
         {
+            case MessageType.Hello when DamagedHellos > 0:
+                DamagedHellos--;
+                await AckAsync(link, 0, AckStatus.BadCrc).ConfigureAwait(false);
+                break;
             case MessageType.Hello:
                 var state = Revision2 ? HelloState(link) : BoardLinkState.None;
                 if (!link.Tcp && !state.HasFlag(BoardLinkState.Busy))

@@ -477,6 +477,10 @@ public sealed class BoardSession : IAsyncDisposable
                     var (seq, status) = Messages.ParseAck(frame);
                     if (_pending.TryGetValue(seq, out var tcs))
                         tcs.TrySetResult(frame);
+                    else if (status == AckStatus.BadCrc && Board is null)
+                        // Before the hello is answered: opening the port rebooted the board and a hello fell into its
+                        // boot, arriving damaged. HelloAsync sends another one; this is noise, not a refusal.
+                        Dropped?.Invoke("the board received a damaged frame while it was starting (opening the port reboots it); saying hello again");
                     else if (status != AckStatus.Ok)
                         Fail(new BoardException($"{_where}: the board rejected order #{seq}: {Messages.Describe(status)}."));
                     break;

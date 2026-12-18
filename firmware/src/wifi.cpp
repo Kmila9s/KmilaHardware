@@ -5,6 +5,7 @@
 #include <ESPmDNS.h>
 #include <Preferences.h>
 #include <WiFi.h>
+#include <esp_log.h>
 #include <esp_mac.h>
 
 #include "bridge.h"
@@ -121,6 +122,9 @@ void services(bool up) {
 }
 
 void start_station() {
+  // A retry: end the failed attempt first, or ESP-IDF refuses the new settings while it is still connecting. The
+  // ASSOC_LEAVE this may raise is ignored in on_event.
+  if (WiFi.getMode() & WIFI_MODE_STA) WiFi.disconnect(false, false);
   WiFi.setHostname(host);  // before the interface starts, or DHCP announces the default name
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(false);  // the board retries itself, with its own waits and reasons
@@ -269,6 +273,9 @@ void finish_scan() {
 }  // namespace
 
 void wifi_begin() {
+  // ESP-IDF writes its own messages ("E (7577) wifi: …") to UART0, the protocol's cable: they would cut into frames.
+  // The board reports through LOG frames and WIFI_STATUS instead.
+  esp_log_level_set("*", ESP_LOG_NONE);
   WiFi.persistent(false);  // the board keeps its own settings; the core must not store the password a second time
   WiFi.onEvent(on_event);
   if (!nvs.begin("kmila", false)) DEBUG_LOG(2, "the NVS did not open: Wi-Fi settings and paired PCs are not kept");
