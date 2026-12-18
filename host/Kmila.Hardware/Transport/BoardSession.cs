@@ -254,6 +254,16 @@ public sealed class BoardSession : IAsyncDisposable
     public const int MaxBatchBytes = 512;
 
     /// <summary>
+    /// Over Wi-Fi, the least time between two sends of a stream of states: the states that come meanwhile go in the next
+    /// batch. A packet per state (a thousand a second at 10 kHz) overruns the ESP32's Wi-Fi buffers, and every lost packet
+    /// costs a TCP retransmission of hundreds of milliseconds (docs/MEDICIONES.md). USB has no such cost: zero.
+    /// </summary>
+    public static readonly TimeSpan TcpSendSpacing = TimeSpan.FromMilliseconds(5);
+
+    /// <summary>How long a stream of states waits between sends on this link (<see cref="TcpSendSpacing"/> over Wi-Fi).</summary>
+    public TimeSpan SendSpacing => _link == BoardLinkKind.Tcp ? TcpSendSpacing : TimeSpan.Zero;
+
+    /// <summary>
     /// Several WRITEs, in order, in as few writes to the link as fit in <see cref="MaxBatchBytes"/>: one USB transfer and
     /// one flush for many states, instead of one each. No answer unless it is an error.
     /// </summary>

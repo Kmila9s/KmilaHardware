@@ -270,7 +270,12 @@ public sealed class BridgeRunner
             async Task PumpAsync(ChannelReader<bool> changed, Func<Task> send)
             {
                 await foreach (var _ in changed.ReadAllAsync().ConfigureAwait(false))
+                {
                     await send().ConfigureAwait(false);
+                    // Over Wi-Fi the states of the next few milliseconds gather into one batch (BoardSession.SendSpacing).
+                    if (session.SendSpacing > TimeSpan.Zero)
+                        await Task.Delay(session.SendSpacing).ConfigureAwait(false);
+                }
             }
 
             // The board returns every pin to input after 3 s without a frame (docs/PROTOCOLO.md): a design whose outputs
