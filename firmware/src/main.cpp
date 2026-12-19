@@ -5,12 +5,16 @@
 // no watchers).
 #include "bridge.h"
 
+#include <esp_system.h>
+
 namespace bridge {
 
 Counters counters;
 SessionGate gate;
 
 namespace {
+
+const char* restart_reason();
 
 #if KMILA_VARIANT_DEBUG
 constexpr uint32_t kStatsEveryMs = 5000;
@@ -58,8 +62,27 @@ void hello(Link link, const Frame& f) {
   send(kHelloReply, f.seq, body, uint8_t(n));
   // Over USB the hello opens the session; over TCP only AUTH does.
   if (link == kUsb && !(state & kLinkBusy)) gate.take(kUsb, millis());
-  DEBUG_LOG(1, "hello on %s: protocol v%u from host%s", link == kUsb ? "USB" : "TCP", f.body_len ? f.body[0] : 0,
-            state & kLinkBusy ? " (busy: another link has the session)" : "");
+  DEBUG_LOG(1, "hello on %s: protocol v%u from host%s; up %lu s, last restart: %s", link == kUsb ? "USB" : "TCP",
+            f.body_len ? f.body[0] : 0, state & kLinkBusy ? " (busy: another link has the session)" : "",
+            (unsigned long)(millis() / 1000), restart_reason());
+}
+
+// Why the chip last started, for the hello's LOG: a restart nobody asked for (a crash, a watchdog, a brownout) shows
+// up here the next time a PC says hello.
+[[maybe_unused]] const char* restart_reason() {
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON: return "power on";
+    case ESP_RST_EXT: return "the reset pin (EN)";
+    case ESP_RST_SW: return "the firmware asked for it";
+    case ESP_RST_PANIC: return "a crash (panic)";
+    case ESP_RST_INT_WDT: return "the interrupt watchdog";
+    case ESP_RST_TASK_WDT: return "the task watchdog";
+    case ESP_RST_WDT: return "a watchdog";
+    case ESP_RST_DEEPSLEEP: return "waking from deep sleep";
+    case ESP_RST_BROWNOUT: return "a brownout (the supply dipped)";
+    case ESP_RST_SDIO: return "SDIO";
+    default: return "unknown";
+  }
 }
 
 [[maybe_unused]] const char* link_name(Link link) { return link == kUsb ? "USB" : "Wi-Fi"; }

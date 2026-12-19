@@ -150,18 +150,22 @@ public static class BoardConnector
     // A board name to an address: own mDNS first (Linux without nss-mdns resolves no .local), then the system's resolver.
     private static async Task<IPAddress> ResolveAsync(string name, string host, ConnectOptions options, CancellationToken ct)
     {
-        var (found, problems) = await MdnsBrowser.ResolveAsync(name, options.DiscoveryWait, ct).ConfigureAwait(false);
+        var (found, mdnsProblems) = await MdnsBrowser.ResolveAsync(name, options.DiscoveryWait, ct).ConfigureAwait(false);
         if (found is not null)
             return found;
+        var problems = new List<string>(mdnsProblems);
+        string asked = host.Contains('.') ? host : name + ".local";
         try
         {
-            var addresses = await Dns.GetHostAddressesAsync(host.Contains('.') ? host : name + ".local", AddressFamily.InterNetwork, ct).ConfigureAwait(false);
+            var addresses = await Dns.GetHostAddressesAsync(asked, AddressFamily.InterNetwork, ct).ConfigureAwait(false);
             if (addresses.Length > 0)
                 return addresses[0];
+            problems.Add($"the system resolver knows {asked} but gave no IPv4 address");
         }
-        catch (SocketException)
+        catch (SocketException ex)
         {
-            // The system resolver knows no such name either: the error below says what was tried.
+            // Second try only: its failure goes into the error below with what mDNS said.
+            problems.Add($"the system resolver does not know {asked} either ({ex.SocketErrorCode})");
         }
         string why = problems.Count == 0 ? "" : " (" + string.Join("; ", problems) + ")";
         throw new BoardException($"{name}.local did not answer over mDNS in {options.DiscoveryWait.TotalSeconds:0.#} s{why}. Is the board " +

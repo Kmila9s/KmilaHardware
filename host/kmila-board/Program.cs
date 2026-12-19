@@ -15,7 +15,8 @@ public static class Program
           kmila-board boards [--boards DIR]                     placas del catálogo
           kmila-board ports                                     puertos serie de esta máquina
           kmila-board find [--seconds S]                        placas conectadas: por Wi-Fi (mDNS) y puertos USB
-          kmila-board hello (--port P | --board B) [--baud N]   saludo: firmware, variante, placa y enlace
+          kmila-board hello (--port P | --board B) [--baud N] [--key-stdin]
+                                                                saludo: firmware, variante, placa y enlace
           kmila-board run --design F [--design F2 …] [--entity E] --map M (--port P | --board B)
                           [--boards DIR] [--clock C] [--tick-ms N] [--seconds S] [--baud N] [--key-stdin]
                                                                 el diseño en Kmila, la placa como manos y ojos

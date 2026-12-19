@@ -26,9 +26,9 @@ toda la placa para el diseño). Ver [`docs/ARQUITECTURA.md`](docs/ARQUITECTURA.m
 | `maps/` | Mapas puerto del diseño → pin de la placa |
 | `designs/` | Diseños de demostración |
 | `conformance/` | Vectores del protocolo, los mismos para C++ y .NET |
-| `firmware/` | PlatformIO: firmware de puente (ESP32) y sus bibliotecas de lógica pura (`kmila_proto`, `kmila_clock`, `kmila_inputs`, `kmila_display`, `kmila_pins`), probadas en la PC |
-| `host/` | .NET 10: `Kmila.Hardware` (protocolo, tarjetas, transporte), `Kmila.Hardware.Bridge` (puente con el motor), `kmila-board` (herramienta), pruebas |
-| `tools/` | `bench-all.sh`: la medición HW0 sobre todas las prácticas ([`docs/MEDICIONES.md`](docs/MEDICIONES.md)) |
+| `firmware/` | PlatformIO: firmware de puente (ESP32) y sus bibliotecas de lógica pura (`kmila_proto`, `kmila_clock`, `kmila_inputs`, `kmila_display`, `kmila_pins`, `kmila_link`, `kmila_auth`, `kmila_wifi_cfg`), probadas en la PC |
+| `host/` | .NET 10: `Kmila.Hardware` (protocolo, tarjetas, transporte USB y Wi-Fi, descubrimiento, secretos), `Kmila.Hardware.Bridge` (puente con el motor), `kmila-board` (herramienta), pruebas |
+| `tools/` | `bench-all.sh` (la medición HW0 sobre todas las prácticas), `baud-soak.sh` y `wifi-soak.sh` (el enlace bajo carga), `firmware-tests.sh` e `install-cli.sh` ([`docs/MEDICIONES.md`](docs/MEDICIONES.md)) |
 | `core/` | Reservado: núcleo C/C++ de la FPGA virtual |
 
 ## Dependencias
@@ -63,6 +63,10 @@ KMILA_HW_PORT=/dev/ttyUSB0 dotnet test -c Release -p:TargetFrameworks=net10.0 --
 - BOOT como reloj, paso a paso, y como reset;
 - el `Contador_9999` leído de los pads, sin display.
 
+`Esp32LinkHardwareTests` lleva lo mismo por Wi-Fi (`KMILA_HW_WIFI=kmila-<id>`): el contador a 50 Hz, 2 kHz y 10 kHz,
+clave desconocida, sesión ocupada, reinicio y caída del Wi-Fi a media corrida. La red propia de la placa tiene su propia
+categoría (`HardwareAp`, Linux con NetworkManager).
+
 Cómo operar el banco del homelab: [`docs/BANCO.md`](docs/BANCO.md).
 
 **Una corrida con el reloj de la placa:**
@@ -76,8 +80,30 @@ El mapa pide 50 Hz, y el resumen da la escala frente a los 50 MHz de la tarjeta 
 ## Uso (M-Puente)
 ```bash
 kmila-board boards                                   # placas del catálogo
+kmila-board find                                     # placas conectadas: por Wi-Fi (mDNS) y puertos USB
 kmila-board hello --port /dev/ttyUSB0                # saludo: versión, variante y placa
 kmila-board run --design designs/contador.vhdl \
                 --map maps/contador-esp32.json --port /dev/ttyUSB0
 kmila-board bench --design designs/contador.vhdl --seconds 5   # tiempo real del motor (HW0)
 ```
+
+**Por Wi-Fi.** Una vez por USB: unir la placa a la red (la contraseña se pide oculta) y emparejar esta PC (la clave va
+al almacén de secretos del sistema). Después, la placa se usa por su nombre desde cualquier PC emparejada:
+
+```bash
+kmila-board wifi setup --port /dev/ttyUSB0 --ssid MI-RED    # o: wifi ap --port … (la placa crea su propia red)
+kmila-board wifi pair  --port /dev/ttyUSB0 --name mi-pc
+kmila-board run --design designs/contador.vhdl --map maps/contador-esp32.json --board kmila-a1b2c3
+```
+
+Cada trama por Wi-Fi va firmada; ver [`docs/SEGURIDAD.md`](docs/SEGURIDAD.md).
+
+## Plataformas
+| Sistema | USB | Wi-Fi | Red propia |
+|---|---|---|---|
+| Linux | Probado | Probado | Probado (NetworkManager) |
+| macOS | Mismo código, sin probar con la placa | Probado | Sin probar |
+| Windows | Sin probar | Sin probar | Sin probar |
+| Android, iOS | Investigación aparte | Con la App | Con la App |
+
+Detalle, controladores, permisos y dónde vive la clave: [`docs/PLATAFORMAS.md`](docs/PLATAFORMAS.md).

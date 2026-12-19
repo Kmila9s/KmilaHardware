@@ -3,6 +3,7 @@
 // after it. Every frame that decodes goes to handle() (main.cpp) with its link.
 #include <WiFi.h>
 #include <esp_random.h>
+#include <lwip/sockets.h>
 
 #include "bridge.h"
 #include "kmila_auth.h"
@@ -16,6 +17,21 @@ namespace {
 constexpr uint32_t kAuthTimeoutMs = 3000;
 // After SET_BAUD, a valid frame at the new rate must come within this time, or the board goes back to KMILA_BAUD.
 constexpr uint32_t kBaudTrialMs = 1000;
+// Bytes a TCP link keeps for the network while its send buffer is full (a Wi-Fi hiccup, retransmissions).
+constexpr size_t kOutboxBytes = 4096;
+// A TCP link whose bytes do not move for this long is given up: the PC or the network stopped taking them.
+constexpr uint32_t kStallMs = 3000;
+
+// What a TCP link has to send and could not yet. The core's WiFiClient::write waits up to 10 × 1 s for a full send
+// buffer, and the loop (the USB, the session timer, the other link) would stop meanwhile: writes go here instead and
+// leave without blocking, in order, as the network takes them.
+struct Outbox {
+  uint8_t bytes[kOutboxBytes];
+  size_t len = 0;
+  uint32_t moved_ms = 0;  // when bytes last left (or the box was empty)
+  bool broken = false;    // full, or the socket failed: the link is closed by watch_clients()
+  const char* why = nullptr;
+};
 
 struct Port {
   FrameAssembler rx;
@@ -27,6 +43,7 @@ struct Port {
 
 Port ports[3];          // kUsb, kTcpA, kTcpB
 WiFiClient clients[2];  // kTcpA, kTcpB
+Outbox outboxes[2];     // kTcpA, kTcpB
 WiFiServer server(kTcpPort);
 bool server_on = false;
 Link handling = kNoLink;  // the link whose order is being handled
@@ -38,6 +55,40 @@ bool baud_trial = false;
 uint32_t baud_trial_until = 0;
 
 WiFiClient* client_of(Link link) { return is_tcp(link) ? &clients[link - kTcpA] : nullptr; }
+
+// Sends what the network takes now, without waiting. False when the socket failed.
+bool drain(Link link) {
+  Outbox& o = outboxes[link - kTcpA];
+  if (o.len == 0) {
+    o.moved_ms = millis();
+    return true;
+  }
+  const int fd = clients[link - kTcpA].fd();
+  if (fd < 0) return false;
+  const int n = ::send(fd, o.bytes, o.len, MSG_DONTWAIT);
+  if (n < 0) return errno == EAGAIN || errno == EWOULDBLOCK;
+  memmove(o.bytes, o.bytes + n, o.len - size_t(n));
+  o.len -= size_t(n);
+  if (n > 0) o.moved_ms = millis();
+  return true;
+}
+
+void queue_tcp(Link link, const uint8_t* wire, size_t n) {
+  Outbox& o = outboxes[link - kTcpA];
+  if (o.broken) return;
+  if (o.len + n > kOutboxBytes) {
+    // A frame cannot be half-sent or skipped on a signed link: the link is done (closed by watch_clients()).
+    o.broken = true;
+    o.why = "the network took nothing while 4 KiB of frames waited";
+    return;
+  }
+  memcpy(o.bytes + o.len, wire, n);
+  o.len += n;
+  if (!drain(link)) {
+    o.broken = true;
+    o.why = "the connection failed while sending";
+  }
+}
 
 bool connected(Link link) {
   WiFiClient* c = client_of(link);
@@ -56,7 +107,7 @@ void write_frame(Link link, const Frame& f) {
   if (link == kUsb) {
     Serial.write(wire, n);
   } else if (connected(link)) {
-    client_of(link)->write(wire, n);
+    queue_tcp(link, wire, n);
   }
 }
 
@@ -70,6 +121,7 @@ void reset_port(Link link) {
   p.rx.clear();
   p.codec.stop();
   p.challenged = false;
+  if (is_tcp(link)) outboxes[link - kTcpA] = Outbox{};
 }
 
 void decoded(Link link, const Frame& f) {
@@ -128,6 +180,23 @@ void watch_clients() {
   for (Link link : {kTcpA, kTcpB}) {
     WiFiClient& c = clients[link - kTcpA];
     const bool owner = gate.owner() == link;
+    Outbox& o = outboxes[link - kTcpA];
+    if (c && !o.broken && !drain(link)) {
+      o.broken = true;
+      o.why = "the connection failed while sending";
+    }
+    if (c && !o.broken && o.len > 0 && millis() - o.moved_ms > kStallMs) {
+      o.broken = true;
+      o.why = "the network took nothing for 3 s";
+    }
+    if (o.broken) {
+      const char* why = o.why;
+      o.broken = false;  // close_link() empties it; the LOG below must not land in it again
+      if (owner) end_session(why);
+      else close_link(link);
+      DEBUG_LOG(2, "TCP connection closed: %s", why);
+      continue;
+    }
     if (owner && !c.connected()) {
       end_session("the Wi-Fi connection closed");
       continue;
@@ -216,6 +285,7 @@ void auth(Link link, const Frame& f) {
 void close_link(Link link) {
   WiFiClient* c = client_of(link);
   if (c == nullptr) return;
+  drain(link);  // a last ACK (AUTH_FAILED) leaves if the network takes it now; nothing waits for it
   c->flush();
   c->stop();
   reset_port(link);
