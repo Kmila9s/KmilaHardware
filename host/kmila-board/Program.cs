@@ -1,6 +1,7 @@
 using System.Globalization;
 using Kmila.Hardware.Boards;
 using Kmila.Hardware.Bridge;
+using Kmila.Hardware.Secrets;
 using Kmila.Hardware.Transport;
 
 namespace Kmila.Hardware.Cli;
@@ -13,12 +14,35 @@ public static class Program
 
           kmila-board boards [--boards DIR]                     placas del catálogo
           kmila-board ports                                     puertos serie de esta máquina
-          kmila-board hello --port P [--baud N]                 saludo: firmware, variante y placa
-          kmila-board run --design F [--design F2 …] [--entity E] --map M --port P
-                          [--boards DIR] [--clock C] [--tick-ms N] [--seconds S] [--baud N]
+          kmila-board find [--seconds S]                        placas conectadas: por Wi-Fi (mDNS) y puertos USB
+          kmila-board hello (--port P | --board B) [--baud N] [--key-stdin]
+                                                                saludo: firmware, variante, placa y enlace
+          kmila-board run --design F [--design F2 …] [--entity E] --map M (--port P | --board B)
+                          [--boards DIR] [--clock C] [--tick-ms N] [--seconds S] [--baud N] [--key-stdin]
                                                                 el diseño en Kmila, la placa como manos y ojos
           kmila-board bench --design F [--entity E] [--seconds S] [--clock fake]
                                                                 ciclos reales por segundo del motor (HW0)
+          kmila-board wifi scan --port P                        redes que ve la placa (solo 2.4 GHz)
+          kmila-board wifi setup --port P --ssid RED [--auto] [--open] [--name N] [--password-stdin]
+                                                                une la placa a una red; la contraseña se pide oculta
+                                                                (sin --ssid: vuelve a la red que ya guarda, sin pedirla)
+          kmila-board wifi ap --port P [--name N] [--password-stdin]
+                                                                la placa crea su propia red (Kmila-<nombre>)
+          kmila-board wifi status --port P                      red, dirección, nombre y PCs emparejadas
+          kmila-board wifi forget --port P                      borra la red guardada (las PCs emparejadas quedan)
+          kmila-board wifi pair --port P [--name PC] [--via "ssh HOST kmila-board"] [--key-stdin]
+                                                                empareja esta PC con la placa (la clave, al llavero)
+          kmila-board wifi unpair --port P (--name PC | --all)  olvida una PC o todas
+
+        --board: dónde está la placa. Un puerto serie (/dev/ttyUSB0, COM3), su nombre (kmila-a1b2c3 o
+          kmila-a1b2c3.local, como lo muestran find y wifi status) o tcp:DIRECCIÓN[:PUERTO]. Por Wi-Fi la PC se
+          identifica con la clave del emparejamiento y cada trama va firmada.
+        --baud: por USB, abre el puerto a esa velocidad y no negocia. Sin la opción, arranca a 115200 y negocia
+          la más alta de la placa (si falla, vuelve sola a 115200 y lo dice).
+        --timeout S: cuánto esperar cada respuesta de la placa. Sin la opción, 3 s por USB y 15 s por Wi-Fi (el Wi-Fi
+          de la placa a veces se detiene unos segundos con mucho tráfico y se recupera solo).
+        Las contraseñas y claves nunca van como argumento: se piden ocultas, o por la entrada estándar
+          (--password-stdin, --key-stdin) para scripts.
 
         --clock: quién marca el paso del diseño.
           timer:HZ                  el temporizador de la placa (p. ej. timer:50); la placa espera a la PC si esta
@@ -52,11 +76,14 @@ public static class Program
         };
         try
         {
+            if (args[0] == "wifi")
+                return await WifiCommands.RunAsync(args.ElementAtOrDefault(1), Options.Parse(args.Skip(2)), cts.Token);
             var options = Options.Parse(args.Skip(1));
             return args[0] switch
             {
                 "boards" => Boards(options),
                 "ports" => Ports(),
+                "find" => await WifiCommands.FindAsync(options, cts.Token),
                 "hello" => await HelloAsync(options, cts.Token),
                 "run" => await RunAsync(options, cts.Token),
                 "bench" => await BenchAsync(options, cts.Token),
@@ -68,7 +95,7 @@ public static class Program
             Console.Error.WriteLine($"kmila-board: {ex.Message}\n\n{Usage}");
             return 2;
         }
-        catch (Exception ex) when (ex is BoardException or BridgeException or DesignLoadException
+        catch (Exception ex) when (ex is BoardException or BridgeException or DesignLoadException or SecretStoreException
                                        or InvalidDataException or KeyNotFoundException or DirectoryNotFoundException)
         {
             Console.Error.WriteLine($"kmila-board: {ex.Message}");
@@ -107,13 +134,21 @@ public static class Program
 
     private static async Task<int> HelloAsync(Options o, CancellationToken ct)
     {
-        await using var session = new BoardSession(SerialLink.Open(o.Require("--port"), o.Baud), o.Require("--port"));
-        var hello = await session.HelloAsync(o.Timeout, ct);
-        var rtt = await session.PingAsync(o.Timeout, ct);
+        await using var board = await o.ConnectAsync(ct);
+        var hello = board.Hello;
+        var rtt = await board.Session.PingAsync(o.Timeout ?? board.Session.Timeout, ct);
         Console.WriteLine($"placa {hello.BoardId}, firmware {hello.Firmware} ({hello.Variant.ToString().ToLowerInvariant()}), " +
                           $"protocolo v{hello.ProtocolVersion}, ida y vuelta {rtt.TotalMilliseconds:0.0} ms");
+        Console.WriteLine($"enlace: {Describe(board.Link)}");
         return 0;
     }
+
+    /// <summary>The link as the summary says it: what carries it, its baud rate or its signing.</summary>
+    internal static string Describe(LinkInfo link) => link.Kind switch
+    {
+        BoardLinkKind.Tcp => $"Wi-Fi a {link.Where}, cada trama firmada",
+        _ => $"USB {link.Where} a {link.Baud} baudios" + (link.Negotiated ? " (negociado)" : link.BaudReason is { } why ? $" ({why})" : ""),
+    };
 
     private static async Task<int> RunAsync(Options o, CancellationToken ct)
     {
@@ -132,9 +167,10 @@ public static class Program
             clockOption = "pc";
         }
 
-        string port = o.Require("--port");
-        await using var session = new BoardSession(SerialLink.Open(port, o.Baud), port);
-        var hello = await session.HelloAsync(o.Timeout, ct);
+        await using var connected = await o.ConnectAsync(ct);
+        var session = connected.Session;
+        var hello = connected.Hello;
+        session.Notice += Console.WriteLine;
         var clock = ClockChoice.Resolve(clockOption, map, design, hello, Console.WriteLine);
         var runner = new BridgeRunner(design, board, map, new BridgeOptions
         {
@@ -143,7 +179,7 @@ public static class Program
             Timeout = o.Timeout,
             Log = Console.WriteLine,
         });
-        Console.WriteLine($"diseño {design.Top} ({design.Path}) en {board.Name}, puerto {port}. Ctrl+C para detener.");
+        Console.WriteLine($"diseño {design.Top} ({design.Path}) en {board.Name}; enlace: {Describe(connected.Link)}. Ctrl+C para detener.");
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         if (o.Int("--seconds") is { } s)
             limit.CancelAfter(TimeSpan.FromSeconds(s));
@@ -163,11 +199,13 @@ public static class Program
             if (c.SecondsPerDesignSecond is { } scale)
                 Console.WriteLine($"escala: 1 s de tu diseño (a {Hz(c.DesignHz!.Value)}) tarda {Duration(scale)} aquí.");
         }
+        string signed = session.Signing is { } sg ? $"; Kmila firmó {sg.Sent} tramas y comprobó {sg.Received} de la placa" : "";
         if (summary.BoardStats is { } st)
-            Console.WriteLine($"enlace: la placa recibió {st.FramesOk} tramas bien y {st.FramesBadCrc} con CRC malo; " +
-                              $"Kmila descartó {summary.FramesDropped} tramas de la placa.");
-        else if (summary.FramesDropped > 0)
-            Console.WriteLine($"enlace: Kmila descartó {summary.FramesDropped} tramas de la placa.");
+            Console.WriteLine($"enlace: {Describe(connected.Link)}; la placa recibió {st.FramesOk} tramas bien y {st.FramesBadCrc} con CRC malo" +
+                              (hello.MaxBaud > 0 ? $", {st.FramesBadTag} con firma mala y {st.WifiReconnects} reconexiones de Wi-Fi" : "") +
+                              $"{signed}; Kmila descartó {summary.FramesDropped} tramas de la placa.");
+        else if (summary.FramesDropped > 0 || signed.Length > 0)
+            Console.WriteLine($"enlace: {Describe(connected.Link)}{signed}; Kmila descartó {summary.FramesDropped} tramas de la placa.");
         if (summary.DisplayChanges > 0 || summary.DisplayStatesMerged > 0)
             Console.WriteLine($"displays: {summary.DisplayChanges} cambios del diseño" +
                               (summary.DisplayStatesMerged > 0 ? $", {summary.DisplayStatesMerged} estados fusionados porque el enlace no alcanzó." : "."));
@@ -211,10 +249,14 @@ public static class Program
 /// <summary>A command line that does not make sense; printed with the usage.</summary>
 public sealed class UsageException(string message) : Exception(message);
 
-/// <summary>The <c>--name value</c> options of a command.</summary>
+/// <summary>The <c>--name value</c> options of a command, and its flags (<c>--name</c> alone).</summary>
 internal sealed class Options
 {
+    // Options that take no value.
+    private static readonly HashSet<string> FlagNames = new(StringComparer.Ordinal) { "--password-stdin", "--key-stdin", "--all", "--open", "--auto" };
+
     private readonly Dictionary<string, List<string>> _values = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _flags = new(StringComparer.Ordinal);
 
     public static Options Parse(IEnumerable<string> args)
     {
@@ -226,7 +268,10 @@ internal sealed class Options
             {
                 if (!a.StartsWith("--", StringComparison.Ordinal))
                     throw new UsageException($"'{a}' is not an option (options start with --).");
-                pending = a;
+                if (FlagNames.Contains(a))
+                    o._flags.Add(a);
+                else
+                    pending = a;
                 continue;
             }
             if (!o._values.TryGetValue(pending, out var list))
@@ -241,6 +286,8 @@ internal sealed class Options
 
     public string? Get(string name) => _values.TryGetValue(name, out var v) ? v[^1] : null;
 
+    public bool Flag(string name) => _flags.Contains(name);
+
     public string Require(string name) => Get(name) ?? throw new UsageException($"missing {name}.");
 
     public IReadOnlyList<string> All(string name) =>
@@ -252,9 +299,40 @@ internal sealed class Options
             ? n
             : throw new UsageException($"{name} expects a whole number ≥ 0, got '{s}'.");
 
-    public int Baud => Int("--baud") ?? SerialLink.DefaultBaud;
+    /// <summary>--timeout, else null: the link's own wait (3 s over USB, 15 s over Wi-Fi; BoardSession).</summary>
+    public TimeSpan? Timeout => Int("--timeout") is { } s ? TimeSpan.FromSeconds(s) : null;
 
-    public TimeSpan Timeout => TimeSpan.FromSeconds(Int("--timeout") ?? 3);
+    /// <summary>The wait for commands that always go over USB (wifi …).</summary>
+    public TimeSpan UsbTimeout => Timeout ?? BoardSession.UsbTimeout;
+
+    /// <summary>--board, else --port: where the board is.</summary>
+    public BoardAddress Address()
+    {
+        if (Get("--board") is { } board)
+        {
+            if (Get("--port") is not null)
+                throw new UsageException("give --board or --port, not both.");
+            try
+            {
+                return BoardAddress.Parse(board);
+            }
+            catch (FormatException ex)
+            {
+                throw new UsageException(ex.Message);
+            }
+        }
+        return Get("--port") is { } port ? BoardAddress.Serial(port) : throw new UsageException("missing --port (USB) or --board (USB or Wi-Fi).");
+    }
+
+    /// <summary>Opens the board of --board/--port for a run: negotiated USB, or Wi-Fi with this PC's key.</summary>
+    public Task<ConnectedBoard> ConnectAsync(CancellationToken ct) =>
+        BoardConnector.ConnectAsync(Address(), new ConnectOptions
+        {
+            Timeout = Timeout,
+            ForcedBaud = Int("--baud"),
+            Key = Flag("--key-stdin") ? WifiCommands.ReadKeyFromStdin() : null,
+            Secrets = SecretStores.ForThisSystem(),
+        }, ct);
 
     /// <summary>--boards, else the repo's boards/ next to the tool or above the working directory.</summary>
     public string BoardsDir => Get("--boards") ?? FindBoards();

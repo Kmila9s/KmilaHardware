@@ -311,6 +311,25 @@ public class BoardClockTests
         await session.DisposeAsync();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NO_SESSION_says_whether_this_PCs_silence_or_a_restart_ended_the_session(bool silent)
+    {
+        var (board, session) = Connect(Rev1);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        _ = board.RunAsync(cts.Token);
+        await session.HelloAsync(TimeSpan.FromSeconds(2));
+        if (silent)
+            await Task.Delay(session.Timeout + TimeSpan.FromMilliseconds(200)); // longer than the board's limit (3 s over USB)
+        board.Restart(); // the fake board ends the session either way: only the PC's silence before it differs
+        var ex = await Assert.ThrowsAsync<BoardException>(() => session.ResetAsync(TimeSpan.FromSeconds(2)));
+        string expected = silent ? "the board ended the session for that silence" : "the board restarted";
+        Assert.True(ex.Message.Contains(expected, StringComparison.Ordinal),
+            $"after {(silent ? "a silence longer than the board's limit" : "a restart within it")}, NO_SESSION must say «{expected}»; got «{ex.Message}».");
+        await session.DisposeAsync();
+    }
+
     // ---- Which clock: the CLI's choice (D-HW13) ----
 
     private static BoardHello Hello(BoardCapabilities caps) =>

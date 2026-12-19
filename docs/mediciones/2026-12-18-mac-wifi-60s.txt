@@ -1,0 +1,19 @@
+== 50 Hz over Wi-Fi to kmila-945b14, 2026-12-18T20:23:40-0600 on Darwin arm64
+placa esp32-devkitc, firmware 0.3.0 (debug), protocolo v0, ida y vuelta 18.1 ms
+enlace: Wi-Fi a kmila-945b14 (192.168.0.48:7269), cada trama firmada
+fin: stopped by the user. 60.0 s, 59891 ticks, 1535 escrituras a la placa, 2 flancos de entrada.
+reloj de la placa en clk: la placa dio 25.65 Hz (pedidos 50; su temporizador, sin las esperas, 49.98); Kmila aplicó 1535 de 1535 ciclos; esperó a la PC 44 veces (29131 ms).
+enlace: Wi-Fi a kmila-945b14 (192.168.0.48:7269), cada trama firmada; la placa recibió 519720 tramas bien y 0 con CRC malo, 0 con firma mala y 0 reconexiones de Wi-Fi; Kmila firmó 3037 tramas y comprobó 1610 de la placa; Kmila descartó 0 tramas de la placa.
+== 2000 Hz over Wi-Fi to kmila-945b14, 2026-12-18T20:24:42-0600 on Darwin arm64
+placa esp32-devkitc, firmware 0.3.0 (debug), protocolo v0, ida y vuelta 18.8 ms
+enlace: Wi-Fi a kmila-945b14 (192.168.0.48:7269), cada trama firmada
+fin: stopped by the user. 60.0 s, 831699 ticks, 49648 escrituras a la placa, 2 flancos de entrada.
+reloj de la placa en clk: la placa dio 829.13 Hz (pedidos 2000; su temporizador, sin las esperas, 1966.42); Kmila aplicó 49648 de 49648 ciclos; esperó a la PC 480 veces (34628 ms).
+enlace: Wi-Fi a kmila-945b14 (192.168.0.48:7269), cada trama firmada; la placa recibió 569625 tramas bien y 0 con CRC malo, 0 con firma mala y 0 reconexiones de Wi-Fi; Kmila firmó 50713 tramas y comprobó 863 de la placa; Kmila descartó 0 tramas de la placa.
+== 10000 Hz over Wi-Fi to kmila-945b14, 2026-12-18T20:25:43-0600 on Darwin arm64
+placa esp32-devkitc, firmware 0.3.0 (debug), protocolo v0, ida y vuelta 12.5 ms
+enlace: Wi-Fi a kmila-945b14 (192.168.0.48:7269), cada trama firmada
+fin: stopped by the user. 60.7 s, 1041358 ticks, 62429 escrituras a la placa, 2 flancos de entrada.
+reloj de la placa en clk: la placa dio 1043.26 Hz (pedidos 10000; su temporizador, sin las esperas, 9771); Kmila aplicó 62429 de 62429 ciclos; esperó a la PC 227 veces (53438 ms).
+enlace: Wi-Fi a kmila-945b14 (192.168.0.48:7269), cada trama firmada; la placa recibió 629438 tramas bien y 0 con CRC malo, 0 con firma mala y 0 reconexiones de Wi-Fi; Kmila firmó 62733 tramas y comprobó 247 de la placa; Kmila descartó 0 tramas de la placa.
+== done

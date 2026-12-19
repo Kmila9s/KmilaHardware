@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Net.Sockets;
 using System.Text;
 using System.Threading.Channels;
 using Kmila.Hardware.Protocol;
@@ -58,15 +59,28 @@ internal sealed class PipeEnd(ChannelReader<byte[]> incoming, ChannelWriter<byte
     }
 }
 
+/// <summary>One link of the fake board: its stream, its reader, how it signs, and the challenge of its last hello.</summary>
+internal sealed class FakeLink(Stream stream, bool tcp)
+{
+    public Stream Stream { get; } = stream;
+    public bool Tcp { get; } = tcp;
+    public FrameReader Reader { get; } = new();
+    public IFrameGuard Guard { get; set; } = PlainFrames.Instance;
+    public byte[]? Challenge { get; set; }
+    public SemaphoreSlim WriteLock { get; } = new(1, 1);
+    public bool Authenticated => Guard is SignedFrames;
+}
+
 /// <summary>
 /// A board that follows docs/PROTOCOLO.md the way the firmware does: the reference the host is tested against
 /// without hardware. It records every level it was told to drive. With <see cref="Capabilities"/> it speaks revision 1:
-/// a board clock (the logic of firmware/lib/kmila_clock), cycle-stamped inputs and displays it records.
+/// a board clock (the logic of firmware/lib/kmila_clock), cycle-stamped inputs and displays it records. With
+/// <see cref="Revision2"/> it speaks revision 2 like firmware 0.3.0: one session for one link (its cable or a TCP
+/// connection, <see cref="ServeTcpAsync"/>), pairing, AUTH and signed frames, Wi-Fi orders, SET_BAUD and BYE.
 /// </summary>
 internal sealed class FakeBoard
 {
-    private readonly PipeEnd _cable;
-    private readonly FrameReader _reader = new();
+    private readonly FakeLink _usb;
     private readonly HashSet<int> _allowed;
     private readonly HashSet<int> _inputOnly;
     private readonly Dictionary<byte, PinMode> _modes = [];
@@ -82,10 +96,10 @@ internal sealed class FakeBoard
     private CancellationTokenSource? _timer;
     private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
 
-    public FakeBoard(PipeEnd cable, string boardId, IEnumerable<int> allowed, IEnumerable<int>? inputOnly = null,
+    public FakeBoard(Stream cable, string boardId, IEnumerable<int> allowed, IEnumerable<int>? inputOnly = null,
         FirmwareVariant variant = FirmwareVariant.Debug)
     {
-        _cable = cable;
+        _usb = new FakeLink(cable, tcp: false);
         BoardId = boardId;
         _allowed = [.. allowed];
         _inputOnly = [.. inputOnly ?? []];
@@ -114,6 +128,44 @@ internal sealed class FakeBoard
     public Dictionary<byte, byte[]> DisplayFrames { get; } = [];
     /// <summary>Every DISPLAY_FEED state, by id, in order.</summary>
     public Dictionary<byte, List<(byte Segments, byte Selected)>> DisplayFeeds { get; } = [];
+    /// <summary>Revision 2 (firmware 0.3.0): Wi-Fi, pairing, AUTH, SET_BAUD, BYE. Needs <see cref="Capabilities"/>.</summary>
+    public bool Revision2 { get; init; }
+    /// <summary>Revision 2: the PCs paired with the board, by name.</summary>
+    public Dictionary<string, byte[]> Paired { get; } = [];
+    /// <summary>Revision 2: what WIFI_SCAN finds.</summary>
+    public List<WifiNetwork> Networks { get; } = [];
+    /// <summary>Revision 2: every WIFI_CONFIG body it accepted, in order (passwords included: it is the board).</summary>
+    public List<byte[]> WifiConfigs { get; } = [];
+    /// <summary>Revision 2: what WIFI_STATUS reports (its paired PCs are filled from <see cref="Paired"/>).</summary>
+    public WifiStatusReport Status { get; set; } = new(WifiMode.Station, WifiState.Connected, WifiReason.None, 0, -50, 6,
+        System.Net.IPAddress.Loopback, TcpPortForStatus, 0, "aula", "kmila-fake01", []);
+    public const ushort TcpPortForStatus = 7269;
+    /// <summary>Revision 2: the baud rates SET_BAUD asked for.</summary>
+    public List<uint> BaudRequests { get; } = [];
+    /// <summary>Revision 2: false = after SET_BAUD's ACK nothing arrives readable for 1 s (a cable that cannot go that fast).</summary>
+    public bool BaudSwitchWorks { get; set; } = true;
+    /// <summary>Revision 2: BYE orders received.</summary>
+    public int Byes { get; private set; }
+    /// <summary>Revision 2: frames from a host whose tag did not check (each one closed its connection).</summary>
+    public int BadTags { get; private set; }
+    /// <summary>Test knob: AUTH_OK carries a tag computed with another key (an impostor answering at the board's address).</summary>
+    public bool Impostor { get; set; }
+    /// <summary>Test knob: the next signed frame to the host goes out with one bit of its tag flipped.</summary>
+    public bool CorruptNextSignedFrame { get; set; }
+    /// <summary>Test knob: the next signed frame to the host is sent twice (a replay on the network).</summary>
+    public bool ReplayNextSignedFrame { get; set; }
+    /// <summary>
+    /// Test knob: this many hellos arrive damaged, as when opening the port reboots the board and the first hellos fall
+    /// into its boot: the board answers each with ACK BAD_CRC for order 0, as the firmware does for a frame it cannot read.
+    /// </summary>
+    public int DamagedHellos { get; set; }
+    private long _garbledUntil;
+    private FakeLink? _owner;
+    private readonly List<FakeLink> _tcpLinks = [];
+
+    /// <summary>Whether a link holds the session, and whether it is a TCP one.</summary>
+    public (bool Open, bool OverTcp) Session => _owner is { } o ? (true, o.Tcp) : (false, false);
+
     /// <summary>Cycles the clock issued.</summary>
     public uint Issued
     {
@@ -124,27 +176,83 @@ internal sealed class FakeBoard
         }
     }
 
-    public Task RunAsync(CancellationToken ct) => Task.Run(async () =>
+    public Task RunAsync(CancellationToken ct) => Task.Run(() => ServeLinkAsync(_usb, ct), CancellationToken.None);
+
+    /// <summary>Revision 2: accepts TCP connections on <paramref name="listener"/> (port 7269 of the firmware) until cancelled.</summary>
+    public Task ServeTcpAsync(TcpListener listener, CancellationToken ct) => Task.Run(async () =>
+    {
+        var served = new List<Task>();
+        while (!ct.IsCancellationRequested)
+        {
+            TcpClient client;
+            try
+            {
+                client = await listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            client.NoDelay = true;
+            var link = new FakeLink(client.GetStream(), tcp: true);
+            lock (_tcpLinks)
+                _tcpLinks.Add(link);
+            served.Add(Task.Run(async () =>
+            {
+                using (client)
+                    await ServeLinkAsync(link, ct).ConfigureAwait(false);
+            }, CancellationToken.None));
+        }
+        await Task.WhenAll(served).ConfigureAwait(false);
+    }, CancellationToken.None);
+
+    /// <summary>Revision 2: the board closes every TCP connection (it lost its network); a TCP session ends.</summary>
+    public void DropTcp()
+    {
+        lock (_tcpLinks)
+            foreach (var link in _tcpLinks)
+                link.Stream.Dispose();
+    }
+
+    private async Task ServeLinkAsync(FakeLink link, CancellationToken ct)
     {
         var buffer = new byte[256];
-        while (!ct.IsCancellationRequested)
+        bool closed = false;
+        while (!ct.IsCancellationRequested && !closed)
         {
             int n;
             try
             {
-                n = await _cable.ReadAsync(buffer, ct).ConfigureAwait(false);
+                n = await link.Stream.ReadAsync(buffer, ct).ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
+            catch (Exception ex) when (ex is OperationCanceledException or IOException or ObjectDisposedException)
             {
-                return;
+                break;
             }
             if (n == 0)
-                return;
-            var (frames, _) = _reader.Feed(buffer.AsSpan(0, n));
+                break;
+            if (!link.Tcp && Environment.TickCount64 < Interlocked.Read(ref _garbledUntil))
+                continue; // the cable at a rate it cannot carry: nothing readable arrives
+            var frames = new List<Frame>();
+            link.Reader.Feed(buffer.AsSpan(0, n), frames.Add, _ =>
+            {
+                if (link.Authenticated)
+                    closed = true; // a bad tag: the firmware ends the session and closes the connection
+            });
             foreach (var f in frames)
-                await HandleAsync(f).ConfigureAwait(false);
+                await HandleAsync(link, f).ConfigureAwait(false);
+            if (closed)
+                BadTags++;
         }
-    }, CancellationToken.None);
+        if (link.Tcp)
+        {
+            if (_owner == link)
+                EndSession();
+            lock (_tcpLinks)
+                _tcpLinks.Remove(link);
+            await link.Stream.DisposeAsync().ConfigureAwait(false);
+        }
+    }
 
     /// <summary>The board sees <paramref name="pin"/> change (a button press) and reports it.</summary>
     public Task PressAsync(byte pin, bool high)
@@ -160,7 +268,13 @@ internal sealed class FakeBoard
     public void Restart()
     {
         Forget();
-        _session = false;
+        _owner = null;
+    }
+
+    private void EndSession()
+    {
+        Forget();
+        _owner = null;
     }
 
     private void Forget()
@@ -174,20 +288,51 @@ internal sealed class FakeBoard
         }
     }
 
-    private volatile bool _session;
-
-    private async Task HandleAsync(Frame f)
+    // The firmware's SessionGate (lib/kmila_link): what an order from this link gets before it is handled.
+    private AckStatus Admit(FakeLink link, MessageType type)
     {
-        // Firmware 0.2.0 (revision 1) needs a session for everything but HELLO; 0.1.0 answered regardless.
-        if (Capabilities is not null && !_session && f.Type != MessageType.Hello)
+        if (!Revision2)
+            // Firmware 0.2.0 (revision 1) needs a session for everything but HELLO; 0.1.0 answered regardless.
+            return Capabilities is not null && _owner is null && type != MessageType.Hello ? AckStatus.NoSession : AckStatus.Ok;
+        bool usbOnly = type is MessageType.WifiScan or MessageType.WifiConfig or MessageType.WifiStatus or MessageType.WifiForget
+            or MessageType.Pair or MessageType.Unpair or MessageType.SetBaud or MessageType.WifiDrop;
+        if (link.Tcp && usbOnly)
+            return AckStatus.UsbOnly;
+        if (!link.Tcp && type == MessageType.Auth)
+            return AckStatus.NotSupported;
+        if (link.Tcp && !link.Authenticated && type is not (MessageType.Hello or MessageType.Auth))
+            return AckStatus.AuthRequired;
+        if (type == MessageType.Hello)
+            return AckStatus.Ok;
+        if (type == MessageType.Auth)
+            return _owner is not null && _owner != link ? AckStatus.Busy : AckStatus.Ok;
+        if (type is MessageType.WifiStatus or MessageType.WifiDrop)
+            return AckStatus.Ok;
+        if (_owner == link)
+            return AckStatus.Ok;
+        return _owner is null ? AckStatus.NoSession : AckStatus.Busy;
+    }
+
+    private async Task HandleAsync(FakeLink link, Frame f)
+    {
+        var admitted = Admit(link, f.Type);
+        if (admitted != AckStatus.Ok)
         {
-            await AckAsync(f.Seq, AckStatus.NoSession).ConfigureAwait(false);
+            await AckAsync(link, f.Seq, admitted).ConfigureAwait(false);
             return;
         }
+        if (Revision2 && await HandleRevision2Async(link, f).ConfigureAwait(false))
+            return;
         switch (f.Type)
         {
+            case MessageType.Hello when DamagedHellos > 0:
+                DamagedHellos--;
+                await AckAsync(link, 0, AckStatus.BadCrc).ConfigureAwait(false);
+                break;
             case MessageType.Hello:
-                _session = true;
+                var state = Revision2 ? HelloState(link) : BoardLinkState.None;
+                if (!link.Tcp && !state.HasFlag(BoardLinkState.Busy))
+                    _owner = link;
                 var id = Encoding.ASCII.GetBytes(BoardId);
                 byte[] body = [ProtocolVersion, 0, (byte)(Capabilities is null ? 1 : 2), 0, (byte)Variant, (byte)id.Length, .. id];
                 if (Capabilities is { } caps)
@@ -200,7 +345,19 @@ internal sealed class FakeBoard
                     tail[10] = caps.MaxDigits;
                     body = [.. body, .. tail];
                 }
-                await SendAsync(new Frame(MessageType.HelloReply, f.Seq, body)).ConfigureAwait(false);
+                if (Revision2)
+                {
+                    var rev2 = new byte[5];
+                    BinaryPrimitives.WriteUInt32LittleEndian(rev2, 921_600);
+                    rev2[4] = (byte)state;
+                    body = [.. body, .. rev2];
+                    if (state.HasFlag(BoardLinkState.NeedsAuth))
+                    {
+                        link.Challenge = LinkAuth.NewNonce();
+                        body = [.. body, .. link.Challenge];
+                    }
+                }
+                await SendAsync(link, new Frame(MessageType.HelloReply, f.Seq, body)).ConfigureAwait(false);
                 break;
             case MessageType.ConfigPin:
             {
@@ -208,13 +365,13 @@ internal sealed class FakeBoard
                 var mode = (PinMode)f.Body[1];
                 if (!_allowed.Contains(pin) || (mode == PinMode.Output && _inputOnly.Contains(pin)))
                 {
-                    await AckAsync(f.Seq, AckStatus.PinNotAllowed).ConfigureAwait(false);
+                    await AckAsync(link, f.Seq, AckStatus.PinNotAllowed).ConfigureAwait(false);
                     return;
                 }
                 _modes[pin] = mode;
                 if (mode == PinMode.Output)
                     SetOutput(pin, f.Body[2] != 0);
-                await AckAsync(f.Seq, AckStatus.Ok).ConfigureAwait(false);
+                await AckAsync(link, f.Seq, AckStatus.Ok).ConfigureAwait(false);
                 if (mode != PinMode.Output)
                     await SendInputAsync(pin).ConfigureAwait(false);
                 break;
@@ -225,7 +382,7 @@ internal sealed class FakeBoard
                     byte pin = f.Body[1 + 2 * i];
                     if (!_modes.TryGetValue(pin, out var m) || m != PinMode.Output)
                     {
-                        await AckAsync(f.Seq, AckStatus.PinNotOutput).ConfigureAwait(false);
+                        await AckAsync(link, f.Seq, AckStatus.PinNotOutput).ConfigureAwait(false);
                         return;
                     }
                     SetOutput(pin, f.Body[2 + 2 * i] != 0);
@@ -234,10 +391,10 @@ internal sealed class FakeBoard
             case MessageType.Reset:
                 Forget();
                 Resets++;
-                await AckAsync(f.Seq, AckStatus.Ok).ConfigureAwait(false);
+                await AckAsync(link, f.Seq, AckStatus.Ok).ConfigureAwait(false);
                 break;
             case MessageType.ClockStart when Capabilities is not null:
-                await StartClockAsync(f).ConfigureAwait(false);
+                await StartClockAsync(link, f).ConfigureAwait(false);
                 break;
             case MessageType.ClockDone when Capabilities is not null:
             {
@@ -262,7 +419,7 @@ internal sealed class FakeBoard
                     }
                 }
                 if (tooMany)
-                    await AckAsync(f.Seq, AckStatus.BadArgument).ConfigureAwait(false);
+                    await AckAsync(link, f.Seq, AckStatus.BadArgument).ConfigureAwait(false);
                 else if (issuedNow)
                     await ReportAsync(force: false).ConfigureAwait(false);
                 break;
@@ -270,7 +427,7 @@ internal sealed class FakeBoard
             case MessageType.ClockStop when Capabilities is not null:
                 StopClock();
                 await ReportAsync(force: true).ConfigureAwait(false); // the final counters before the ACK
-                await AckAsync(f.Seq, AckStatus.Ok).ConfigureAwait(false);
+                await AckAsync(link, f.Seq, AckStatus.Ok).ConfigureAwait(false);
                 break;
             case MessageType.DisplayConfig when Capabilities is not null:
             {
@@ -281,7 +438,7 @@ internal sealed class FakeBoard
                     DisplayFrames[d.Id] = new byte[d.DigitPins.Count];
                     DisplayFeeds[d.Id] = [];
                 }
-                await AckAsync(f.Seq, AckStatus.Ok).ConfigureAwait(false);
+                await AckAsync(link, f.Seq, AckStatus.Ok).ConfigureAwait(false);
                 break;
             }
             case MessageType.DisplayDigits when Capabilities is not null:
@@ -294,11 +451,123 @@ internal sealed class FakeBoard
                         DisplayFeeds[f.Body[0]].Add((f.Body[2 + 2 * i], f.Body[3 + 2 * i]));
                 break;
             case MessageType.Ping:
-                await SendAsync(new Frame(MessageType.Pong, f.Seq, [])).ConfigureAwait(false);
+                await SendAsync(link, new Frame(MessageType.Pong, f.Seq, [])).ConfigureAwait(false);
                 break;
             default:
-                await AckAsync(f.Seq, AckStatus.UnknownType).ConfigureAwait(false);
+                await AckAsync(link, f.Seq, AckStatus.UnknownType).ConfigureAwait(false);
                 break;
+        }
+    }
+
+    private BoardLinkState HelloState(FakeLink link)
+    {
+        if (_owner is not null && _owner != link)
+            return BoardLinkState.Busy | (_owner.Tcp ? BoardLinkState.OwnerOverWifi : BoardLinkState.None);
+        return link.Tcp && !link.Authenticated ? BoardLinkState.NeedsAuth : BoardLinkState.None;
+    }
+
+    // Revision 2's orders; false for the others.
+    private async Task<bool> HandleRevision2Async(FakeLink link, Frame f)
+    {
+        switch (f.Type)
+        {
+            case MessageType.Auth:
+            {
+                var hostNonce = f.Body.AsSpan(0, Messages.NonceBytes).ToArray();
+                var hostTag = f.Body.AsSpan(Messages.NonceBytes).ToArray();
+                var challenge = link.Challenge;
+                link.Challenge = null; // one AUTH per challenge
+                var key = challenge is null ? null : Paired.Values.FirstOrDefault(k => LinkAuth.Same(LinkAuth.HostTag(k, challenge, hostNonce), hostTag));
+                if (key is null)
+                {
+                    await AckAsync(link, f.Seq, AckStatus.AuthFailed).ConfigureAwait(false);
+                    link.Stream.Dispose();
+                    return true;
+                }
+                var proofKey = Impostor ? LinkAuth.NewKey() : key;
+                await SendAsync(link, new Frame(MessageType.AuthOk, f.Seq, LinkAuth.BoardTag(proofKey, challenge!, hostNonce))).ConfigureAwait(false);
+                var guard = SignedFrames.ForBoard(LinkAuth.SessionKey(key, challenge!, hostNonce));
+                link.Reader.Guard = guard;
+                link.Guard = guard;
+                _owner = link;
+                return true;
+            }
+            case MessageType.Bye:
+                Byes++;
+                await AckAsync(link, f.Seq, AckStatus.Ok).ConfigureAwait(false);
+                EndSession();
+                if (link.Tcp)
+                    link.Stream.Dispose();
+                return true;
+            case MessageType.SetBaud:
+                BaudRequests.Add(BinaryPrimitives.ReadUInt32LittleEndian(f.Body));
+                await AckAsync(link, f.Seq, AckStatus.Ok).ConfigureAwait(false);
+                if (!BaudSwitchWorks)
+                    Interlocked.Exchange(ref _garbledUntil, Environment.TickCount64 + 1000);
+                return true;
+            case MessageType.WifiScan:
+            {
+                byte[] body = [(byte)Networks.Count, (byte)Networks.Count];
+                foreach (var n in Networks)
+                    body = [.. body, (byte)n.Rssi, n.Channel, (byte)n.Security, (byte)Encoding.UTF8.GetByteCount(n.Ssid), .. Encoding.UTF8.GetBytes(n.Ssid)];
+                await SendAsync(link, new Frame(MessageType.WifiScanReply, f.Seq, body)).ConfigureAwait(false);
+                return true;
+            }
+            case MessageType.WifiStatus:
+            {
+                var st = Status;
+                var body = new List<byte> { (byte)st.Mode, (byte)st.State, (byte)st.Reason, st.IdfReason, (byte)st.Rssi, st.Channel };
+                body.AddRange(st.Address.GetAddressBytes());
+                body.Add((byte)(st.Port & 0xFF));
+                body.Add((byte)(st.Port >> 8));
+                body.Add(st.Clients);
+                foreach (var text in new[] { st.Ssid, st.HostName })
+                {
+                    byte[] utf8 = Encoding.UTF8.GetBytes(text); // the length counts bytes, as the firmware writes it
+                    body.Add((byte)utf8.Length);
+                    body.AddRange(utf8);
+                }
+                body.Add((byte)Paired.Count);
+                foreach (var name in Paired.Keys)
+                {
+                    body.Add((byte)name.Length);
+                    body.AddRange(Encoding.ASCII.GetBytes(name));
+                }
+                await SendAsync(link, new Frame(MessageType.WifiStatusReply, f.Seq, [.. body])).ConfigureAwait(false);
+                return true;
+            }
+            case MessageType.WifiConfig:
+                WifiConfigs.Add(f.Body);
+                await AckAsync(link, f.Seq, AckStatus.Ok).ConfigureAwait(false);
+                return true;
+            case MessageType.WifiForget:
+                await AckAsync(link, f.Seq, AckStatus.Ok).ConfigureAwait(false);
+                return true;
+            case MessageType.Pair:
+            {
+                string name = Encoding.ASCII.GetString(f.Body, 1, f.Body[0]);
+                if (!Paired.ContainsKey(name) && Paired.Count == 4)
+                {
+                    await AckAsync(link, f.Seq, AckStatus.PairingFull).ConfigureAwait(false);
+                    return true;
+                }
+                Paired[name] = f.Body[(1 + f.Body[0])..];
+                await AckAsync(link, f.Seq, AckStatus.Ok).ConfigureAwait(false);
+                return true;
+            }
+            case MessageType.Unpair:
+                if (f.Body[0] == 0)
+                    Paired.Clear();
+                else
+                    Paired.Remove(Encoding.ASCII.GetString(f.Body, 1, f.Body[0]));
+                await AckAsync(link, f.Seq, AckStatus.Ok).ConfigureAwait(false);
+                return true;
+            case MessageType.WifiDrop:
+                await AckAsync(link, f.Seq, AckStatus.Ok).ConfigureAwait(false);
+                DropTcp();
+                return true;
+            default:
+                return false;
         }
     }
 
@@ -356,7 +625,7 @@ internal sealed class FakeBoard
         return issued;
     }
 
-    private async Task StartClockAsync(Frame f)
+    private async Task StartClockAsync(FakeLink link, Frame f)
     {
         var body = f.Body;
         var source = (ClockSource)body[0];
@@ -386,7 +655,7 @@ internal sealed class FakeBoard
                     BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(8)), window, body[16]));
             }
         }
-        await AckAsync(f.Seq, status).ConfigureAwait(false);
+        await AckAsync(link, f.Seq, status).ConfigureAwait(false);
         if (status != AckStatus.Ok)
             return;
         await ReportAsync(force: true).ConfigureAwait(false);
@@ -505,7 +774,39 @@ internal sealed class FakeBoard
 
     private byte NextSeq() => (byte)Interlocked.Increment(ref _seq);
 
-    private Task AckAsync(byte seq, AckStatus status) => SendAsync(new Frame(MessageType.Ack, NextSeq(), [seq, (byte)status]));
+    private Task AckAsync(FakeLink link, byte seq, AckStatus status) => SendAsync(link, new Frame(MessageType.Ack, NextSeq(), [seq, (byte)status]));
 
-    private Task SendAsync(Frame f) => _cable.WriteAsync(f.Encode()).AsTask();
+    // Spontaneous messages (INPUT, CLOCK) go to the session's link, else the cable.
+    private Task SendAsync(Frame f) => SendAsync(_owner ?? _usb, f);
+
+    private async Task SendAsync(FakeLink link, Frame f)
+    {
+        await link.WriteLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var bytes = link.Guard.Encode(f);
+            if (link.Guard is SignedFrames && CorruptNextSignedFrame)
+            {
+                CorruptNextSignedFrame = false;
+                Cobs.TryDecode(bytes.AsSpan(0, bytes.Length - 1), out var block, out _);
+                block[^1] ^= 0x01; // the last byte of the tag
+                bytes = Frame.Wire(block);
+            }
+            await link.Stream.WriteAsync(bytes).ConfigureAwait(false);
+            if (link.Guard is SignedFrames && ReplayNextSignedFrame)
+            {
+                ReplayNextSignedFrame = false;
+                await link.Stream.WriteAsync(bytes).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or SocketException)
+        {
+            // The host closed this link (or the test cut it): what was in flight is lost, as on the real board.
+        }
+        finally
+        {
+            link.WriteLock.Release();
+        }
+    }
+
 }

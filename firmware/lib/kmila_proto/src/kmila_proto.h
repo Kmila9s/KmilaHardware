@@ -1,4 +1,4 @@
-// Kmila board protocol v0, revision 1 (docs/PROTOCOLO.md): CRC-16/CCITT-FALSE, COBS, frames and message ids.
+// Kmila board protocol v0, revision 2 (docs/PROTOCOLO.md): CRC-16/CCITT-FALSE, COBS, frames and message ids.
 // Plain C++ without Arduino headers, so it is tested natively (pio test -e native) against conformance/frames.txt.
 #pragma once
 #include <stddef.h>
@@ -17,9 +17,17 @@ enum MessageType : uint8_t {
   // Revision 1 (board clock and displays).
   kClockStart = 0x06, kClockDone = 0x07, kClockStop = 0x08,
   kDisplayConfig = 0x09, kDisplayDigits = 0x0A, kDisplayFeed = 0x0B,
+  // Revision 2 (Wi-Fi, pairing, signed sessions, baud). WIFI_*, PAIR, UNPAIR and SET_BAUD travel only over USB;
+  // AUTH only over TCP; WIFI_DROP only in the debug variant.
+  kWifiScan = 0x0C, kWifiConfig = 0x0D, kWifiStatus = 0x0E, kWifiForget = 0x0F, kPair = 0x10, kUnpair = 0x11,
+  kAuth = 0x12, kSetBaud = 0x13, kWifiDrop = 0x14,
+  // Revision 2, any link: the sender ends its session now (pins to input) instead of going quiet for 3 s.
+  kBye = 0x15,
   kHelloReply = 0x81, kAck = 0x82, kInput = 0x83, kLog = 0x84, kStats = 0x85, kPong = 0x86,
   // Revision 1.
   kClock = 0x87, kDisplayTrace = 0x88,
+  // Revision 2.
+  kWifiScanReply = 0x89, kWifiStatusReply = 0x8A, kAuthOk = 0x8B,
 };
 
 enum AckStatus : uint8_t {
@@ -29,12 +37,19 @@ enum AckStatus : uint8_t {
   kPinInUse = 8, kBadFrequency = 9, kClockRunning = 10, kNotSupported = 11,
   // Any order but HELLO with no session (the board restarted or timed out): the host must start again.
   kNoSession = 12,
+  // Revision 2.
+  kBusy = 13, kAuthRequired = 14, kAuthFailed = 15, kUsbOnly = 16, kWifiBadConfig = 17, kPairingFull = 18,
 };
 
 // Capabilities a board announces after its id in HELLO_REPLY (revision 1).
 enum Capability : uint8_t {
   kCapClockTimer = 1 << 0, kCapClockPin = 1 << 1, kCapDisplay = 1 << 2, kCapDisplayTrace = 1 << 3,
+  // Revision 2.
+  kCapWifi = 1 << 4, kCapAccessPoint = 1 << 5, kCapBaudSwitch = 1 << 6,
 };
+
+// The link state a revision-2 HELLO_REPLY carries after the fastest baud.
+enum LinkState : uint8_t { kLinkBusy = 1 << 0, kLinkOwnerWifi = 1 << 1, kLinkNeedsAuth = 1 << 2 };
 
 enum ClockSource : uint8_t { kClockFromTimer = 0, kClockFromPin = 1 };
 
@@ -48,6 +63,12 @@ constexpr size_t kInputBodyRev0 = 6;
 constexpr size_t kInputBodyRev1 = 11;
 constexpr size_t kClockStartBody = 17;
 constexpr size_t kClockBody = 24;
+constexpr size_t kNonceBytes = 16;       // AUTH challenge and answer nonces (revision 2)
+constexpr size_t kTagBytes = 32;         // HMAC-SHA256 in AUTH and AUTH_OK
+constexpr size_t kFrameTagBytes = 8;     // tag of each frame of a signed session
+constexpr size_t kPairingKeyBytes = 32;
+constexpr size_t kMaxSignedEncoded = kMaxEncoded + kFrameTagBytes;
+constexpr size_t kMaxSignedWire = kMaxSignedEncoded + 1;
 
 enum PinMode : uint8_t { kModeInput = 0, kModeInputPullUp = 1, kModeInputPullDown = 2, kModeOutput = 3 };
 
@@ -69,9 +90,16 @@ struct Frame {
 // Writes the frame as sent (COBS(type seq body crc) 0x00) into out (kMaxWire bytes); returns its length.
 size_t frame_encode(const Frame& f, uint8_t* out);
 
-enum DecodeResult { kDecoded, kBadCobs, kTooShort, kCrcMismatch, kTooLong };
+// kBadTag: a frame of a signed session (revision 2) whose tag does not check.
+enum DecodeResult { kDecoded, kBadCobs, kTooShort, kCrcMismatch, kTooLong, kBadTag };
 
 // Decodes one block (without its 0x00).
 DecodeResult frame_decode(const uint8_t* encoded, size_t len, Frame& f);
+
+// The bytes before COBS (type, seq, body, crc) into raw (kMaxRaw bytes); returns their length.
+size_t frame_raw(const Frame& f, uint8_t* raw);
+
+// The frame in raw (type, seq, body, crc), checking its length and CRC.
+DecodeResult frame_from_raw(const uint8_t* raw, size_t len, Frame& f);
 
 }  // namespace kmila

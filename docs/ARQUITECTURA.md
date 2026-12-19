@@ -1,7 +1,8 @@
 # Arquitectura
 
-Decisiones del usuario del 2026-12-12 y 2026-12-13 (D-HW1–D-HW15 en `PLAN_2026-12-12_hardware_y_circuitos.md`; el reloj
-de la placa y los displays, en `PLAN_2026-12-13_hw_E2_reloj_de_placa_y_displays.md`).
+Decisiones del usuario del 2026-12-12 al 2026-12-14 (D-HW1–D-HW15 en `PLAN_2026-12-12_hardware_y_circuitos.md`; el
+reloj de la placa y los displays, en `PLAN_2026-12-13_hw_E2_reloj_de_placa_y_displays.md`; Wi-Fi, seguridad y
+plataformas, D-HW16–D-HW22, en `PLAN_2026-12-14_hw_E3_wifi_y_multiplataforma.md`).
 
 ## Tres modos
 - **M-Puente (E1):** Kmila ejecuta el diseño con su motor; la placa es sus manos, ojos y cuerpo. El firmware de puente
@@ -28,6 +29,11 @@ La variante se compila con `-DKMILA_VARIANT_DEBUG=1` o `-DKMILA_VARIANT_DEBUG=0`
 | Barrido de un display de 7 segmentos, persistencia, polaridad | `firmware/lib/kmila_display` (servirá también a M-FPGA-placa); en la PC, `DisplayFeeder` solo lee las salidas como los widgets |
 | Qué función usa cada pin de la placa | `firmware/lib/kmila_pins`; en la PC, `PinMapValidator` |
 | Leer las salidas del diseño | `OutputSampler` (pines) y `DisplayFeeder` (displays), en el ciclo del motor |
+| Enlaces y dueño de la sesión (USB o TCP, uno a la vez) | `firmware/lib/kmila_link` (lógica pura) y `firmware/src/links.cpp`; en la PC, `Transport/` (`SerialLink`, `TcpLink`, `BoardAddress`, `BoardConnector`) sobre un solo `BoardSession` |
+| Clave, desafío y firma por trama | `firmware/lib/kmila_auth` (HMAC inyectado; mbedTLS en la placa); en la PC, `Protocol/LinkAuth` y `Protocol/FrameGuard` (solo en TCP) |
+| Configuración del Wi-Fi (reglas de red, contraseña, nombre) | `firmware/lib/kmila_wifi_cfg` y `Messages.Wifi`; la placa la aplica en `firmware/src/wifi.cpp` |
+| Descubrimiento | `Discovery/MdnsBrowser` (lector mDNS propio, sin dependencias ni `nss-mdns`) |
+| Dónde se guarda la clave de la PC | `Secrets/`, elegido en un solo punto (`SecretStores.ForThisSystem()`) |
 | Patrones de 7 segmentos (hex/dec) | `SevenSegPatterns` de Kmila (reuso, sin copia) |
 | Núcleo de FPGA virtual (futuro) | `core/` en C/C++: firmware, librería nativa de Kmila y Wasm |
 
@@ -42,6 +48,9 @@ diseño.vhdl ──► front-end de Kmila ──► IrDesign ──► VisualRun
 - Las salidas se leen en el ciclo del motor, después de cada tick (`OutputSampler`): cada `WRITE` lleva un estado que el
   diseño tuvo de verdad, todos sus bits del mismo tick. Si el enlace se atrasa, el atraso se fusiona en una escritura
   y se cuenta en el resumen.
+- Con el reloj de la placa, el atraso que se fusiona es el que pasa de dos ventanas (`OutputSampler.ForBoardClock`): la
+  placa nunca va más de una ventana adelante, así que lo que el motor alcanza de golpe después de un retraso del enlace
+  (un pico de latencia del Wi-Fi) llega a la placa estado por estado.
 - Límite de tiempo real: el motor no corre a la frecuencia de una FPGA. `kmila-board bench` mide cuántos ciclos reales
   por segundo da cada diseño (`docs/MEDICIONES.md`).
 
@@ -91,6 +100,30 @@ ciclo son las mismas que con el reloj de la PC, a cualquier velocidad y aunque l
   cada dígito conserva lo último que mostró, así que un diseño multiplexado lento se ve estable.
 - Sin display físico, la variante debug lee sus propios pads (`DISPLAY_TRACE`). Las pruebas comprueban el barrido y el
   número que se vería sin nadie junto a la placa. Cableado seguro en `docs/CABLEADO.md`.
+
+## Wi-Fi (D-HW16–D-HW19)
+- **El mismo puente por cualquiera de los dos enlaces.** `BoardConnector` abre el USB (y negocia la velocidad) o el TCP
+  (y se autentica) y entrega un `BoardSession` sobre un `Stream`; desde ahí, `BridgeRunner` no sabe por dónde va.
+- **La placa atiende una sesión a la vez.** El dueño es el enlace que la abrió (USB con `HELLO`, TCP con `AUTH_OK`); el
+  otro recibe `BUSY`. Si el dueño se va (cierra, `BYE`, Wi-Fi perdido, o silencio: 3 s por USB, 15 s por Wi-Fi), la placa vuelve a su estado
+  seguro: pines a entrada, reloj detenido y en el ciclo 0, displays apagados.
+- **Un `HELLO` nuevo por USB termina la sesión USB anterior.** Abrir el puerto ya no reinicia la placa
+  (`docs/PLATAFORMAS.md`), así que la placa limpia sola lo que la sesión anterior dejó.
+- **Ritmo por Wi-Fi:** `BoardSession.SendSpacing` (5 ms por TCP, 0 por USB) junta los cambios de salida en menos
+  paquetes. Sin esa espera, un paquete por estado saturaba la radio de la ESP32.
+- **La placa nunca espera a la red.** Cada enlace TCP tiene una cola de 4 KiB que se vacía sin bloquear
+  (`send(MSG_DONTWAIT)`); el `WiFiClient::write` del core esperaba hasta 10 s con el búfer lleno, y el bucle dejaba de
+  atender el USB y el fin de sesión. Si la cola se llena o no avanza en 15 s, el enlace se cierra y el `LOG` dice por qué.
+- **Márgenes por enlace:** 3 s de silencio por USB y 15 s por Wi-Fi, en la placa y en la PC (`BoardSession.UsbTimeout`,
+  `WifiTimeout`; `--timeout` los cambia en la PC). Con carga alta (10 kHz) la radio de la ESP32 se detiene varios
+  segundos y TCP se recupera solo (banco, 2026-12-18: hasta 9,7 s); con 3 s, esas corridas terminaban.
+- **Búferes de recepción del Wi-Fi:** `WiFi.useStaticBuffers(true)`, los 8 del IDF y no los 4 que pone el core: con
+  4 y una ventana A-MPDU de 6, un paquete perdido en el aire retenía los siguientes.
+- **Ahorro de energía:** la placa lo apaga mientras dura una sesión por Wi-Fi (le quita 50–100 ms a cada ida y vuelta)
+  y lo vuelve a encender al terminar.
+- **Red propia:** modo `ap` (siempre) o `auto` (si la red guardada no conecta en 20 s). La placa no mezcla estación y
+  red propia, para no saltar de canal.
+- Seguridad: [`SEGURIDAD.md`](SEGURIDAD.md). Sistemas: [`PLATAFORMAS.md`](PLATAFORMAS.md).
 
 ## Seguridad eléctrica
 - Todo pin arranca como entrada (alta impedancia); la placa vuelve a entradas al recibir `RESET`, al perder la sesión

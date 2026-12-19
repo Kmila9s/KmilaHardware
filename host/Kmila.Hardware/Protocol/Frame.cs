@@ -2,7 +2,7 @@ using System.Globalization;
 
 namespace Kmila.Hardware.Protocol;
 
-/// <summary>Message types of protocol v0, revisions 0 and 1 (docs/PROTOCOLO.md).</summary>
+/// <summary>Message types of protocol v0, revisions 0, 1 and 2 (docs/PROTOCOLO.md).</summary>
 public enum MessageType : byte
 {
     Hello = 0x01,
@@ -22,6 +22,26 @@ public enum MessageType : byte
     DisplayDigits = 0x0A,
     /// <summary>Revision 1: what a multiplexed design drives, cycle by cycle.</summary>
     DisplayFeed = 0x0B,
+    /// <summary>Revision 2, USB only: the Wi-Fi networks the board sees.</summary>
+    WifiScan = 0x0C,
+    /// <summary>Revision 2, USB only: the board's Wi-Fi mode, network, own-network password and name.</summary>
+    WifiConfig = 0x0D,
+    /// <summary>Revision 2, USB only: the board's Wi-Fi state.</summary>
+    WifiStatus = 0x0E,
+    /// <summary>Revision 2, USB only: the board forgets its Wi-Fi settings (not its pairings).</summary>
+    WifiForget = 0x0F,
+    /// <summary>Revision 2, USB only: remember a PC's pairing key.</summary>
+    Pair = 0x10,
+    /// <summary>Revision 2, USB only: forget one PC's pairing key, or all.</summary>
+    Unpair = 0x11,
+    /// <summary>Revision 2, TCP only: the host's answer to the board's challenge.</summary>
+    Auth = 0x12,
+    /// <summary>Revision 2, USB only: switch the serial link's baud rate.</summary>
+    SetBaud = 0x13,
+    /// <summary>Revision 2, USB only, debug variant: drop the Wi-Fi for a while (tests without hands on the board).</summary>
+    WifiDrop = 0x14,
+    /// <summary>Revision 2: end this link's session now (pins back to input), instead of going quiet for 3 s.</summary>
+    Bye = 0x15,
     HelloReply = 0x81,
     Ack = 0x82,
     Input = 0x83,
@@ -32,6 +52,12 @@ public enum MessageType : byte
     Clock = 0x87,
     /// <summary>Revision 1, debug variant: one scan round read from the display's pads.</summary>
     DisplayTrace = 0x88,
+    /// <summary>Revision 2: answer to WIFI_SCAN.</summary>
+    WifiScanReply = 0x89,
+    /// <summary>Revision 2: answer to WIFI_STATUS.</summary>
+    WifiStatusReply = 0x8A,
+    /// <summary>Revision 2: the board accepted AUTH and proves it knows the key too.</summary>
+    AuthOk = 0x8B,
 }
 
 /// <summary>The status a board answers in an <see cref="MessageType.Ack"/> (docs/PROTOCOLO.md, «Estados»).</summary>
@@ -55,6 +81,18 @@ public enum AckStatus : byte
     NotSupported = 11,
     /// <summary>Revision 1: an order other than HELLO with no session open (the board restarted or timed out).</summary>
     NoSession = 12,
+    /// <summary>Revision 2: another link (USB or Wi-Fi) has the board's session.</summary>
+    Busy = 13,
+    /// <summary>Revision 2: over Wi-Fi, an order before AUTH succeeded.</summary>
+    AuthRequired = 14,
+    /// <summary>Revision 2: AUTH with a key the board does not have.</summary>
+    AuthFailed = 15,
+    /// <summary>Revision 2: an order that only travels over USB (Wi-Fi settings, pairing, baud).</summary>
+    UsbOnly = 16,
+    /// <summary>Revision 2: Wi-Fi settings the board cannot use (lengths, characters, mode).</summary>
+    WifiBadConfig = 17,
+    /// <summary>Revision 2: the board already remembers 4 PCs.</summary>
+    PairingFull = 18,
 }
 
 /// <summary>Pin modes of <see cref="MessageType.ConfigPin"/>.</summary>
@@ -86,18 +124,27 @@ public sealed record Frame(MessageType Type, byte Seq, byte[] Body)
     }
 
     /// <summary>The frame as sent: COBS(payload | crc little-endian) followed by 0x00.</summary>
-    public byte[] Encode()
+    public byte[] Encode() => Wire(Raw());
+
+    /// <summary>The bytes before COBS: type, seq, body and the CRC (little-endian).</summary>
+    public byte[] Raw()
     {
         if (Body.Length > MaxBody)
             throw new ArgumentException(
                 $"a {Type} frame carries {Body.Length} body bytes; protocol v0 allows at most {MaxBody}.", nameof(Body));
         var payload = Payload();
         ushort crc = Crc16.Compute(payload);
-        var withCrc = new byte[payload.Length + 2];
-        payload.CopyTo(withCrc, 0);
-        withCrc[^2] = (byte)(crc & 0xFF);
-        withCrc[^1] = (byte)(crc >> 8);
-        var encoded = Cobs.Encode(withCrc);
+        var raw = new byte[payload.Length + 2];
+        payload.CopyTo(raw, 0);
+        raw[^2] = (byte)(crc & 0xFF);
+        raw[^1] = (byte)(crc >> 8);
+        return raw;
+    }
+
+    /// <summary>COBS(<paramref name="block"/>) followed by the 0x00 delimiter.</summary>
+    public static byte[] Wire(ReadOnlySpan<byte> block)
+    {
+        var encoded = Cobs.Encode(block);
         var wire = new byte[encoded.Length + 1];
         encoded.CopyTo(wire, 0);
         return wire;
@@ -112,12 +159,19 @@ public sealed record Frame(MessageType Type, byte Seq, byte[] Body)
         frame = null;
         if (!Cobs.TryDecode(encoded, out var raw, out error))
             return false;
+        return TryFromRaw(raw, out frame, out error);
+    }
+
+    /// <summary>The frame in <paramref name="raw"/> (type, seq, body, CRC), checking its length and CRC.</summary>
+    public static bool TryFromRaw(ReadOnlySpan<byte> raw, out Frame? frame, out string? error)
+    {
+        frame = null;
         if (raw.Length < 4)
         {
             error = $"frame of {raw.Length} bytes after COBS; the smallest is 4 (type, seq, crc)";
             return false;
         }
-        ushort expected = Crc16.Compute(raw.AsSpan(0, raw.Length - 2));
+        ushort expected = Crc16.Compute(raw[..^2]);
         ushort received = (ushort)(raw[^2] | (raw[^1] << 8));
         if (expected != received)
         {
@@ -125,7 +179,7 @@ public sealed record Frame(MessageType Type, byte Seq, byte[] Body)
                 $"CRC mismatch: frame says 0x{received:x4}, its bytes give 0x{expected:x4} (type 0x{raw[0]:x2}, {raw.Length} bytes)");
             return false;
         }
-        frame = new Frame((MessageType)raw[0], raw[1], raw[2..^2]);
+        frame = new Frame((MessageType)raw[0], raw[1], raw[2..^2].ToArray());
         error = null;
         return true;
     }

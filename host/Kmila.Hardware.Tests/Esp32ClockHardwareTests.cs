@@ -37,7 +37,6 @@ public class Esp32ClockHardwareTests
     private static string Dir(string name) => Path.Combine(AppContext.BaseDirectory, name);
 
     private static readonly BoardModel Esp32 = BoardCatalog.Load(Dir("boards")).Get("esp32-devkitc");
-    private static readonly byte[] Q = [2, 4, 16, 17];
 
     private sealed class Rig : IAsyncDisposable
     {
@@ -71,20 +70,7 @@ public class Esp32ClockHardwareTests
         };
 
         /// <summary>The count on the LEDs after each WRITE, from the first to the last.</summary>
-        public int[] LedValues()
-        {
-            var levels = new Dictionary<byte, bool>();
-            var values = new List<int>();
-            foreach (var write in Writes)
-            {
-                foreach (var (pin, high) in write)
-                    levels[pin] = high;
-                int v = Q.Select((pin, bit) => levels.TryGetValue(pin, out bool on) && on ? 1 << bit : 0).Sum();
-                if (values.Count == 0 || values[^1] != v)
-                    values.Add(v);
-            }
-            return [.. values];
-        }
+        public int[] LedValues() => CounterLeds.Values(Writes);
 
         /// <summary>Presses BOOT (GPIO0 low) through DTR, as esptool does; RTS stays released so the chip is not reset.</summary>
         public void Boot(bool pressed) => Serial.DtrEnable = pressed;
@@ -108,15 +94,7 @@ public class Esp32ClockHardwareTests
         return await runner.RunAsync(rig.Session, cts.Token);
     }
 
-    private static void AssertConsecutive(Rig rig, uint applied)
-    {
-        var values = rig.LedValues();
-        for (int i = 1; i < values.Length; i++)
-            Assert.True(values[i] == (values[i - 1] + 1) % 16,
-                $"the LEDs went from {values[i - 1]} to {values[i]} (a cycle skipped or repeated); sequence: {string.Join(",", values)}.{rig.Context()}");
-        Assert.True(values.Length > 0 && values[^1] == applied % 16,
-            $"after {applied} cycles the LEDs should show {applied % 16}; they show {(values.Length > 0 ? values[^1] : -1)}.{rig.Context()}");
-    }
+    private static void AssertConsecutive(Rig rig, uint applied) => CounterLeds.AssertConsecutive(rig.LedValues(), applied, rig.Context());
 
     [Esp32HardwareFact]
     public async Task Test1_the_board_timer_at_50_hz_paces_the_counter_exactly()

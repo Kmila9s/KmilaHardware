@@ -25,6 +25,25 @@ public enum BoardFeatures : byte
     Display = 1 << 2,
     /// <summary>Debug variant: the board reads back a display's pads (DISPLAY_TRACE).</summary>
     DisplayTrace = 1 << 3,
+    /// <summary>Revision 2: the board joins a Wi-Fi network and serves sessions over TCP.</summary>
+    Wifi = 1 << 4,
+    /// <summary>Revision 2: the board can create its own Wi-Fi network (access point).</summary>
+    AccessPoint = 1 << 5,
+    /// <summary>Revision 2: the serial link's baud rate can be switched with SET_BAUD.</summary>
+    BaudSwitch = 1 << 6,
+}
+
+/// <summary>How the board's session stands when it answers a hello (revision 2).</summary>
+[Flags]
+public enum BoardLinkState : byte
+{
+    None = 0,
+    /// <summary>Another link has the session: this one gets BUSY.</summary>
+    Busy = 1 << 0,
+    /// <summary>With <see cref="Busy"/>: the session is over Wi-Fi (else over USB).</summary>
+    OwnerOverWifi = 1 << 1,
+    /// <summary>This link is TCP: the session opens only after AUTH; the hello carries the board's nonce.</summary>
+    NeedsAuth = 1 << 2,
 }
 
 /// <summary>The capabilities of a revision-1 board: features, timer range in millihertz, display limits.</summary>
@@ -40,6 +59,12 @@ public sealed record BoardCapabilities(BoardFeatures Features, uint MinMilliHz, 
 public sealed record BoardHello(byte ProtocolVersion, Version Firmware, FirmwareVariant Variant, string BoardId)
 {
     public BoardCapabilities Capabilities { get; init; } = BoardCapabilities.None;
+    /// <summary>Revision 2: the fastest baud rate SET_BAUD accepts (0: a board before revision 2).</summary>
+    public uint MaxBaud { get; init; }
+    /// <summary>Revision 2: whether another link has the session, and whether this one needs AUTH.</summary>
+    public BoardLinkState LinkState { get; init; }
+    /// <summary>Revision 2, over TCP: the board's challenge (16 bytes) for AUTH; null over USB.</summary>
+    public byte[]? Nonce { get; init; }
 }
 
 /// <summary>
@@ -58,7 +83,13 @@ public sealed record InputEvent(byte Pin, bool High, uint TimestampMicros)
 public sealed record BoardLog(byte Level, string Text);
 
 /// <summary>Counters of a debug-variant board.</summary>
-public sealed record BoardStats(uint FramesOk, uint FramesBadCrc, uint Writes, uint Edges);
+public sealed record BoardStats(uint FramesOk, uint FramesBadCrc, uint Writes, uint Edges)
+{
+    /// <summary>Revision 2: frames over Wi-Fi whose tag did not check (each one ends its session).</summary>
+    public uint FramesBadTag { get; init; }
+    /// <summary>Revision 2: times the board joined its Wi-Fi network again after losing it.</summary>
+    public uint WifiReconnects { get; init; }
+}
 
 /// <summary>Where the board clock comes from.</summary>
 public enum ClockSource : byte
@@ -120,8 +151,8 @@ public sealed record DisplayConfig(byte Id, DisplayFlags Flags, ushort RefreshHz
 /// <param name="Samples">Per slot: digit pin levels (bit d) and segment pin levels (bit s), electrical.</param>
 public sealed record DisplayTrace(byte Id, uint TimestampMicros, uint SlotMicros, IReadOnlyList<(byte DigitPads, byte SegmentPads)> Samples);
 
-/// <summary>Builds and reads the bodies of protocol v0, revisions 0 and 1 (docs/PROTOCOLO.md). Every parse names what was wrong.</summary>
-public static class Messages
+/// <summary>Builds and reads the bodies of protocol v0, revisions 0, 1 and 2 (docs/PROTOCOLO.md). Every parse names what was wrong.</summary>
+public static partial class Messages
 {
     /// <summary>A pin byte that means «no pin».</summary>
     public const byte NoPin = 0xFF;
@@ -168,11 +199,14 @@ public static class Messages
         return new Frame(MessageType.ClockStart, seq, body);
     }
 
-    public static Frame ClockDone(byte seq, uint applied)
+    public static Frame ClockDone(byte seq, uint applied) => U32Frame(MessageType.ClockDone, seq, applied);
+
+    // A frame whose body is one little-endian uint32.
+    private static Frame U32Frame(MessageType type, byte seq, uint value)
     {
         var body = new byte[4];
-        BinaryPrimitives.WriteUInt32LittleEndian(body, applied);
-        return new Frame(MessageType.ClockDone, seq, body);
+        BinaryPrimitives.WriteUInt32LittleEndian(body, value);
+        return new Frame(type, seq, body);
     }
 
     public static Frame StopClock(byte seq) => new(MessageType.ClockStop, seq, []);
@@ -224,9 +258,10 @@ public static class Messages
         Expect(f, MessageType.HelloReply, minLength: 6);
         int n = f.Body[5];
         int rest = f.Body.Length - 6 - n;
-        if (rest != 0 && rest != 11)
+        if (rest is not (0 or CapsBytes or CapsBytes + Rev2Bytes or CapsBytes + Rev2Bytes + NonceBytes))
             throw Bad(f, $"announces a board id of {n} bytes and carries {f.Body.Length - 6} after the header; " +
-                         $"that is {n} (revision 0) or {n + 11} (revision 1, with capabilities)");
+                         $"that is {n} (revision 0), {n + CapsBytes} (revision 1, with capabilities), {n + CapsBytes + Rev2Bytes} " +
+                         $"(revision 2) or {n + CapsBytes + Rev2Bytes + NonceBytes} (revision 2 over Wi-Fi, with the challenge)");
         var hello = new BoardHello(f.Body[0], new Version(f.Body[1], f.Body[2], f.Body[3]),
             f.Body[4] switch
             {
@@ -238,12 +273,34 @@ public static class Messages
         if (rest == 0)
             return hello;
         var caps = f.Body.AsSpan(6 + n);
-        return hello with
+        hello = hello with
         {
             Capabilities = new BoardCapabilities((BoardFeatures)caps[0],
                 BinaryPrimitives.ReadUInt32LittleEndian(caps[1..]), BinaryPrimitives.ReadUInt32LittleEndian(caps[5..]), caps[9], caps[10]),
         };
+        if (rest == CapsBytes)
+            return hello;
+        var rev2 = caps[CapsBytes..];
+        var state = (BoardLinkState)rev2[4];
+        bool hasNonce = rest == CapsBytes + Rev2Bytes + NonceBytes;
+        if (state.HasFlag(BoardLinkState.NeedsAuth) != hasNonce)
+            throw Bad(f, hasNonce
+                ? "carries a challenge but does not say the link needs AUTH"
+                : "says the link needs AUTH but carries no challenge (16 bytes)");
+        return hello with
+        {
+            MaxBaud = BinaryPrimitives.ReadUInt32LittleEndian(rev2),
+            LinkState = state,
+            Nonce = hasNonce ? rev2.Slice(Rev2Bytes, NonceBytes).ToArray() : null,
+        };
     }
+
+    /// <summary>Bytes of the capabilities a revision-1 hello appends.</summary>
+    private const int CapsBytes = 11;
+    /// <summary>Bytes revision 2 appends after the capabilities: the fastest baud and the link state.</summary>
+    private const int Rev2Bytes = 5;
+    /// <summary>Bytes of the board's challenge in a hello over TCP.</summary>
+    public const int NonceBytes = 16;
 
     public static (byte OrderSeq, AckStatus Status) ParseAck(Frame f)
     {
@@ -273,10 +330,15 @@ public static class Messages
 
     public static BoardStats ParseStats(Frame f)
     {
-        Expect(f, MessageType.Stats, exactLength: 16);
+        Expect(f, MessageType.Stats, minLength: 16);
+        if (f.Body.Length is not (16 or 24))
+            throw Bad(f, $"has a body of {f.Body.Length} bytes; Stats has 16 (revisions 0 and 1) or 24 (revision 2, with bad tags and reconnections)");
         var b = f.Body.AsSpan();
-        return new BoardStats(BinaryPrimitives.ReadUInt32LittleEndian(b), BinaryPrimitives.ReadUInt32LittleEndian(b[4..]),
+        var stats = new BoardStats(BinaryPrimitives.ReadUInt32LittleEndian(b), BinaryPrimitives.ReadUInt32LittleEndian(b[4..]),
             BinaryPrimitives.ReadUInt32LittleEndian(b[8..]), BinaryPrimitives.ReadUInt32LittleEndian(b[12..]));
+        return f.Body.Length == 16
+            ? stats
+            : stats with { FramesBadTag = BinaryPrimitives.ReadUInt32LittleEndian(b[16..]), WifiReconnects = BinaryPrimitives.ReadUInt32LittleEndian(b[20..]) };
     }
 
     public static ClockReport ParseClock(Frame f)
@@ -316,8 +378,15 @@ public static class Messages
         AckStatus.BadFrequency => "the board's timer cannot give that frequency (outside the range it announced in its hello)",
         AckStatus.ClockRunning => "the board clock is already running (stop it before starting it again)",
         AckStatus.NotSupported => "the board's firmware or variant does not have that function (see its capabilities in the hello)",
-        AckStatus.NoSession => "the board has no session: it restarted (reset button, power, or the cable) or stopped hearing from this PC for 3 s, " +
+        AckStatus.NoSession => "the board has no session: it restarted (reset button, power, or the cable) or stopped hearing from this PC (3 s over USB, 15 s over Wi-Fi), " +
             "so every pin is an input again and its configuration is gone; start the run again",
+        AckStatus.Busy => "the board already has a session over its other link (USB or Wi-Fi); end that run, or wait until it ends (at once after a clean stop; 3 s over USB, 15 s over Wi-Fi if that PC went silent)",
+        AckStatus.AuthRequired => "over Wi-Fi the board answers only after AUTH: this PC must prove it is paired first",
+        AckStatus.AuthFailed => "the board does not know this PC's key: pair it again over USB (kmila-board wifi pair --port …)",
+        AckStatus.UsbOnly => "that order only travels over USB (Wi-Fi settings, pairing, baud): connect the board by USB and use --port",
+        AckStatus.WifiBadConfig => "the board cannot use those Wi-Fi settings (network name 1–32 bytes, password empty or 8–63 characters, " +
+            "own-network password 8–63, name of letters, digits and '-')",
+        AckStatus.PairingFull => "the board already remembers 4 PCs: unpair one first (kmila-board wifi unpair --port … --name …)",
         _ => $"unknown status {(byte)status} (firmware newer than this host?)",
     };
 

@@ -55,8 +55,8 @@ public sealed record BridgeOptions
     public int? TickDelayMs { get; init; }
     /// <summary>The board clock (D-HW12); null: the PC clock (Visual mode's auto-clock).</summary>
     public MapClock? Clock { get; init; }
-    /// <summary>How long to wait for the board's answers.</summary>
-    public TimeSpan Timeout { get; init; } = TimeSpan.FromSeconds(3);
+    /// <summary>How long to wait for the board's answers. Null: the link's own (<see cref="BoardSession.Timeout"/>).</summary>
+    public TimeSpan? Timeout { get; init; }
     /// <summary>Lines for the person (configuration, logs of a debug board, dropped bytes).</summary>
     public Action<string>? Log { get; init; }
     /// <summary>Each set of pin levels sent to the board (only the pins that changed), after the board took it.</summary>
@@ -123,18 +123,19 @@ public sealed class BridgeRunner
     public async Task<BridgeSummary> RunAsync(BoardSession session, CancellationToken ct)
     {
         var log = _options.Log ?? (_ => { });
-        var hello = session.Board ?? await session.HelloAsync(_options.Timeout, ct).ConfigureAwait(false);
+        var timeout = _options.Timeout ?? session.Timeout;
+        var hello = session.Board ?? await session.HelloAsync(timeout, ct).ConfigureAwait(false);
         if (!string.Equals(hello.BoardId, _board.Id, StringComparison.OrdinalIgnoreCase))
             throw new BridgeException(
                 $"the board on this port says it is '{hello.BoardId}', but the map is for '{_board.Id}'. " +
                 $"Use a map for '{hello.BoardId}' or connect a {_board.Name}.");
         log($"board: {hello.BoardId}, firmware {hello.Firmware} ({hello.Variant.ToString().ToLowerInvariant()}), protocol v{hello.ProtocolVersion}");
 
-        await session.ResetAsync(_options.Timeout, ct).ConfigureAwait(false);
+        await session.ResetAsync(timeout, ct).ConfigureAwait(false);
         foreach (var (b, pin) in _outputs)
         {
             // Logical 0 at start: an active-low LED starts electrically high (off).
-            await session.ConfigurePinAsync(pin, PinMode.Output, b.ActiveLow, _options.Timeout, ct).ConfigureAwait(false);
+            await session.ConfigurePinAsync(pin, PinMode.Output, b.ActiveLow, timeout, ct).ConfigureAwait(false);
             log($"  {b.Port,-12} → {b.Pin} (output{(b.ActiveLow ? ", active low" : "")})");
         }
 
@@ -195,7 +196,8 @@ public sealed class BridgeRunner
         session.DisplayTrace += OnTrace;
 
         var feeders = new List<DisplayFeeder>();
-        var outputs = new OutputSampler(_outputs, coordinator.LatestSlicedValue, coordinator.LatestPortValue);
+        var outputs = new OutputSampler(_outputs, coordinator.LatestSlicedValue, coordinator.LatestPortValue,
+            clock is null ? OutputSampler.MaxPendingWrites : OutputSampler.ForBoardClock(clock.Window));
         long writes = 0;
         bool clockStarted = false;
         var started = Stopwatch.StartNew();
@@ -211,14 +213,14 @@ public sealed class BridgeRunner
                 var mode = b.Pull.ToPinMode();
                 // The board answers a configured input with its current level (an INPUT message), so the design starts
                 // with the real value, not a guess.
-                await session.ConfigurePinAsync(pin, mode, false, _options.Timeout, ct).ConfigureAwait(false);
+                await session.ConfigurePinAsync(pin, mode, false, timeout, ct).ConfigureAwait(false);
                 log($"  {b.Port,-12} ← {b.Pin} (input{(b.Pull == Pull.None ? "" : $", pull-{b.Pull.ToString().ToLowerInvariant()}")}{(b.ActiveLow ? ", active low" : "")})");
             }
             for (int i = 0; i < _map.Displays.Count; i++)
             {
                 var d = _map.Displays[i];
                 var config = DisplayFeeder.ConfigFor((byte)i, d, _board);
-                await session.ConfigureDisplayAsync(config, _options.Timeout, ct).ConfigureAwait(false);
+                await session.ConfigureDisplayAsync(config, timeout, ct).ConfigureAwait(false);
                 feeders.Add(new DisplayFeeder((byte)i, d, coordinator.LatestSlicedValue, coordinator.LatestPortValue));
                 log($"  display #{i + 1}: {d.Type}, {d.Digits} digit(s), {d.Config.Mode}{(d.IsMux ? $" ({d.Config.Wiring}, persistence {(d.Config.Persistence ? "on" : "off")})" : "")}, " +
                     $"{d.RefreshHz} scans/s, flags {config.Flags}");
@@ -270,7 +272,12 @@ public sealed class BridgeRunner
             async Task PumpAsync(ChannelReader<bool> changed, Func<Task> send)
             {
                 await foreach (var _ in changed.ReadAllAsync().ConfigureAwait(false))
+                {
                     await send().ConfigureAwait(false);
+                    // Over Wi-Fi the states of the next few milliseconds gather into one batch (BoardSession.SendSpacing).
+                    if (session.SendSpacing > TimeSpan.Zero)
+                        await Task.Delay(session.SendSpacing).ConfigureAwait(false);
+                }
             }
 
             // The board returns every pin to input after 3 s without a frame (docs/PROTOCOLO.md): a design whose outputs
@@ -280,7 +287,7 @@ public sealed class BridgeRunner
                 while (!token.IsCancellationRequested)
                 {
                     await Task.Delay(TimeSpan.FromSeconds(1), token).ConfigureAwait(false);
-                    await session.PingAsync(_options.Timeout, token).ConfigureAwait(false);
+                    await session.PingAsync(timeout, token).ConfigureAwait(false);
                 }
             }
 
@@ -327,7 +334,7 @@ public sealed class BridgeRunner
             if (clock is not null)
             {
                 var start = ClockStartFor(clock);
-                await session.StartClockAsync(start, _options.Timeout, ct).ConfigureAwait(false);
+                await session.StartClockAsync(start, timeout, ct).ConfigureAwait(false);
                 clockStarted = true;
                 log(clock.Source == ClockKind.Timer
                     ? $"  {clock.Port,-12} ← board timer at {clock.EffectiveHz:0.###} Hz (window {clock.Window} cycle(s){(clock.EchoPin is null ? "" : $", echo on {clock.EchoPin}")})"
@@ -343,7 +350,7 @@ public sealed class BridgeRunner
         finally
         {
             if (clockStarted && session.Fault is null)
-                await StopClockAsync(session, gate!, coordinator, log).ConfigureAwait(false);
+                await StopClockAsync(session, timeout, gate!, coordinator, log).ConfigureAwait(false);
             coordinator.Stop();
             await coordinator.WaitForStopAsync().ConfigureAwait(false);
             finishPumps();
@@ -366,7 +373,7 @@ public sealed class BridgeRunner
             {
                 try
                 {
-                    await session.ResetAsync(_options.Timeout, CancellationToken.None).ConfigureAwait(false);
+                    await session.ResetAsync(timeout, CancellationToken.None).ConfigureAwait(false);
                 }
                 catch (BoardException ex)
                 {
@@ -397,11 +404,11 @@ public sealed class BridgeRunner
     /// Stops the board clock, then lets the engine apply what the board issued before it stopped, so the run ends with
     /// every issued cycle applied (bounded by <see cref="CatchUpLimit"/>; a design that already ended applies no more).
     /// </summary>
-    private async Task StopClockAsync(BoardSession session, BoardClockGate gate, VisualRunCoordinator coordinator, Action<string> log)
+    private async Task StopClockAsync(BoardSession session, TimeSpan timeout, BoardClockGate gate, VisualRunCoordinator coordinator, Action<string> log)
     {
         try
         {
-            await session.StopClockAsync(_options.Timeout, CancellationToken.None).ConfigureAwait(false);
+            await session.StopClockAsync(timeout, CancellationToken.None).ConfigureAwait(false);
         }
         catch (BoardException ex)
         {

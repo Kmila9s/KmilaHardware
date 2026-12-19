@@ -38,11 +38,12 @@ firmware:
         paths:
             - .platformio/
     before_script:
-        - apt-get update -qq && apt-get install -y -qq --no-install-recommends g++ git > /dev/null
+        # libmbedtls-dev: test_auth checks the firmware's HMAC (mbedTLS, as on the board) against conformance/auth.txt.
+        - apt-get update -qq && apt-get install -y -qq --no-install-recommends g++ git libmbedtls-dev > /dev/null
         - pip install -q platformio
     script:
         - cd firmware
-        - pio test -e native
+        - pio test -e native -e native_crypto
         - pio run -e esp32dev_debug -e esp32dev_raw
     artifacts:
         paths:

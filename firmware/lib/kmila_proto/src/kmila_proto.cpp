@@ -49,8 +49,7 @@ int cobs_decode(const uint8_t* data, size_t len, uint8_t* out) {
   return static_cast<int>(w);
 }
 
-size_t frame_encode(const Frame& f, uint8_t* out) {
-  uint8_t raw[kMaxRaw];
+size_t frame_raw(const Frame& f, uint8_t* raw) {
   raw[0] = f.type;
   raw[1] = f.seq;
   memcpy(raw + 2, f.body, f.body_len);
@@ -58,18 +57,19 @@ size_t frame_encode(const Frame& f, uint8_t* out) {
   uint16_t crc = crc16(raw, n);
   raw[n++] = static_cast<uint8_t>(crc & 0xFF);
   raw[n++] = static_cast<uint8_t>(crc >> 8);
-  size_t e = cobs_encode(raw, n, out);
+  return n;
+}
+
+size_t frame_encode(const Frame& f, uint8_t* out) {
+  uint8_t raw[kMaxRaw];
+  size_t e = cobs_encode(raw, frame_raw(f, raw), out);
   out[e++] = 0;
   return e;
 }
 
-DecodeResult frame_decode(const uint8_t* encoded, size_t len, Frame& f) {
-  if (len > kMaxEncoded) return kTooLong;
-  uint8_t raw[kMaxEncoded];
-  int n = cobs_decode(encoded, len, raw);
-  if (n < 0) return kBadCobs;
+DecodeResult frame_from_raw(const uint8_t* raw, size_t n, Frame& f) {
   if (n < 4) return kTooShort;
-  if (static_cast<size_t>(n) > kMaxRaw) return kTooLong;
+  if (n > kMaxRaw) return kTooLong;
   uint16_t expected = crc16(raw, n - 2);
   uint16_t received = static_cast<uint16_t>(raw[n - 2] | (raw[n - 1] << 8));
   if (expected != received) return kCrcMismatch;
@@ -78,6 +78,14 @@ DecodeResult frame_decode(const uint8_t* encoded, size_t len, Frame& f) {
   f.body_len = static_cast<uint8_t>(n - 4);
   memcpy(f.body, raw + 2, f.body_len);
   return kDecoded;
+}
+
+DecodeResult frame_decode(const uint8_t* encoded, size_t len, Frame& f) {
+  if (len > kMaxEncoded) return kTooLong;
+  uint8_t raw[kMaxEncoded];
+  int n = cobs_decode(encoded, len, raw);
+  if (n < 0) return kBadCobs;
+  return frame_from_raw(raw, static_cast<size_t>(n), f);
 }
 
 }  // namespace kmila

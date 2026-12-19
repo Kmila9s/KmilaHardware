@@ -1,0 +1,7 @@
+== 2000 Hz over Wi-Fi to tcp:192.168.0.48, 2026-12-18T20:12:58-06:00 on Linux aarch64, load 9.46 11.21 13.68
+placa esp32-devkitc, firmware 0.3.0 (debug), protocolo v0, ida y vuelta 82.1 ms
+enlace: Wi-Fi a board (192.168.0.48:7269), cada trama firmada
+fin: stopped by the user. 599.7 s, 6938432 ticks, 426918 escrituras a la placa, 2 flancos de entrada.
+reloj de la placa en clk: la placa dio 712.66 Hz (pedidos 2000; su temporizador, sin las esperas, 1983.31); Kmila aplicó 426918 de 426918 ciclos; esperó a la PC 4162 veces (383785 ms).
+enlace: Wi-Fi a board (192.168.0.48:7269), cada trama firmada; la placa recibió 513301 tramas bien y 0 con CRC malo, 0 con firma mala y 0 reconexiones de Wi-Fi; Kmila firmó 435323 tramas y comprobó 6754 de la placa; Kmila descartó 0 tramas de la placa.
+== done
