@@ -72,6 +72,9 @@ public static class MdnsBrowser
         return new MdnsResult([.. boards.OrderBy(b => b.BoardName, StringComparer.Ordinal)], problemsOut);
     }
 
+    // Queries sent within one wait (the first at once, then evenly spread).
+    private const int QueriesPerWait = 4;
+
     private static bool Same(string a, string b) => string.Equals(a.TrimEnd('.'), b.TrimEnd('.'), StringComparison.OrdinalIgnoreCase);
 
     private static async Task<(List<DnsRecord> Records, List<string> Problems)> AskAsync(string name, DnsType type, TimeSpan wait,
@@ -94,9 +97,13 @@ public static class MdnsBrowser
             await SendAsync(sockets, query, problems, limit.Token).ConfigureAwait(false);
             try
             {
-                // Once more, a third of the wait later: one multicast datagram over Wi-Fi is easily lost.
-                await Task.Delay(wait / 3, limit.Token).ConfigureAwait(false);
-                await SendAsync(sockets, query, problems, limit.Token).ConfigureAwait(false);
+                // Again every quarter of the wait: a multicast datagram over Wi-Fi is easily lost (on the bench, one
+                // query in four went unanswered at busy moments with only two of them in 2 s).
+                for (int i = 1; i < QueriesPerWait; i++)
+                {
+                    await Task.Delay(wait / QueriesPerWait, limit.Token).ConfigureAwait(false);
+                    await SendAsync(sockets, query, problems, limit.Token).ConfigureAwait(false);
+                }
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {

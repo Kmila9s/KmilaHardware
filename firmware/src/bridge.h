@@ -31,6 +31,9 @@ using namespace kmila;
 
 // With no frame from the session's owner for this long (Kmila pings every second during a run), the session ends.
 constexpr uint32_t kSessionTimeoutMs = 3000;
+// The same over Wi-Fi: under load the ESP32's Wi-Fi stalls for seconds and TCP recovers by itself (bench, 2026-12-18:
+// up to 9.7 s at 10 kHz). A clean close, BYE or a lost network still end the session at once.
+constexpr uint32_t kWifiSessionTimeoutMs = 15000;
 // The fastest baud SET_BAUD accepts (the CP2102 of the homelab's board was measured clean up to here, HW-E2).
 constexpr uint32_t kMaxBaud = 921600;
 

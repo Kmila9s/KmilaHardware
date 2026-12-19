@@ -277,6 +277,10 @@ void wifi_begin() {
   // The board reports through LOG frames and WIFI_STATUS instead.
   esp_log_level_set("*", ESP_LOG_NONE);
   WiFi.persistent(false);  // the board keeps its own settings; the core must not store the password a second time
+  // The IDF's receive buffers (8 static), not the core's default of 4: with 4 and an A-MPDU reorder window of 6, one
+  // frame lost on the air held the following ones until the session timed out (bench, 2026-12-18: a TCP segment
+  // retransmitted three times and never delivered, the data after it queued for 3 s). Costs ≈ 6 KiB of RAM.
+  WiFi.useStaticBuffers(true);
   WiFi.onEvent(on_event);
   if (!nvs.begin("kmila", false)) DEBUG_LOG(2, "the NVS did not open: Wi-Fi settings and paired PCs are not kept");
   load();

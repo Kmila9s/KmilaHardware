@@ -375,9 +375,9 @@ public static partial class Messages
         AckStatus.BadFrequency => "the board's timer cannot give that frequency (outside the range it announced in its hello)",
         AckStatus.ClockRunning => "the board clock is already running (stop it before starting it again)",
         AckStatus.NotSupported => "the board's firmware or variant does not have that function (see its capabilities in the hello)",
-        AckStatus.NoSession => "the board has no session: it restarted (reset button, power, or the cable) or stopped hearing from this PC for 3 s, " +
+        AckStatus.NoSession => "the board has no session: it restarted (reset button, power, or the cable) or stopped hearing from this PC (3 s over USB, 15 s over Wi-Fi), " +
             "so every pin is an input again and its configuration is gone; start the run again",
-        AckStatus.Busy => "the board already has a session over its other link (USB or Wi-Fi); end that run, or wait 3 s after it stops",
+        AckStatus.Busy => "the board already has a session over its other link (USB or Wi-Fi); end that run, or wait until it ends (at once after a clean stop; 3 s over USB, 15 s over Wi-Fi if that PC went silent)",
         AckStatus.AuthRequired => "over Wi-Fi the board answers only after AUTH: this PC must prove it is paired first",
         AckStatus.AuthFailed => "the board does not know this PC's key: pair it again over USB (kmila-board wifi pair --port …)",
         AckStatus.UsbOnly => "that order only travels over USB (Wi-Fi settings, pairing, baud): connect the board by USB and use --port",

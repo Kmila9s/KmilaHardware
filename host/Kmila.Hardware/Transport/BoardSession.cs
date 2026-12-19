@@ -260,6 +260,22 @@ public sealed class BoardSession : IAsyncDisposable
     /// </summary>
     public static readonly TimeSpan TcpSendSpacing = TimeSpan.FromMilliseconds(5);
 
+    /// <summary>
+    /// How long to wait for an answer over USB when the caller says nothing else: the board ends a USB session after 3 s
+    /// without frames (docs/PROTOCOLO.md).
+    /// </summary>
+    public static readonly TimeSpan UsbTimeout = TimeSpan.FromSeconds(3);
+
+    /// <summary>
+    /// The same over Wi-Fi: 15 s, the board's limit there. Under load the ESP32's Wi-Fi stalls for seconds at a time and
+    /// TCP recovers by itself (bench, 2026-12-18: up to 9.7 s at 10 kHz); a clean close, a BYE or a restart still ends
+    /// the run at once.
+    /// </summary>
+    public static readonly TimeSpan WifiTimeout = TimeSpan.FromSeconds(15);
+
+    /// <summary>The wait for an answer on this session's link (<see cref="UsbTimeout"/> or <see cref="WifiTimeout"/>).</summary>
+    public TimeSpan Timeout => _link == BoardLinkKind.Tcp ? WifiTimeout : UsbTimeout;
+
     /// <summary>How long a stream of states waits between sends on this link (<see cref="TcpSendSpacing"/> over Wi-Fi).</summary>
     public TimeSpan SendSpacing => _link == BoardLinkKind.Tcp ? TcpSendSpacing : TimeSpan.Zero;
 
@@ -456,7 +472,7 @@ public sealed class BoardSession : IAsyncDisposable
                 {
                     Fail(new BoardException(_link == BoardLinkKind.Tcp
                         ? $"{_where}: the board closed the Wi-Fi connection: it restarted (power, reset button, a flash), " +
-                          "lost its network, or ended the session after 3 s without frames from this PC." + CheckOverWifi
+                          "lost its network, or ended the session after 15 s without frames from this PC." + CheckOverWifi
                         : $"{_where}: the connection closed (board unplugged or reset)."));
                     return;
                 }
@@ -610,7 +626,7 @@ public sealed class BoardSession : IAsyncDisposable
     }
 
     // Revision 2: ends this link's session at once (pins to input, USB back to its first baud rate) instead of leaving
-    // the board to notice 3 s of silence. Only when this session holds the board.
+    // the board to notice the silence (3 s over USB, 15 s over Wi-Fi). Only when this session holds the board.
     private async Task SayByeAsync()
     {
         if (Fault is not null || Board is not { MaxBaud: > 0 } hello || hello.LinkState.HasFlag(BoardLinkState.Busy) ||
@@ -622,8 +638,8 @@ public sealed class BoardSession : IAsyncDisposable
         }
         catch (BoardException ex)
         {
-            // Best effort while closing: the board ends the session by itself after 3 s of silence (or when TCP closes).
-            Notice?.Invoke($"{ex.Message} The board ends the session by itself within 3 s.");
+            // Best effort while closing: the board ends the session by itself after its silence limit (or when TCP closes).
+            Notice?.Invoke($"{ex.Message} The board ends the session by itself within {Timeout.TotalSeconds:0} s.");
         }
     }
 }

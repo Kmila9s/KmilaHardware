@@ -34,7 +34,7 @@ void send_stats() {
 
 void hello(Link link, const Frame& f) {
   // Opening the port no longer restarts the board (SerialLink drops RTS before DTR), so a USB hello may find the session
-  // of a host that died without BYE, within its 3 s: the new session starts from scratch, as after a restart.
+  // of a host that died without BYE, within its 3 s (USB): the new session starts from scratch, as after a restart.
   if (link == kUsb && gate.owner() == kUsb) {
     release_all();
     DEBUG_LOG(1, "a new hello on USB: the previous session's pins, clock and displays released");
@@ -159,7 +159,8 @@ void setup() {
 
 void loop() {
   links_poll();
-  if (gate.expired(millis(), kSessionTimeoutMs)) end_session("no frame from Kmila for 3 s");
+  if (is_tcp(gate.owner()) ? gate.expired(millis(), kWifiSessionTimeoutMs) : gate.expired(millis(), kSessionTimeoutMs))
+    end_session(is_tcp(gate.owner()) ? "no frame from Kmila for 15 s over Wi-Fi" : "no frame from Kmila for 3 s");
   links_loop();
   wifi_loop();
   io_loop();

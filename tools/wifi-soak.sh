@@ -20,10 +20,10 @@ cli() {  # the CLI with the key on its standard input when there is one
 : > "$out"
 for hz in "${rates[@]}"; do
   {
-    echo "== $hz Hz over Wi-Fi to $target, $(date -Is) on $(uname -sm)$([ -r /proc/loadavg ] && echo ", load $(cut -d' ' -f1-3 /proc/loadavg)")"
+    echo "== $hz Hz over Wi-Fi to $target, $(date +%Y-%m-%dT%H:%M:%S%z) on $(uname -sm)$([ -r /proc/loadavg ] && echo ", load $(cut -d' ' -f1-3 /proc/loadavg)")"
     cli hello --board "$target" 2>&1 || true
     cli run --design designs/contador.vhdl --map maps/contador-esp32.json --board "$target" \
-      --clock "timer:$hz" --seconds "$seconds" 2>&1 | grep -E '^(fin|reloj|enlace|salidas|error)' || true
+      --clock "timer:$hz" --seconds "$seconds" 2>&1 | grep -E '^(fin|reloj|enlace|salidas|kmila-board:)' || true
   } >> "$out"
 done
 echo "== done" >> "$out"

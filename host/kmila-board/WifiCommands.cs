@@ -64,7 +64,7 @@ internal static class WifiCommands
     {
         await using var board = await UsbAsync(o, ct);
         RequireWifi(board);
-        PrintStatus(await board.Session.WifiStatusAsync(o.Timeout, ct));
+        PrintStatus(await board.Session.WifiStatusAsync(o.UsbTimeout, ct));
         return 0;
     }
 
@@ -93,9 +93,9 @@ internal static class WifiCommands
         Refuse(settings);
         await using var board = await UsbAsync(o, ct);
         RequireWifi(board);
-        if (ssid is null && (await board.Session.WifiStatusAsync(o.Timeout, ct)) is var before && before.State != WifiState.AccessPoint && before.Ssid.Length == 0)
+        if (ssid is null && (await board.Session.WifiStatusAsync(o.UsbTimeout, ct)) is var before && before.State != WifiState.AccessPoint && before.Ssid.Length == 0)
             throw new UsageException($"{board.Link.Where}: the board keeps no network to go back to: give one with --ssid.");
-        await board.Session.ConfigureWifiAsync(settings, o.Timeout, ct);
+        await board.Session.ConfigureWifiAsync(settings, o.UsbTimeout, ct);
         Console.WriteLine(ssid is null ? "la placa vuelve a su red guardada; uniéndose…" : $"la placa guardó la red «{ssid}»; uniéndose…");
         return await FollowAsync(board, ct, until: s => s.State == WifiState.Connected || (mode == WifiMode.Auto && s.State == WifiState.AccessPoint));
     }
@@ -111,7 +111,7 @@ internal static class WifiCommands
         RequireWifi(board);
         if (!board.Hello.Capabilities.Has(BoardFeatures.AccessPoint))
             throw new BoardException($"{board.Link.Where}: this board's firmware cannot create its own network.");
-        await board.Session.ConfigureWifiAsync(settings, o.Timeout, ct);
+        await board.Session.ConfigureWifiAsync(settings, o.UsbTimeout, ct);
         return await FollowAsync(board, ct, until: s => s.State == WifiState.AccessPoint);
     }
 
@@ -119,7 +119,7 @@ internal static class WifiCommands
     {
         await using var board = await UsbAsync(o, ct);
         RequireWifi(board);
-        await board.Session.ForgetWifiAsync(o.Timeout, ct);
+        await board.Session.ForgetWifiAsync(o.UsbTimeout, ct);
         Console.WriteLine("la placa olvidó su red y sus contraseñas; las PCs emparejadas siguen (wifi unpair --all las borra).");
         return 0;
     }
@@ -136,8 +136,8 @@ internal static class WifiCommands
         var store = fromStdin ? null : SecretStores.ForThisSystem();
         await using var board = await UsbAsync(o, ct);
         RequireWifi(board);
-        await board.Session.PairAsync(pc, key, o.Timeout, ct);
-        var status = await board.Session.WifiStatusAsync(o.Timeout, ct);
+        await board.Session.PairAsync(pc, key, o.UsbTimeout, ct);
+        var status = await board.Session.WifiStatusAsync(o.UsbTimeout, ct);
         if (store is null)
         {
             Console.WriteLine($"emparejada: la PC «{pc}» con la placa {status.HostName} (la clave la guarda quien la envió).");
@@ -186,11 +186,11 @@ internal static class WifiCommands
             throw new UsageException("wifi unpair takes --name PC (one PC) or --all (every PC).");
         await using var board = await UsbAsync(o, ct);
         RequireWifi(board);
-        var status = await board.Session.WifiStatusAsync(o.Timeout, ct);
+        var status = await board.Session.WifiStatusAsync(o.UsbTimeout, ct);
         if (pc is not null && !status.PairedPcs.Contains(pc))
             throw new BoardException($"{board.Link.Where}: the board has no PC named «{pc}»; it has: " +
                                      (status.PairedPcs.Count == 0 ? "none" : string.Join(", ", status.PairedPcs)) + ".");
-        await board.Session.UnpairAsync(pc, o.Timeout, ct);
+        await board.Session.UnpairAsync(pc, o.UsbTimeout, ct);
         Console.WriteLine(all ? $"la placa {status.HostName} olvidó todas sus PCs." : $"la placa {status.HostName} olvidó la PC «{pc}».");
         if (all || pc == ThisPcName())
         {

@@ -39,6 +39,8 @@ public static class Program
           identifica con la clave del emparejamiento y cada trama va firmada.
         --baud: por USB, abre el puerto a esa velocidad y no negocia. Sin la opción, arranca a 115200 y negocia
           la más alta de la placa (si falla, vuelve sola a 115200 y lo dice).
+        --timeout S: cuánto esperar cada respuesta de la placa. Sin la opción, 3 s por USB y 15 s por Wi-Fi (el Wi-Fi
+          de la placa a veces se detiene unos segundos con mucho tráfico y se recupera solo).
         Las contraseñas y claves nunca van como argumento: se piden ocultas, o por la entrada estándar
           (--password-stdin, --key-stdin) para scripts.
 
@@ -134,7 +136,7 @@ public static class Program
     {
         await using var board = await o.ConnectAsync(ct);
         var hello = board.Hello;
-        var rtt = await board.Session.PingAsync(o.Timeout, ct);
+        var rtt = await board.Session.PingAsync(o.Timeout ?? board.Session.Timeout, ct);
         Console.WriteLine($"placa {hello.BoardId}, firmware {hello.Firmware} ({hello.Variant.ToString().ToLowerInvariant()}), " +
                           $"protocolo v{hello.ProtocolVersion}, ida y vuelta {rtt.TotalMilliseconds:0.0} ms");
         Console.WriteLine($"enlace: {Describe(board.Link)}");
@@ -297,7 +299,11 @@ internal sealed class Options
             ? n
             : throw new UsageException($"{name} expects a whole number ≥ 0, got '{s}'.");
 
-    public TimeSpan Timeout => TimeSpan.FromSeconds(Int("--timeout") ?? 3);
+    /// <summary>--timeout, else null: the link's own wait (3 s over USB, 15 s over Wi-Fi; BoardSession).</summary>
+    public TimeSpan? Timeout => Int("--timeout") is { } s ? TimeSpan.FromSeconds(s) : null;
+
+    /// <summary>The wait for commands that always go over USB (wifi …).</summary>
+    public TimeSpan UsbTimeout => Timeout ?? BoardSession.UsbTimeout;
 
     /// <summary>--board, else --port: where the board is.</summary>
     public BoardAddress Address()

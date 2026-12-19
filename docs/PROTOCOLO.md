@@ -57,16 +57,18 @@ El byte de versión solo cambia si un cambio deja de ser compatible.
 | 0x12 | `AUTH` | `nonce_pc:16, etiqueta:32` | `AUTH_OK`, o `ACK AUTH_FAILED`/`BUSY` y la placa cierra | 2, solo TCP |
 | 0x13 | `SET_BAUD` | `baudios:u32` | `ACK` (a la velocidad de antes) | 2, solo USB |
 | 0x14 | `WIFI_DROP` | `ms:u32` | `ACK`; la placa deja su red ese tiempo | 2, solo USB, solo debug |
-| 0x15 | `BYE` | — | `ACK`, y la sesión de ese enlace termina (pines a entrada) sin esperar 3 s | 2 |
+| 0x15 | `BYE` | — | `ACK`, y la sesión de ese enlace termina (pines a entrada) sin esperar el límite de silencio | 2 |
 
 Al configurar un pin como entrada (modos 0–2) la placa responde el `ACK` y enseguida un `INPUT` con su nivel actual,
 para que el diseño arranque con el valor real. Después manda un `INPUT` por cada flanco (con antirrebote de 5 ms en la
 variante debug; sin filtro en la raw).
 
-**Sesión:** durante una corrida la PC manda un `PING` cada segundo. Si la placa no recibe ninguna trama en 3 s,
-vuelve todos los pines a entrada, detiene el reloj y apaga los displays: una PC que se cuelga o se desconecta no deja
-ningún pin manejado.
-Sin sesión (al arrancar, después de un reinicio o de vencer los 3 s), la placa contesta toda orden distinta de
+**Sesión:** durante una corrida la PC manda un `PING` cada segundo. Si la placa no recibe ninguna trama en 3 s
+(15 s por Wi-Fi, desde la revisión 2), vuelve todos los pines a entrada, detiene el reloj y apaga los displays: una PC
+que se cuelga o se desconecta no deja ningún pin manejado. Por Wi-Fi el margen es mayor porque, con mucho tráfico, la
+radio de la ESP32 se detiene algunos segundos y TCP se recupera solo; un cierre de la conexión o `BYE` terminan la
+sesión al momento.
+Sin sesión (al arrancar, después de un reinicio o de vencer el límite de silencio), la placa contesta toda orden distinta de
 `HELLO` con `ACK NO_SESSION`, también un `PING` (revisión 1): así la PC se entera de un reinicio a media corrida
 aunque solo esté mandando `PING`. Una placa de la revisión 0 contestaba `PONG` sin sesión.
 
@@ -208,7 +210,7 @@ emparejada (solo el nombre).
 
 **Una sesión a la vez:** el enlace que la abre (USB con `HELLO`; TCP con `AUTH_OK`) es su dueño. El otro recibe el
 saludo con el bit «ocupada» y `ACK BUSY` en todo lo demás. La sesión termina si el dueño cierra el enlace, si pasan 3 s
-sin tramas, si manda `BYE` o si la placa pierde el Wi-Fi. `WIFI_STATUS` y `WIFI_DROP` por USB se atienden aunque la
+sin tramas (15 s por Wi-Fi), si la placa no puede entregarle nada en 15 s, si manda `BYE` o si la placa pierde el Wi-Fi. `WIFI_STATUS` y `WIFI_DROP` por USB se atienden aunque la
 sesión sea de otro enlace (leen o son de prueba). Al terminar: pines a entrada, reloj detenido, displays apagados y la
 velocidad USB de vuelta a la de arranque.
 

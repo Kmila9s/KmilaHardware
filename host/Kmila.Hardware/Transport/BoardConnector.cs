@@ -10,8 +10,11 @@ namespace Kmila.Hardware.Transport;
 /// <summary>How <see cref="BoardConnector.ConnectAsync"/> opens a board.</summary>
 public sealed record ConnectOptions
 {
-    /// <summary>How long each step (hello, AUTH, an answer) may take.</summary>
-    public TimeSpan Timeout { get; init; } = TimeSpan.FromSeconds(3);
+    /// <summary>
+    /// How long each step (hello, AUTH, an answer) may take. Null: the link's own (<see cref="BoardSession.UsbTimeout"/>,
+    /// <see cref="BoardSession.WifiTimeout"/>; reaching the board over TCP waits <see cref="BoardSession.UsbTimeout"/>).
+    /// </summary>
+    public TimeSpan? Timeout { get; init; }
 
     /// <summary>USB: open at this rate and do not negotiate (--baud). Null: start at 115 200 and negotiate (D-HW21).</summary>
     public int? ForcedBaud { get; init; }
@@ -83,7 +86,7 @@ public static class BoardConnector
             BoardHello hello;
             try
             {
-                hello = await session.HelloAsync(options.Timeout, ct).ConfigureAwait(false);
+                hello = await session.HelloAsync(options.Timeout ?? BoardSession.UsbTimeout, ct).ConfigureAwait(false);
             }
             catch (BoardException ex) when (openAt != SerialLink.DefaultBaud && session.Fault is null)
             {
@@ -95,7 +98,7 @@ public static class BoardConnector
             var link = new LinkInfo(BoardLinkKind.Serial, port) { Baud = openAt, BaudReason = options.ForcedBaud is null ? null : "--baud" };
             if (options.ForcedBaud is null && options.Negotiate && hello.MaxBaud > SerialLink.DefaultBaud && !hello.LinkState.HasFlag(BoardLinkState.Busy))
             {
-                var baud = await session.NegotiateBaudAsync((int)hello.MaxBaud, b => serial.BaudRate = b, options.Timeout, ct).ConfigureAwait(false);
+                var baud = await session.NegotiateBaudAsync((int)hello.MaxBaud, b => serial.BaudRate = b, options.Timeout ?? BoardSession.UsbTimeout, ct).ConfigureAwait(false);
                 link = link with { Baud = baud.Baud, Negotiated = baud.Negotiated, BaudReason = baud.Reason };
             }
             else if (options.ForcedBaud is null && hello.MaxBaud == 0)
@@ -119,17 +122,17 @@ public static class BoardConnector
         if (name is null && options.Key is null)
             name = await NameOfAsync(ip, options, ct).ConfigureAwait(false);
         string where = $"{name ?? "board"} ({ip}:{address.Port})";
-        var stream = await TcpLink.OpenAsync(ip, address.Port, where, options.Timeout, ct).ConfigureAwait(false);
+        var stream = await TcpLink.OpenAsync(ip, address.Port, where, options.Timeout ?? BoardSession.UsbTimeout, ct).ConfigureAwait(false);
         var session = new BoardSession(stream, where, BoardLinkKind.Tcp);
         try
         {
-            var hello = await session.HelloAsync(options.Timeout, ct).ConfigureAwait(false);
+            var hello = await session.HelloAsync(options.Timeout ?? BoardSession.UsbTimeout, ct).ConfigureAwait(false);
             ThrowIfBusy(hello, where);
             if (!hello.LinkState.HasFlag(BoardLinkState.NeedsAuth))
                 throw new BoardException($"{where}: the board did not ask for AUTH over TCP; its firmware {hello.Firmware} does not follow " +
                                          "revision 2. Flash this KmilaHardware version's firmware over USB.");
             var key = options.Key ?? KeyOf(name!, options);
-            await session.AuthenticateAsync(key, options.Timeout, ct).ConfigureAwait(false);
+            await session.AuthenticateAsync(key, options.Timeout ?? BoardSession.WifiTimeout, ct).ConfigureAwait(false);
             return new ConnectedBoard(session, hello, new LinkInfo(BoardLinkKind.Tcp, where) { BoardName = name, Address = ip }, null);
         }
         catch
@@ -186,7 +189,9 @@ public static class BoardConnector
     {
         if (!hello.LinkState.HasFlag(BoardLinkState.Busy))
             return;
-        string who = hello.LinkState.HasFlag(BoardLinkState.OwnerOverWifi) ? "a PC over Wi-Fi" : "a PC over USB";
-        throw new BoardException($"{where}: the board is busy: {who} has its session. End that run, or wait 3 s after it stops.");
+        bool wifi = hello.LinkState.HasFlag(BoardLinkState.OwnerOverWifi);
+        var limit = wifi ? BoardSession.WifiTimeout : BoardSession.UsbTimeout;
+        throw new BoardException($"{where}: the board is busy: {(wifi ? "a PC over Wi-Fi" : "a PC over USB")} has its session. End that run; " +
+                                 $"if that PC went silent, the board frees itself {limit.TotalSeconds:0} s after its last frame.");
     }
 }

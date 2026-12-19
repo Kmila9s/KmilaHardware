@@ -113,9 +113,9 @@ internal sealed class WifiBench : IAsyncDisposable
             {
                 return await BoardConnector.ConnectAsync(BoardAddress.Serial(port), options, CancellationToken.None);
             }
-            catch (BoardException ex) when (ex.Message.Contains("the board is busy", StringComparison.Ordinal) && waited.Elapsed < TimeSpan.FromSeconds(6))
+            catch (BoardException ex) when (ex.Message.Contains("the board is busy", StringComparison.Ordinal) && waited.Elapsed < BoardSession.WifiTimeout + Step)
             {
-                await Task.Delay(500); // a session ends 3 s after its last frame
+                await Task.Delay(500); // a Wi-Fi session whose PC went silent ends 15 s after its last frame
             }
         }
     }
@@ -130,7 +130,8 @@ internal sealed class WifiBench : IAsyncDisposable
         if (IPAddress.TryParse(Address.Host, out var ip))
             return ip;
         var (found, problems) = await MdnsBrowser.ResolveAsync(Address.BoardName!, TimeSpan.FromSeconds(2), CancellationToken.None);
-        return found ?? throw new InvalidOperationException($"mDNS found no {Address.BoardName}: {string.Join("; ", problems)}");
+        return found ?? throw new InvalidOperationException($"mDNS found no {Address.BoardName} in 2 s" +
+                                                            (problems.Count == 0 ? " (no interface reported a problem: the board did not answer)" : ": " + string.Join("; ", problems)));
     }
 
     /// <summary>Waits until the board accepts a TCP connection (after a restart or a cut, it takes a few seconds).</summary>

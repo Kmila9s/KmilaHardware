@@ -19,8 +19,9 @@ constexpr uint32_t kAuthTimeoutMs = 3000;
 constexpr uint32_t kBaudTrialMs = 1000;
 // Bytes a TCP link keeps for the network while its send buffer is full (a Wi-Fi hiccup, retransmissions).
 constexpr size_t kOutboxBytes = 4096;
-// A TCP link whose bytes do not move for this long is given up: the PC or the network stopped taking them.
-constexpr uint32_t kStallMs = 3000;
+// A TCP link whose bytes do not move for this long is given up: the PC or the network stopped taking them. The same
+// margin as a Wi-Fi session without frames (bridge.h): the radio's stalls of a few seconds recover by themselves.
+constexpr uint32_t kStallMs = kWifiSessionTimeoutMs;
 
 // What a TCP link has to send and could not yet. The core's WiFiClient::write waits up to 10 × 1 s for a full send
 // buffer, and the loop (the USB, the session timer, the other link) would stop meanwhile: writes go here instead and
@@ -187,7 +188,7 @@ void watch_clients() {
     }
     if (c && !o.broken && o.len > 0 && millis() - o.moved_ms > kStallMs) {
       o.broken = true;
-      o.why = "the network took nothing for 3 s";
+      o.why = "the network took nothing for 15 s";
     }
     if (o.broken) {
       const char* why = o.why;

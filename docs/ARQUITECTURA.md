@@ -105,12 +105,20 @@ ciclo son las mismas que con el reloj de la PC, a cualquier velocidad y aunque l
 - **El mismo puente por cualquiera de los dos enlaces.** `BoardConnector` abre el USB (y negocia la velocidad) o el TCP
   (y se autentica) y entrega un `BoardSession` sobre un `Stream`; desde ahí, `BridgeRunner` no sabe por dónde va.
 - **La placa atiende una sesión a la vez.** El dueño es el enlace que la abrió (USB con `HELLO`, TCP con `AUTH_OK`); el
-  otro recibe `BUSY`. Si el dueño se va (cierra, 3 s sin tramas, `BYE`, Wi-Fi perdido), la placa vuelve a su estado
+  otro recibe `BUSY`. Si el dueño se va (cierra, `BYE`, Wi-Fi perdido, o silencio: 3 s por USB, 15 s por Wi-Fi), la placa vuelve a su estado
   seguro: pines a entrada, reloj detenido y en el ciclo 0, displays apagados.
 - **Un `HELLO` nuevo por USB termina la sesión USB anterior.** Abrir el puerto ya no reinicia la placa
   (`docs/PLATAFORMAS.md`), así que la placa limpia sola lo que la sesión anterior dejó.
 - **Ritmo por Wi-Fi:** `BoardSession.SendSpacing` (5 ms por TCP, 0 por USB) junta los cambios de salida en menos
   paquetes. Sin esa espera, un paquete por estado saturaba la radio de la ESP32.
+- **La placa nunca espera a la red.** Cada enlace TCP tiene una cola de 4 KiB que se vacía sin bloquear
+  (`send(MSG_DONTWAIT)`); el `WiFiClient::write` del core esperaba hasta 10 s con el búfer lleno, y el bucle dejaba de
+  atender el USB y el fin de sesión. Si la cola se llena o no avanza en 15 s, el enlace se cierra y el `LOG` dice por qué.
+- **Márgenes por enlace:** 3 s de silencio por USB y 15 s por Wi-Fi, en la placa y en la PC (`BoardSession.UsbTimeout`,
+  `WifiTimeout`; `--timeout` los cambia en la PC). Con carga alta (10 kHz) la radio de la ESP32 se detiene varios
+  segundos y TCP se recupera solo (banco, 2026-12-18: hasta 9,7 s); con 3 s, esas corridas terminaban.
+- **Búferes de recepción del Wi-Fi:** `WiFi.useStaticBuffers(true)`, los 8 del IDF y no los 4 que pone el core: con
+  4 y una ventana A-MPDU de 6, un paquete perdido en el aire retenía los siguientes.
 - **Ahorro de energía:** la placa lo apaga mientras dura una sesión por Wi-Fi (le quita 50–100 ms a cada ida y vuelta)
   y lo vuelve a encender al terminar.
 - **Red propia:** modo `ap` (siempre) o `auto` (si la red guardada no conecta en 20 s). La placa no mezcla estación y

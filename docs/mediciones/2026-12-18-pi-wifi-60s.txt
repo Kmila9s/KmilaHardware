@@ -1,0 +1,19 @@
+== 50 Hz over Wi-Fi to tcp:192.168.0.48, 2026-12-18T20:09:48-06:00 on Linux aarch64, load 9.73 12.91 14.70
+placa esp32-devkitc, firmware 0.3.0 (debug), protocolo v0, ida y vuelta 22.3 ms
+enlace: Wi-Fi a board (192.168.0.48:7269), cada trama firmada
+fin: stopped by the user. 60.4 s, 43754 ticks, 2544 escrituras a la placa, 2 flancos de entrada.
+reloj de la placa en clk: la placa dio 42.58 Hz (pedidos 50; su temporizador, sin las esperas, 49.93); Kmila aplicó 2544 de 2544 ciclos; esperó a la PC 173 veces (8800 ms).
+enlace: Wi-Fi a board (192.168.0.48:7269), cada trama firmada; la placa recibió 4702 tramas bien y 0 con CRC malo, 0 con firma mala y 0 reconexiones de Wi-Fi; Kmila firmó 4867 tramas y comprobó 2585 de la placa; Kmila descartó 0 tramas de la placa.
+== 2000 Hz over Wi-Fi to tcp:192.168.0.48, 2026-12-18T20:10:52-06:00 on Linux aarch64, load 8.53 12.03 14.29
+placa esp32-devkitc, firmware 0.3.0 (debug), protocolo v0, ida y vuelta 14.2 ms
+enlace: Wi-Fi a board (192.168.0.48:7269), cada trama firmada
+fin: stopped by the user. 60.5 s, 739778 ticks, 45603 escrituras a la placa, 2 flancos de entrada.
+reloj de la placa en clk: la placa dio 762.12 Hz (pedidos 2000; su temporizador, sin las esperas, 1984.53); Kmila aplicó 45603 de 45603 ciclos; esperó a la PC 529 veces (36854 ms).
+enlace: Wi-Fi a board (192.168.0.48:7269), cada trama firmada; la placa recibió 51608 tramas bien y 0 con CRC malo, 0 con firma mala y 0 reconexiones de Wi-Fi; Kmila firmó 46602 tramas y comprobó 852 de la placa; Kmila descartó 0 tramas de la placa.
+== 10000 Hz over Wi-Fi to tcp:192.168.0.48, 2026-12-18T20:11:55-06:00 on Linux aarch64, load 9.09 11.47 13.94
+placa esp32-devkitc, firmware 0.3.0 (debug), protocolo v0, ida y vuelta 29.3 ms
+enlace: Wi-Fi a board (192.168.0.48:7269), cada trama firmada
+fin: stopped by the user. 59.6 s, 473191 ticks, 28754 escrituras a la placa, 2 flancos de entrada.
+reloj de la placa en clk: la placa dio 488.7 Hz (pedidos 10000; su temporizador, sin las esperas, 9793.98); Kmila aplicó 28754 de 28754 ciclos; esperó a la PC 239 veces (55875 ms).
+enlace: Wi-Fi a board (192.168.0.48:7269), cada trama firmada; la placa recibió 79869 tramas bien y 0 con CRC malo, 0 con firma mala y 0 reconexiones de Wi-Fi; Kmila firmó 29034 tramas y comprobó 176 de la placa; Kmila descartó 0 tramas de la placa.
+== done

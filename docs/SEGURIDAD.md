@@ -11,7 +11,7 @@ Decisión D-HW17: clave por PC y firma por trama, sin cifrado. El detalle de las
 | Repetir tramas grabadas | La firma incluye un contador por sentido que no viaja; una trama repetida ya no coincide. La clave de la sesión cambia en cada conexión (nonces nuevos de las dos partes). |
 | Hacerse pasar por la placa | `AUTH_OK` lleva la etiqueta de la placa; la PC la comprueba antes de mandar nada más. |
 | Cambiar el Wi-Fi o emparejar otra PC | `WIFI_*`, `PAIR`, `UNPAIR` y `SET_BAUD` solo se aceptan por USB (`USB_ONLY` por TCP). |
-| Quitar la placa a quien la usa | Una sesión a la vez: otra conexión recibe `BUSY`. La sesión termina sola a los 3 s sin tramas, así que una PC caída no la retiene. |
+| Quitar la placa a quien la usa | Una sesión a la vez: otra conexión recibe `BUSY`. La sesión termina sola tras un silencio (3 s por USB, 15 s por Wi-Fi), así que una PC caída no la retiene. |
 
 Las pruebas `Esp32LinkHardwareTests` comprueban con la placa real la clave desconocida, las órdenes sin `AUTH` y la
 segunda PC ocupada. La trama alterada y la repetida se prueban con la placa en memoria por TCP real (`WifiTests`).
