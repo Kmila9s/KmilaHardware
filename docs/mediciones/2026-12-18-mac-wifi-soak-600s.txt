@@ -1,0 +1,7 @@
+== 2000 Hz over Wi-Fi to kmila-945b14, 2026-12-18T20:26:46-0600 on Darwin arm64
+placa esp32-devkitc, firmware 0.3.0 (debug), protocolo v0, ida y vuelta 14.3 ms
+enlace: Wi-Fi a kmila-945b14 (192.168.0.48:7269), cada trama firmada
+fin: stopped by the user. 600.3 s, 6611464 ticks, 388690 escrituras a la placa, 2 flancos de entrada.
+reloj de la placa en clk: la placa dio 647.71 Hz (pedidos 2000; su temporizador, sin las esperas, 1971.44); Kmila aplicó 388690 de 388690 ciclos; esperó a la PC 3760 veces (402931 ms).
+enlace: Wi-Fi a kmila-945b14 (192.168.0.48:7269), cada trama firmada; la placa recibió 1026050 tramas bien y 0 con CRC malo, 0 con firma mala y 0 reconexiones de Wi-Fi; Kmila firmó 396956 tramas y comprobó 7074 de la placa; Kmila descartó 0 tramas de la placa.
+== done

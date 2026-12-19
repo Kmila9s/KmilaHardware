@@ -97,3 +97,66 @@ visual (`VisualRunCoordinator`, `VisualSpeed.Free`, sin placa) y cuenta ticks y 
   - El firmware lee con un búfer serie de 1 KiB.
 - **Propuesta (no aplicada):** 921 600 como velocidad por omisión. Hoy es 115 200: se cambia en el firmware y en
   `SerialLink.DefaultBaud` a la vez, con la decisión del usuario.
+
+## Wi-Fi (HW-E3, 2026-12-18)
+Firmware 0.3.0 debug en la ESP32 del banco, en la red Wi-Fi del lugar (2.4 GHz, canal 10, señal entre −36 y −50 dBm).
+La Pi (homelab) llega por `wlan0`; la Mac M1 por su Wi-Fi. Las dos, en la misma red que la placa.
+`tools/wifi-soak.sh` corre el `contador` con el temporizador de la placa y guarda el resumen de cada corrida; datos crudos
+en `docs/mediciones/2026-12-18-*.txt`. Todas las corridas son por Wi-Fi con cada trama firmada.
+
+### Ida y vuelta
+| Medición | Valor |
+|---|---|
+| `PING` firmado por Wi-Fi, en sesión (300 pings, Mac) | p50 20,6 ms · p90 40,4 · p99 132,3 · máx 168,2 |
+| ICMP de la Pi a la placa **sin** sesión (ahorro de energía de la placa encendido) | promedio 93 ms (máx 295) |
+| ICMP de la Pi a la placa **durante** una sesión (ahorro de energía apagado) | promedio 24 ms (máx 215) |
+| ICMP de la Mac al router / de la Pi al router | 3,7 ms / 1,7 ms |
+| `PING` firmado en la **red propia** de la placa (50 pings × 6 corridas, Pi) | p50 8,2–10,3 ms · máx 16,8–50,8 |
+| `PING` por USB a 921 600 (comparación) | 1,5–2,2 ms |
+
+- La placa apaga el ahorro de energía de su radio mientras dura una sesión por Wi-Fi: la ida y vuelta baja de ~90 a
+  ~20 ms. Fuera de sesión lo deja encendido.
+- En su propia red la placa está a un salto de la PC, sin el router ni el tráfico del lugar: la mitad de la ida y
+  vuelta.
+
+### Ritmo con el reloj de la placa (60 s por ritmo)
+| Desde | Pedido | La placa dio | Su temporizador sin esperas | Ciclos aplicados | Esperas a la PC | `WRITE`/s |
+|---|---|---|---|---|---|---|
+| Pi | 50 Hz | 42,6 Hz | 49,9 Hz | 2 544 de 2 544 | 173 (8,8 s) | 42 |
+| Pi | 2 kHz | 762 Hz | 1 985 Hz | 45 603 de 45 603 | 529 (36,9 s) | 754 |
+| Pi | 10 kHz | 489 Hz | 9 794 Hz | 28 754 de 28 754 | 239 (55,9 s) | 482 |
+| Mac | 50 Hz | 25,7 Hz | 50,0 Hz | 1 535 de 1 535 | 44 (29,1 s) | 26 |
+| Mac | 2 kHz | 829 Hz | 1 966 Hz | 49 648 de 49 648 | 480 (34,6 s) | 827 |
+| Mac | 10 kHz | 1 043 Hz | 9 771 Hz | 62 429 de 62 429 | 227 (53,4 s) | 1 028 |
+
+- **Por Wi-Fi el techo está entre 500 y 1 000 ciclos por segundo** (una escritura por ciclo del contador), contra 2 000 Hz
+  sostenidos por USB a 921 600 (`USB_negotiates_921600…`: 2 000,1 Hz, 0 esperas). La placa nunca pierde un ciclo:
+  espera a la PC y el resumen dice cuánto.
+- El ritmo varía de una corrida a otra con lo que pasa en la red: desde la Pi, 10 kHz dio menos que 2 kHz; desde la Mac,
+  más.
+- **A 50 Hz hay esperas largas.** Desde la Pi, 173 esperas (8,8 s en 60 s): la latencia de ~20 ms es una cuarta parte
+  de un ciclo. Desde la Mac, 44 esperas que suman 29 s: tropiezos de la radio de varios segundos aun con poco tráfico.
+  La sesión no se cortó (el margen de 15 s los cubre), pero en ese rato el diseño se detiene. Por USB, a 50 Hz no
+  espera. **El Wi-Fi sirve para ver y probar un diseño; cuando el ritmo importa, el USB.**
+
+### Resistencia (10 min a 2 kHz)
+| Desde | Duración | Ciclos aplicados | CRC malos | Firmas malas | Reconexiones de Wi-Fi | Cortes de sesión |
+|---|---|---|---|---|---|---|
+| Pi | 599,7 s | 426 918 de 426 918 | 0 (de 513 301 tramas desde el arranque) | 0 | 0 | 0 |
+| Mac | 600,3 s | 388 690 de 388 690 | 0 | 0 | 0 | 0 |
+
+- Los contadores de tramas de la placa (`STATS`) son desde que arrancó, no por corrida; por eso la fila de la Mac no da
+  el total de tramas.
+
+### Lo que se corrigió por estas mediciones
+- **La escritura TCP bloqueaba el bucle de la placa** (`WiFiClient::write` espera hasta 10 × 1 s con el búfer de envío
+  lleno). Ahora cada enlace tiene su cola sin bloqueo (`ARQUITECTURA.md`).
+- **Tropiezos de la radio de varios segundos con carga.** Con `tcpdump`: un segmento retransmitido tres veces sin
+  llegar mientras la placa guardaba los siguientes fuera de orden; con más margen, TCP se recuperó solo de un tropiezo de
+  9,7 s. Dos cambios: los 8 búferes de recepción del IDF en lugar de los 4 del core, y 15 s de margen por Wi-Fi (3 s por
+  USB). Antes de los cambios, las corridas de 2 kHz y 10 kHz se cortaban a los pocos segundos o minutos; después,
+  ninguna se cortó.
+- **Ritmo de envío de la PC:** las salidas se juntan cada 5 ms por Wi-Fi. Con un paquete por estado (antes), desde la
+  Mac: 2 kHz → 188 Hz y 10 kHz → 693 Hz.
+- **mDNS:** cuatro consultas en los 2 s de búsqueda. Con dos, en momentos de mucho tráfico la Pi no vio la placa en una
+  de cada cuatro búsquedas (29 de 40); la Mac la vio 20 de 20.
