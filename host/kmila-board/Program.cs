@@ -24,6 +24,7 @@ public static class Program
           kmila-board wifi scan --port P                        redes que ve la placa (solo 2.4 GHz)
           kmila-board wifi setup --port P --ssid RED [--auto] [--open] [--name N] [--password-stdin]
                                                                 une la placa a una red; la contraseña se pide oculta
+                                                                (sin --ssid: vuelve a la red que ya guarda, sin pedirla)
           kmila-board wifi ap --port P [--name N] [--password-stdin]
                                                                 la placa crea su propia red (Kmila-<nombre>)
           kmila-board wifi status --port P                      red, dirección, nombre y PCs emparejadas

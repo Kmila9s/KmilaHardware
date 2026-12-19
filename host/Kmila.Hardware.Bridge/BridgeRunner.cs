@@ -195,7 +195,8 @@ public sealed class BridgeRunner
         session.DisplayTrace += OnTrace;
 
         var feeders = new List<DisplayFeeder>();
-        var outputs = new OutputSampler(_outputs, coordinator.LatestSlicedValue, coordinator.LatestPortValue);
+        var outputs = new OutputSampler(_outputs, coordinator.LatestSlicedValue, coordinator.LatestPortValue,
+            clock is null ? OutputSampler.MaxPendingWrites : OutputSampler.ForBoardClock(clock.Window));
         long writes = 0;
         bool clockStarted = false;
         var started = Stopwatch.StartNew();

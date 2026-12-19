@@ -358,7 +358,7 @@ public sealed class BoardSession : IAsyncDisposable
         if (await Task.WhenAny(tcs.Task, Task.Delay(timeout, ct)).ConfigureAwait(false) != tcs.Task)
         {
             ThrowIfFaulted();
-            throw new BoardException($"{_where}: no PONG in {timeout.TotalMilliseconds:0} ms.");
+            throw new BoardException($"{_where}: no PONG in {timeout.TotalMilliseconds:0} ms.{SilenceHint}");
         }
         await tcs.Task.ConfigureAwait(false); // the session may have failed while waiting: that failure, not a PONG
         return started.Elapsed;
@@ -381,8 +381,8 @@ public sealed class BoardSession : IAsyncDisposable
             {
                 ThrowIfFaulted();
                 throw new BoardException(acknowledged
-                    ? $"{_where}: the board did not acknowledge «{what}» in {timeout.TotalMilliseconds:0} ms."
-                    : $"{_where}: the board did not answer «{what}» in {timeout.TotalMilliseconds:0} ms.");
+                    ? $"{_where}: the board did not acknowledge «{what}» in {timeout.TotalMilliseconds:0} ms.{SilenceHint}"
+                    : $"{_where}: the board did not answer «{what}» in {timeout.TotalMilliseconds:0} ms.{SilenceHint}");
             }
             var answer = await tcs.Task.ConfigureAwait(false);
             if (answer.Type == MessageType.Ack && Messages.ParseAck(answer).Status is var status && status != AckStatus.Ok)
@@ -435,6 +435,15 @@ public sealed class BoardSession : IAsyncDisposable
 
     private void StartReader() => _readLoop ??= Task.Run(ReadLoopAsync);
 
+    // What to do when the Wi-Fi link fails: where to look at the board.
+    private const string CheckOverWifi =
+        " See where it is with kmila-board find, or over USB with kmila-board wifi status --port … (it says the network and the last reason).";
+
+    // A silence over Wi-Fi is most often the board off its network: said after a timeout (USB has no such case).
+    private string SilenceHint => _link == BoardLinkKind.Tcp
+        ? " Over Wi-Fi a silent board has usually lost its network or restarted." + CheckOverWifi
+        : "";
+
     private async Task ReadLoopAsync()
     {
         var buffer = new byte[512];
@@ -445,7 +454,10 @@ public sealed class BoardSession : IAsyncDisposable
                 int n = await _stream.ReadAsync(buffer, _cts.Token).ConfigureAwait(false);
                 if (n == 0)
                 {
-                    Fail(new BoardException($"{_where}: the connection closed (board unplugged or reset)."));
+                    Fail(new BoardException(_link == BoardLinkKind.Tcp
+                        ? $"{_where}: the board closed the Wi-Fi connection: it restarted (power, reset button, a flash), " +
+                          "lost its network, or ended the session after 3 s without frames from this PC." + CheckOverWifi
+                        : $"{_where}: the connection closed (board unplugged or reset)."));
                     return;
                 }
                 // Frame by frame: AUTH_OK switches the reader to signed frames for the very next bytes.
@@ -459,7 +471,9 @@ public sealed class BoardSession : IAsyncDisposable
         catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException or TimeoutException)
         {
             if (!_cts.IsCancellationRequested)
-                Fail(new BoardException($"{_where}: reading from the board failed ({ex.Message}). Was it unplugged?", ex));
+                Fail(new BoardException(_link == BoardLinkKind.Tcp
+                    ? $"{_where}: the Wi-Fi connection to the board broke ({ex.Message}): it restarted or lost its network." + CheckOverWifi
+                    : $"{_where}: reading from the board failed ({ex.Message}). Was it unplugged?", ex));
         }
     }
 

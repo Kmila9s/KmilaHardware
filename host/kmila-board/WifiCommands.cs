@@ -70,15 +70,18 @@ internal static class WifiCommands
 
     private static async Task<int> SetupAsync(Options o, CancellationToken ct)
     {
-        string ssid = o.Require("--ssid");
+        string? ssid = o.Get("--ssid");
         var mode = o.Flag("--auto") ? WifiMode.Auto : WifiMode.Station;
-        var changes = WifiChanges.Network;
+        // Without --ssid: back to the network the board keeps (after wifi ap, say), its password not asked again.
+        var changes = ssid is null ? WifiChanges.None : WifiChanges.Network;
+        if (ssid is null && (o.Flag("--open") || o.Flag("--password-stdin")))
+            throw new UsageException("--open and --password-stdin set a new network: give it with --ssid.");
         string? name = o.Get("--name");
         if (name is not null)
             changes |= WifiChanges.Name;
         // Secrets are asked before opening the board: the board ends a session after 3 s without frames, and typing
         // a password takes longer than that.
-        string password = o.Flag("--open") ? "" : o.Flag("--password-stdin") ? ReadLineFromStdin("--password-stdin") : AskHidden($"Contraseña de «{ssid}»: ");
+        string password = ssid is null || o.Flag("--open") ? "" : o.Flag("--password-stdin") ? ReadLineFromStdin("--password-stdin") : AskHidden($"Contraseña de «{ssid}»: ");
         string own = "";
         if (mode == WifiMode.Auto && !o.Flag("--password-stdin"))
         {
@@ -86,12 +89,14 @@ internal static class WifiCommands
             if (own.Length > 0)
                 changes |= WifiChanges.OwnNetworkPassword;
         }
-        var settings = new WifiSettings(mode, changes, ssid, password, own, name ?? "");
+        var settings = new WifiSettings(mode, changes, ssid ?? "", password, own, name ?? "");
         Refuse(settings);
         await using var board = await UsbAsync(o, ct);
         RequireWifi(board);
+        if (ssid is null && (await board.Session.WifiStatusAsync(o.Timeout, ct)) is var before && before.State != WifiState.AccessPoint && before.Ssid.Length == 0)
+            throw new UsageException($"{board.Link.Where}: the board keeps no network to go back to: give one with --ssid.");
         await board.Session.ConfigureWifiAsync(settings, o.Timeout, ct);
-        Console.WriteLine($"la placa guardó la red «{ssid}»; uniéndose…");
+        Console.WriteLine(ssid is null ? "la placa vuelve a su red guardada; uniéndose…" : $"la placa guardó la red «{ssid}»; uniéndose…");
         return await FollowAsync(board, ct, until: s => s.State == WifiState.Connected || (mode == WifiMode.Auto && s.State == WifiState.AccessPoint));
     }
 
