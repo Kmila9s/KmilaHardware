@@ -1,4 +1,5 @@
 using System.Net;
+using Kmila.Hardware.Discovery;
 
 namespace Kmila.Hardware.Transport;
 
@@ -58,12 +59,9 @@ public sealed record BoardAddress
         }
         if (host.Length == 0)
             throw new FormatException($"--board {text}: no host. " + Forms);
-        string? name = IPAddress.TryParse(host, out _) ? null : StripLocal(host);
+        string? name = IPAddress.TryParse(host, out _) ? null : BoardNames.Bare(host);
         return new BoardAddress(text) { Host = host, Port = port, BoardName = name };
     }
-
-    private static string StripLocal(string host) =>
-        (host.EndsWith(".local", StringComparison.OrdinalIgnoreCase) ? host[..^6] : host).ToLowerInvariant();
 
     private const string Forms =
         "Use a serial port (/dev/ttyUSB0, /dev/cu.usbserial-0001, COM3), the board's name (kmila-a1b2c3 or kmila-a1b2c3.local, " +

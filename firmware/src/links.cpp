@@ -23,9 +23,9 @@ constexpr size_t kOutboxBytes = 4096;
 // margin as a Wi-Fi session without frames (bridge.h): the radio's stalls of a few seconds recover by themselves.
 constexpr uint32_t kStallMs = kWifiSessionTimeoutMs;
 
-// What a TCP link has to send and could not yet. The core's WiFiClient::write waits up to 10 × 1 s for a full send
-// buffer, and the loop (the USB, the session timer, the other link) would stop meanwhile: writes go here instead and
-// leave without blocking, in order, as the network takes them.
+// What a TCP link has to send. The core's WiFiClient::write waits up to 10 × 1 s for a full send buffer, and the loop
+// (the USB, the session timer, the other link) would stop meanwhile: writes go here instead and leave without
+// blocking, in order, as the network takes them, once per loop pass (so the frames of a pass share packets).
 struct Outbox {
   uint8_t bytes[kOutboxBytes];
   size_t len = 0;
@@ -84,11 +84,7 @@ void queue_tcp(Link link, const uint8_t* wire, size_t n) {
     return;
   }
   memcpy(o.bytes + o.len, wire, n);
-  o.len += n;
-  if (!drain(link)) {
-    o.broken = true;
-    o.why = "the connection failed while sending";
-  }
+  o.len += n;  // sent by watch_clients() once per loop pass: the frames of one pass leave together
 }
 
 bool connected(Link link) {
@@ -133,12 +129,13 @@ void decoded(Link link, const Frame& f) {
   handling = kNoLink;
 }
 
-void read_link(Link link, Stream& in) {
+// Feeds the bytes that came on `link` to its frame assembler and handles each frame. False when handling closed the link
+// (AUTH_FAILED, BYE, a bad tag): the rest of the bytes are not read.
+bool take_bytes(Link link, const uint8_t* bytes, size_t n) {
   Port& p = ports[link];
-  while (in.available() > 0) {
-    const uint8_t b = uint8_t(in.read());
+  for (size_t i = 0; i < n; i++) {
     const size_t max = p.codec.active() ? kMaxSignedEncoded : kMaxEncoded;
-    if (!p.rx.push(b, max)) continue;
+    if (!p.rx.push(bytes[i], max)) continue;
     Frame f;
     const DecodeResult r = p.codec.active() ? p.codec.decode(p.rx.data(), p.rx.size(), f) : frame_decode(p.rx.data(), p.rx.size(), f);
     if (r == kDecoded) {
@@ -155,9 +152,20 @@ void read_link(Link link, Stream& in) {
                 (unsigned long)p.codec.received());
       if (gate.owner() == link) end_session("a frame with a bad tag");
       else close_link(link);
-      return;
+      return false;
     }
-    if (is_tcp(link) && !connected(link)) return;  // the order closed it (AUTH_FAILED, BYE)
+    if (is_tcp(link) && !connected(link)) return false;  // the order closed it (AUTH_FAILED, BYE)
+  }
+  return true;
+}
+
+// Reads what `in` has, a block at a time (a call per byte costs an lwIP ioctl on a TCP link).
+template <typename In>
+void read_link(Link link, In& in) {
+  uint8_t chunk[256];
+  for (int avail; (avail = in.available()) > 0;) {
+    const int n = int(in.read(chunk, size_t(avail) < sizeof chunk ? size_t(avail) : sizeof chunk));
+    if (n <= 0 || !take_bytes(link, chunk, size_t(n))) return;
   }
 }
 
@@ -304,8 +312,6 @@ void tcp_server(bool on) {
   }
   server_on = on;
 }
-
-bool tcp_server_on() { return server_on; }
 
 void set_baud(const Frame& f) {
   if (f.body_len != 4) return ack(f.seq, kBadLength);

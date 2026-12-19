@@ -42,6 +42,7 @@ public class Esp32OwnNetworkHardwareTests(ITestOutputHelper output)
     private static string Dir(string name) => Path.Combine(AppContext.BaseDirectory, name);
 
     [Esp32OwnNetworkFact]
+    [System.Runtime.Versioning.SupportedOSPlatform("linux")] // NetworkManager; the attribute skips it elsewhere
     public async Task The_boards_own_network_carries_a_run_and_both_go_back_to_their_network()
     {
         string iface = Environment.GetEnvironmentVariable(Esp32OwnNetworkFactAttribute.InterfaceVariable)!;
@@ -77,18 +78,7 @@ public class Esp32OwnNetworkHardwareTests(ITestOutputHelper output)
             rtts.Sort();
             output.WriteLine($"PING over the own network: min {rtts[0]:0.0}, p50 {rtts[25]:0.0}, max {rtts[^1]:0.0} ms");
 
-            var writes = new List<IReadOnlyList<(byte Pin, bool High)>>();
-            var logs = new List<string>();
-            var runner = new BridgeRunner(DesignLoader.Load([Path.Combine(Dir("designs"), "contador.vhdl")]),
-                BoardCatalog.Load(Dir("boards")).Get("esp32-devkitc"), PinMap.Load(Path.Combine(Dir("maps"), "contador-esp32.json")),
-                new BridgeOptions { Clock = new MapClock { Port = "clk", Hz = 50 }, Wrote = w => { lock (writes) writes.Add(w); }, Log = l => { lock (logs) logs.Add(l); } });
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(4));
-            var summary = await runner.RunAsync(board.Session, cts.Token);
-            var c = summary.Clock!;
-            string context = $" Board log: {string.Join(" | ", logs.TakeLast(10))}.";
-            Assert.True(c.Applied == c.Issued && c.Lost == 0 && c.Issued >= 50,
-                $"4 s at 50 Hz over the own network: every issued cycle applied, none lost; issued {c.Issued}, applied {c.Applied}, lost {c.Lost}.{context}");
-            CounterLeds.AssertConsecutive(CounterLeds.Values(writes), c.Applied, context);
+            await CounterBench.CountAsync(output, board, 50, TimeSpan.FromSeconds(4));
         }
         finally
         {

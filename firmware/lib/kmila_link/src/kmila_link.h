@@ -133,7 +133,6 @@ class SignedCodec {
   size_t encode(const Frame& f, uint8_t* out);
   // kDecoded, kBadTag, or a decoding error. A bad tag does not advance the counter: the session must end.
   DecodeResult decode(const uint8_t* encoded, size_t len, Frame& f);
-  uint32_t sent() const { return sent_; }
   uint32_t received() const { return received_; }
 
  private:

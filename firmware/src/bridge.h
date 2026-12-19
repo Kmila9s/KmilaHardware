@@ -70,7 +70,6 @@ void auth(Link link, const Frame& f);
 void close_link(Link link);
 // The TCP server follows the network: on when the board has an address (station or own network), off otherwise.
 void tcp_server(bool on);
-bool tcp_server_on();
 void set_baud(const Frame& f);
 // The USB link back to KMILA_BAUD (end of a session, or a SET_BAUD nobody confirmed).
 void usb_default_baud();
@@ -103,9 +102,8 @@ void wifi_forget(const Frame& f);
 void pair(const Frame& f);
 void unpair(const Frame& f);
 void wifi_drop(const Frame& f);
-// A TCP session began or ended: Wi-Fi power saving off while it lasts, and mDNS says whether the board is busy.
+// A TCP session began or ended: Wi-Fi power saving off while it lasts (mDNS's «busy» follows the gate in wifi_loop).
 void wifi_session(bool tcp_session_open);
-bool wifi_has_network_feature();
 
 #if KMILA_VARIANT_DEBUG
 void log_line(uint8_t level, const char* text);

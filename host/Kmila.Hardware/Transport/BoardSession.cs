@@ -29,6 +29,9 @@ public sealed class BoardSession : IAsyncDisposable
     private readonly string _where;
     private readonly BoardLinkKind _link;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
+    // When this PC last wrote to the board (Stopwatch ticks; 0 = never): a NO_SESSION answer says whether the silence
+    // before it was long enough for the board to end the session, or the board restarted.
+    private long _lastSentAt;
     private readonly FrameReader _reader = new();
     // Orders waiting for their answer (an ACK, or a reply that carries the order's seq), by seq.
     private readonly ConcurrentDictionary<byte, TaskCompletionSource<Frame>> _pending = new();
@@ -52,12 +55,6 @@ public sealed class BoardSession : IAsyncDisposable
         _where = where;
         _link = link;
     }
-
-    /// <summary>Where this session talks to its board, as messages name it.</summary>
-    public string Where => _where;
-
-    /// <summary>What carries this session.</summary>
-    public BoardLinkKind Link => _link;
 
     /// <summary>Over Wi-Fi after AUTH: the frames this host signed and the board's frames it checked; null otherwise.</summary>
     public (uint Sent, uint Received)? Signing => _guard is SignedFrames s ? (s.Sent, s.Received) : null;
@@ -126,6 +123,17 @@ public sealed class BoardSession : IAsyncDisposable
               "program (serial monitor, Arduino IDE) has it open.");
     }
 
+    /// <summary>Fails, saying who holds the board, when <paramref name="hello"/> says another link or PC has the session.</summary>
+    internal static void ThrowIfBusy(BoardHello hello, string where)
+    {
+        if (!hello.LinkState.HasFlag(BoardLinkState.Busy))
+            return;
+        bool wifi = hello.LinkState.HasFlag(BoardLinkState.OwnerOverWifi);
+        var limit = wifi ? WifiTimeout : UsbTimeout;
+        throw new BoardException($"{where}: the board is busy: {(wifi ? "a PC over Wi-Fi" : "a PC over USB")} has its session. End that run; " +
+                                 $"if that PC went silent, the board frees itself {limit.TotalSeconds:0} s after its last frame.");
+    }
+
     /// <summary>
     /// Over Wi-Fi (revision 2): proves this PC holds <paramref name="key"/> (paired over USB), checks the board's own
     /// proof, and from the board's AUTH_OK on signs and checks every frame. Needs the hello's challenge.
@@ -135,11 +143,11 @@ public sealed class BoardSession : IAsyncDisposable
         var hello = Board ?? throw new InvalidOperationException("AuthenticateAsync before HelloAsync.");
         if (key.Length != Messages.PairingKeyBytes)
             throw new ArgumentException($"a pairing key has {Messages.PairingKeyBytes} bytes; got {key.Length}.", nameof(key));
-        if (hello.LinkState.HasFlag(BoardLinkState.Busy))
-            throw new BoardException($"{_where}: the board is busy: {Messages.Describe(AckStatus.Busy)}.");
+        ThrowIfBusy(hello, _where);
         if (hello.Nonce is not { } boardNonce)
-            throw new BoardException($"{_where}: the board did not ask this link for AUTH (only a TCP link of a board with " +
-                                     "firmware 0.3.0 or later does); nothing to prove here.");
+            throw new BoardException($"{_where}: the board did not ask this link for AUTH; its firmware {hello.Firmware} does not follow " +
+                                     "revision 2 (only a TCP link of a board with firmware 0.3.0 or later does). Over Wi-Fi, flash this " +
+                                     "KmilaHardware version's firmware over USB.");
         var hostNonce = LinkAuth.NewNonce();
         var order = Messages.Auth(NextSeq(), hostNonce, LinkAuth.HostTag(key, boardNonce, hostNonce));
         _pendingAuth = new PendingAuth(order.Seq, LinkAuth.BoardTag(key, boardNonce, hostNonce), LinkAuth.SessionKey(key, boardNonce, hostNonce));
@@ -258,7 +266,7 @@ public sealed class BoardSession : IAsyncDisposable
     /// batch. A packet per state (a thousand a second at 10 kHz) overruns the ESP32's Wi-Fi buffers, and every lost packet
     /// costs a TCP retransmission of hundreds of milliseconds (docs/MEDICIONES.md). USB has no such cost: zero.
     /// </summary>
-    public static readonly TimeSpan TcpSendSpacing = TimeSpan.FromMilliseconds(5);
+    private static readonly TimeSpan TcpSendSpacing = TimeSpan.FromMilliseconds(5);
 
     /// <summary>
     /// How long to wait for an answer over USB when the caller says nothing else: the board ends a USB session after 3 s
@@ -390,6 +398,7 @@ public sealed class BoardSession : IAsyncDisposable
         ThrowIfFaulted();
         var tcs = new TaskCompletionSource<Frame>(TaskCreationOptions.RunContinuationsAsynchronously);
         _pending[order.Seq] = tcs;
+        TimeSpan? silence = _lastSentAt == 0 ? null : System.Diagnostics.Stopwatch.GetElapsedTime(_lastSentAt);
         try
         {
             await SendAsync(order, ct).ConfigureAwait(false);
@@ -402,7 +411,7 @@ public sealed class BoardSession : IAsyncDisposable
             }
             var answer = await tcs.Task.ConfigureAwait(false);
             if (answer.Type == MessageType.Ack && Messages.ParseAck(answer).Status is var status && status != AckStatus.Ok)
-                throw new BoardException($"{_where}: the board refused to {what}: {Messages.Describe(status)}.");
+                throw new BoardException($"{_where}: the board refused to {what}: {Messages.Describe(status)}.{SilenceBefore(status, silence)}");
             return answer;
         }
         finally
@@ -432,6 +441,7 @@ public sealed class BoardSession : IAsyncDisposable
                 chunk.AddRange(bytes);
             }
             await WriteChunkAsync(chunk, ct).ConfigureAwait(false);
+            _lastSentAt = System.Diagnostics.Stopwatch.GetTimestamp();
         }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException or TimeoutException)
         {
@@ -450,6 +460,17 @@ public sealed class BoardSession : IAsyncDisposable
     }
 
     private void StartReader() => _readLoop ??= Task.Run(ReadLoopAsync);
+
+    // After NO_SESSION: which of the two causes Messages.Describe names it was, from this PC's silence before the order.
+    private string SilenceBefore(AckStatus status, TimeSpan? silence)
+    {
+        if (status != AckStatus.NoSession || silence is not { } s)
+            return "";
+        return s >= Timeout
+            ? $" This PC had sent nothing for {s.TotalSeconds:0.0} s before this order, more than the board's {Timeout.TotalSeconds:0} s: " +
+              "the board ended the session for that silence. Open the session right before using it (load the design first)."
+            : $" This PC's previous frame went {s.TotalSeconds:0.0} s before, within the board's {Timeout.TotalSeconds:0} s: the board restarted.";
+    }
 
     // What to do when the Wi-Fi link fails: where to look at the board.
     private const string CheckOverWifi =

@@ -350,7 +350,7 @@ public sealed class BridgeRunner
         finally
         {
             if (clockStarted && session.Fault is null)
-                await StopClockAsync(session, gate!, coordinator, log).ConfigureAwait(false);
+                await StopClockAsync(session, timeout, gate!, coordinator, log).ConfigureAwait(false);
             coordinator.Stop();
             await coordinator.WaitForStopAsync().ConfigureAwait(false);
             finishPumps();
@@ -404,11 +404,11 @@ public sealed class BridgeRunner
     /// Stops the board clock, then lets the engine apply what the board issued before it stopped, so the run ends with
     /// every issued cycle applied (bounded by <see cref="CatchUpLimit"/>; a design that already ended applies no more).
     /// </summary>
-    private async Task StopClockAsync(BoardSession session, BoardClockGate gate, VisualRunCoordinator coordinator, Action<string> log)
+    private async Task StopClockAsync(BoardSession session, TimeSpan timeout, BoardClockGate gate, VisualRunCoordinator coordinator, Action<string> log)
     {
         try
         {
-            await session.StopClockAsync(_options.Timeout ?? session.Timeout, CancellationToken.None).ConfigureAwait(false);
+            await session.StopClockAsync(timeout, CancellationToken.None).ConfigureAwait(false);
         }
         catch (BoardException ex)
         {

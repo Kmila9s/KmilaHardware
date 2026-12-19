@@ -8,7 +8,7 @@ namespace Kmila.Hardware.Discovery;
 public sealed record FoundBoard(string Instance, string HostName, IPAddress Address, int Port, IReadOnlyDictionary<string, string> Txt)
 {
     /// <summary>The board's name without ".local" (kmila-a1b2c3): what --board takes and the key's account.</summary>
-    public string BoardName => HostName.EndsWith(".local", StringComparison.OrdinalIgnoreCase) ? HostName[..^6] : HostName;
+    public string BoardName => BoardNames.Bare(HostName);
     public string? Model => Txt.GetValueOrDefault("id");
     public string? Firmware => Txt.GetValueOrDefault("fw");
     public string? Variant => Txt.GetValueOrDefault("var");
@@ -40,7 +40,7 @@ public static class MdnsBrowser
     /// <summary>The IPv4 address of <paramref name="boardName"/> (kmila-a1b2c3, with or without .local), or null.</summary>
     public static async Task<(IPAddress? Address, IReadOnlyList<string> Problems)> ResolveAsync(string boardName, TimeSpan wait, CancellationToken ct)
     {
-        string host = boardName.EndsWith(".local", StringComparison.OrdinalIgnoreCase) ? boardName : boardName + ".local";
+        string host = BoardNames.Host(boardName);
         var (records, problems) = await AskAsync(host, DnsType.A, wait, ct, stopWhen: r => r.Type == DnsType.A && Same(r.Name, host)).ConfigureAwait(false);
         return (records.FirstOrDefault(r => r.Type == DnsType.A && Same(r.Name, host))?.Address, problems);
     }

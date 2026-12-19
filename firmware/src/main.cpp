@@ -159,7 +159,7 @@ void setup() {
 
 void loop() {
   links_poll();
-  if (is_tcp(gate.owner()) ? gate.expired(millis(), kWifiSessionTimeoutMs) : gate.expired(millis(), kSessionTimeoutMs))
+  if (gate.expired(millis(), is_tcp(gate.owner()) ? kWifiSessionTimeoutMs : kSessionTimeoutMs))
     end_session(is_tcp(gate.owner()) ? "no frame from Kmila for 15 s over Wi-Fi" : "no frame from Kmila for 3 s");
   links_loop();
   wifi_loop();

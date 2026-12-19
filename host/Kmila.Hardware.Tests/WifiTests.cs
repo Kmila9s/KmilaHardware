@@ -111,30 +111,10 @@ public class WifiTests
         Assert.True(c.Applied == c.Issued && c.Lost == 0, $"over TCP every issued cycle must be applied: issued {c.Issued}, applied {c.Applied}, lost {c.Lost}.");
         int[] values;
         lock (writes)
-            values = CounterValues(writes);
-        for (int i = 1; i < values.Length; i++)
-            Assert.True(values[i] == (values[i - 1] + 1) % 16,
-                $"over TCP the LEDs went from {values[i - 1]} to {values[i]} (cycle skipped or repeated); sequence: {string.Join(",", values)}.");
-        Assert.True(values.Length > 0 && values[^1] == c.Applied % 16,
-            $"after {c.Applied} cycles over TCP the LEDs should show {c.Applied % 16}; they show {(values.Length > 0 ? values[^1] : -1)}.");
+            values = CounterLeds.Values(writes);
+        CounterLeds.AssertConsecutive(values, c.Applied, " Over TCP.");
         var signed = board.Session.Signing!.Value;
         Assert.True(signed.Sent > 0 && signed.Received > 0, $"every frame after AUTH is signed both ways; signed sent {signed.Sent}, checked {signed.Received}.");
-    }
-
-    private static int[] CounterValues(IEnumerable<IReadOnlyList<(byte Pin, bool High)>> writes)
-    {
-        int[] q = [2, 4, 16, 17];
-        var levels = new Dictionary<byte, bool>();
-        var values = new List<int>();
-        foreach (var write in writes)
-        {
-            foreach (var (pin, high) in write)
-                levels[pin] = high;
-            int v = q.Select((pin, bit) => levels.TryGetValue((byte)pin, out bool on) && on ? 1 << bit : 0).Sum();
-            if (values.Count == 0 || values[^1] != v)
-                values.Add(v);
-        }
-        return [.. values];
     }
 
     [Fact]

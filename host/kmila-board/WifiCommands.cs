@@ -28,26 +28,24 @@ internal static class WifiCommands
         _ => throw new UsageException($"unknown wifi subcommand '{sub}' (scan, setup, ap, status, forget, pair, unpair)."),
     };
 
-    // The Wi-Fi orders travel only over USB, at the first baud rate: short and rare, nothing to negotiate.
-    private static Task<ConnectedBoard> UsbAsync(Options o, CancellationToken ct)
+    // The Wi-Fi orders travel only over USB, at the first baud rate: short and rare, nothing to negotiate. The board
+    // must have Wi-Fi (firmware 0.3.0 and later).
+    private static async Task<ConnectedBoard> UsbAsync(Options o, CancellationToken ct)
     {
         if (o.Get("--board") is not null)
             throw new UsageException("Wi-Fi settings and pairing travel only over USB: use --port, not --board.");
-        return BoardConnector.ConnectAsync(BoardAddress.Serial(o.Require("--port")),
+        var board = await BoardConnector.ConnectAsync(BoardAddress.Serial(o.Require("--port")),
             new ConnectOptions { Timeout = o.Timeout, ForcedBaud = o.Int("--baud"), Negotiate = false, RequireSession = false }, ct);
-    }
-
-    private static void RequireWifi(ConnectedBoard board)
-    {
-        if (!board.Hello.Capabilities.Has(BoardFeatures.Wifi))
-            throw new BoardException($"{board.Link.Where}: the board's firmware {board.Hello.Firmware} has no Wi-Fi (0.3.0 and later do). " +
-                                     "Flash this KmilaHardware version's firmware (firmware/, `pio run -e esp32dev_debug -t upload`).");
+        if (board.Hello.Capabilities.Has(BoardFeatures.Wifi))
+            return board;
+        await board.DisposeAsync();
+        throw new BoardException($"{board.Link.Where}: the board's firmware {board.Hello.Firmware} has no Wi-Fi (0.3.0 and later do). " +
+                                 "Flash this KmilaHardware version's firmware (firmware/, `pio run -e esp32dev_debug -t upload`).");
     }
 
     private static async Task<int> ScanAsync(Options o, CancellationToken ct)
     {
         await using var board = await UsbAsync(o, ct);
-        RequireWifi(board);
         Console.WriteLine("buscando redes (unos segundos)…");
         var scan = await board.Session.ScanWifiAsync(ScanTimeout, ct);
         if (scan.Networks.Count == 0)
@@ -63,7 +61,6 @@ internal static class WifiCommands
     private static async Task<int> StatusAsync(Options o, CancellationToken ct)
     {
         await using var board = await UsbAsync(o, ct);
-        RequireWifi(board);
         PrintStatus(await board.Session.WifiStatusAsync(o.UsbTimeout, ct));
         return 0;
     }
@@ -92,7 +89,6 @@ internal static class WifiCommands
         var settings = new WifiSettings(mode, changes, ssid ?? "", password, own, name ?? "");
         Refuse(settings);
         await using var board = await UsbAsync(o, ct);
-        RequireWifi(board);
         if (ssid is null && (await board.Session.WifiStatusAsync(o.UsbTimeout, ct)) is var before && before.State != WifiState.AccessPoint && before.Ssid.Length == 0)
             throw new UsageException($"{board.Link.Where}: the board keeps no network to go back to: give one with --ssid.");
         await board.Session.ConfigureWifiAsync(settings, o.UsbTimeout, ct);
@@ -108,7 +104,6 @@ internal static class WifiCommands
         var settings = new WifiSettings(WifiMode.AccessPoint, WifiChanges.OwnNetworkPassword | (name is null ? 0 : WifiChanges.Name), "", "", own, name ?? "");
         Refuse(settings);
         await using var board = await UsbAsync(o, ct);
-        RequireWifi(board);
         if (!board.Hello.Capabilities.Has(BoardFeatures.AccessPoint))
             throw new BoardException($"{board.Link.Where}: this board's firmware cannot create its own network.");
         await board.Session.ConfigureWifiAsync(settings, o.UsbTimeout, ct);
@@ -118,7 +113,6 @@ internal static class WifiCommands
     private static async Task<int> ForgetAsync(Options o, CancellationToken ct)
     {
         await using var board = await UsbAsync(o, ct);
-        RequireWifi(board);
         await board.Session.ForgetWifiAsync(o.UsbTimeout, ct);
         Console.WriteLine("la placa olvidó su red y sus contraseñas; las PCs emparejadas siguen (wifi unpair --all las borra).");
         return 0;
@@ -135,7 +129,6 @@ internal static class WifiCommands
         var key = fromStdin ? ReadKeyFromStdin() : LinkAuth.NewKey();
         var store = fromStdin ? null : SecretStores.ForThisSystem();
         await using var board = await UsbAsync(o, ct);
-        RequireWifi(board);
         await board.Session.PairAsync(pc, key, o.UsbTimeout, ct);
         var status = await board.Session.WifiStatusAsync(o.UsbTimeout, ct);
         if (store is null)
@@ -144,7 +137,7 @@ internal static class WifiCommands
             Console.WriteLine($"{ViaBoardLine}{status.HostName}");
             return 0;
         }
-        store.Write(status.HostName, key);
+        store.Write(BoardNames.Bare(status.HostName), key);
         Console.WriteLine($"emparejada: esta PC «{pc}» con la placa {status.HostName}; la clave quedó en {store.Name}.");
         Console.WriteLine($"Por Wi-Fi: kmila-board run … --board {status.HostName}");
         return 0;
@@ -163,8 +156,18 @@ internal static class WifiCommands
         var start = new ProcessStartInfo("/bin/sh") { RedirectStandardInput = true, RedirectStandardOutput = true, UseShellExecute = false };
         start.ArgumentList.Add("-c");
         start.ArgumentList.Add(command);
-        using var process = Process.Start(start) ?? throw new BoardException($"--via: /bin/sh did not start «{command}».");
-        await process.StandardInput.WriteLineAsync(Convert.ToHexStringLower(key).AsMemory(), ct);
+        Process? started;
+        try
+        {
+            started = Process.Start(start);
+        }
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            throw new BoardException($"--via needs /bin/sh to run «{via} …», and it could not start ({ex.Message}). On this system, pair " +
+                                     "on the computer that has the board and pass the key with --key-stdin.", ex);
+        }
+        using var process = started ?? throw new BoardException($"--via: /bin/sh did not start «{command}».");
+        await process.StandardInput.WriteLineAsync(SecretStores.Encode(key).AsMemory(), ct);
         process.StandardInput.Close();
         string output = await process.StandardOutput.ReadToEndAsync(ct);
         await process.WaitForExitAsync(ct);
@@ -172,7 +175,7 @@ internal static class WifiCommands
         if (process.ExitCode != 0 || board is null)
             throw new BoardException($"--via: «{command}» ended with code {process.ExitCode} without pairing (its messages are above). " +
                                      "Check that it runs there by itself, e.g. with wifi status instead of wifi pair.");
-        store.Write(board, key);
+        store.Write(BoardNames.Bare(board), key);
         Console.WriteLine($"emparejada: esta PC «{pc}» con la placa {board} (conectada a otra computadora); la clave quedó en {store.Name}.");
         Console.WriteLine($"Por Wi-Fi: kmila-board run … --board {board}");
         return 0;
@@ -185,7 +188,6 @@ internal static class WifiCommands
         if (all == (pc is not null))
             throw new UsageException("wifi unpair takes --name PC (one PC) or --all (every PC).");
         await using var board = await UsbAsync(o, ct);
-        RequireWifi(board);
         var status = await board.Session.WifiStatusAsync(o.UsbTimeout, ct);
         if (pc is not null && !status.PairedPcs.Contains(pc))
             throw new BoardException($"{board.Link.Where}: the board has no PC named «{pc}»; it has: " +
@@ -195,7 +197,7 @@ internal static class WifiCommands
         if (all || pc == ThisPcName())
         {
             var store = SecretStores.ForThisSystem();
-            if (store.Delete(status.HostName))
+            if (store.Delete(BoardNames.Bare(status.HostName)))
                 Console.WriteLine($"y esta PC borró su clave de {status.HostName} de {store.Name}.");
         }
         return 0;
@@ -342,10 +344,8 @@ internal static class WifiCommands
     public static byte[] ReadKeyFromStdin()
     {
         string line = ReadLineFromStdin("--key-stdin").Trim();
-        if (line.Length != 2 * Messages.PairingKeyBytes || !line.All(char.IsAsciiHexDigit))
-            throw new UsageException($"--key-stdin: standard input must bring {2 * Messages.PairingKeyBytes} hexadecimal digits " +
-                                     $"(a {Messages.PairingKeyBytes}-byte key); it brought {line.Length} characters.");
-        return Convert.FromHexString(line);
+        return SecretStores.TryParseKey(line) ?? throw new UsageException($"--key-stdin: standard input must bring {2 * Messages.PairingKeyBytes} " +
+                                                                          $"hexadecimal digits (a {Messages.PairingKeyBytes}-byte key); it brought {line.Length} characters.");
     }
 
     /// <summary>This PC's name for the board: the machine's, in the characters a paired name allows.</summary>

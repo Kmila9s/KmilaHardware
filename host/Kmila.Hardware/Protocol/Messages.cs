@@ -199,11 +199,14 @@ public static partial class Messages
         return new Frame(MessageType.ClockStart, seq, body);
     }
 
-    public static Frame ClockDone(byte seq, uint applied)
+    public static Frame ClockDone(byte seq, uint applied) => U32Frame(MessageType.ClockDone, seq, applied);
+
+    // A frame whose body is one little-endian uint32.
+    private static Frame U32Frame(MessageType type, byte seq, uint value)
     {
         var body = new byte[4];
-        BinaryPrimitives.WriteUInt32LittleEndian(body, applied);
-        return new Frame(MessageType.ClockDone, seq, body);
+        BinaryPrimitives.WriteUInt32LittleEndian(body, value);
+        return new Frame(type, seq, body);
     }
 
     public static Frame StopClock(byte seq) => new(MessageType.ClockStop, seq, []);

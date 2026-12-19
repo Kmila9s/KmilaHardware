@@ -523,8 +523,9 @@ internal sealed class FakeBoard
                 body.Add(st.Clients);
                 foreach (var text in new[] { st.Ssid, st.HostName })
                 {
-                    body.Add((byte)text.Length);
-                    body.AddRange(Encoding.UTF8.GetBytes(text));
+                    byte[] utf8 = Encoding.UTF8.GetBytes(text); // the length counts bytes, as the firmware writes it
+                    body.Add((byte)utf8.Length);
+                    body.AddRange(utf8);
                 }
                 body.Add((byte)Paired.Count);
                 foreach (var name in Paired.Keys)

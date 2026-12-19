@@ -45,19 +45,23 @@ public static class SecretStores
         return new MissingSecretStore($"{RuntimeInformation.OSDescription} has no secret store kmila-board knows: pass the key with --key-stdin");
     }
 
-    /// <summary>A key as the stores keep it: 64 hexadecimal digits.</summary>
-    internal static string Encode(byte[] key) => Convert.ToHexStringLower(key);
+    /// <summary>A key as text, the way the stores keep it and --key-stdin reads it: 64 hexadecimal digits.</summary>
+    public static string Encode(byte[] key) => Convert.ToHexStringLower(key);
+
+    /// <summary>The key in <paramref name="text"/> (64 hexadecimal digits, spaces around ignored), or null if it is not one.</summary>
+    public static byte[]? TryParseKey(string text)
+    {
+        var t = text.Trim();
+        return t.Length == 2 * Protocol.Messages.PairingKeyBytes && t.All(char.IsAsciiHexDigit) ? Convert.FromHexString(t) : null;
+    }
 
     /// <summary>The key a store gave back, checked (null text = no key).</summary>
     internal static byte[]? Decode(string? text, string account, string store)
     {
         if (text is null)
             return null;
-        var t = text.Trim();
-        if (t.Length != 2 * Protocol.Messages.PairingKeyBytes || !t.All(char.IsAsciiHexDigit))
-            throw new SecretStoreException($"{store}: the secret kept for {account} (service {Service}) is not {2 * Protocol.Messages.PairingKeyBytes} " +
+        return TryParseKey(text) ?? throw new SecretStoreException($"{store}: the secret kept for {account} (service {Service}) is not {2 * Protocol.Messages.PairingKeyBytes} " +
                                            "hexadecimal digits, so kmila-board did not write it. Delete it there and pair again over USB.");
-        return Convert.FromHexString(t);
     }
 }
 

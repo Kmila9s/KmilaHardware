@@ -227,20 +227,10 @@ public static partial class Messages
 
     public static Frame Bye(byte seq) => new(MessageType.Bye, seq, []);
 
-    public static Frame SetBaud(byte seq, uint baud)
-    {
-        var body = new byte[4];
-        BinaryPrimitives.WriteUInt32LittleEndian(body, baud);
-        return new Frame(MessageType.SetBaud, seq, body);
-    }
+    public static Frame SetBaud(byte seq, uint baud) => U32Frame(MessageType.SetBaud, seq, baud);
 
     /// <summary>WIFI_DROP (debug variant): the board leaves its network for <paramref name="milliseconds"/>.</summary>
-    public static Frame WifiDrop(byte seq, uint milliseconds)
-    {
-        var body = new byte[4];
-        BinaryPrimitives.WriteUInt32LittleEndian(body, milliseconds);
-        return new Frame(MessageType.WifiDrop, seq, body);
-    }
+    public static Frame WifiDrop(byte seq, uint milliseconds) => U32Frame(MessageType.WifiDrop, seq, milliseconds);
 
     public static WifiScanResult ParseWifiScanReply(Frame f)
     {

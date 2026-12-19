@@ -134,6 +134,13 @@ internal sealed class WifiBench : IAsyncDisposable
                                                             (problems.Count == 0 ? " (no interface reported a problem: the board did not answer)" : ": " + string.Join("; ", problems)));
     }
 
+    /// <summary>
+    /// The address <see cref="WaitOnlineAsync"/> last reached. A test about AUTH uses it rather than asking mDNS again a
+    /// moment later: the board's responder may not repeat an answer it gave under a second ago (mDNS itself is tested by
+    /// Status_over_USB_gives_the_address_mDNS_finds).
+    /// </summary>
+    public IPAddress? OnlineAt { get; private set; }
+
     /// <summary>Waits until the board accepts a TCP connection (after a restart or a cut, it takes a few seconds).</summary>
     public async Task WaitOnlineAsync()
     {
@@ -147,6 +154,7 @@ internal sealed class WifiBench : IAsyncDisposable
                 using var tcp = new TcpClient();
                 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
                 await tcp.ConnectAsync(ip, Address.Port, cts.Token);
+                OnlineAt = ip;
                 return;
             }
             catch (Exception ex) when (ex is SocketException or OperationCanceledException or InvalidOperationException)
@@ -178,40 +186,6 @@ public class Esp32LinkHardwareTests(ITestOutputHelper output)
     private static string Dir(string name) => Path.Combine(AppContext.BaseDirectory, name);
     private static readonly BoardModel Esp32 = BoardCatalog.Load(Dir("boards")).Get("esp32-devkitc");
 
-    private sealed class CounterRun
-    {
-        public ConcurrentQueue<string> Logs { get; } = new();
-        public ConcurrentQueue<IReadOnlyList<(byte Pin, bool High)>> Writes { get; } = new();
-
-        public BridgeRunner Runner(double hz) => new(
-            DesignLoader.Load([Path.Combine(Dir("designs"), "contador.vhdl")]), Esp32,
-            PinMap.Load(Path.Combine(Dir("maps"), "contador-esp32.json")),
-            new BridgeOptions { Clock = new MapClock { Port = "clk", Hz = hz }, Log = Logs.Enqueue, Wrote = Writes.Enqueue });
-
-        public string Context() => $" Board log: {string.Join(" | ", Logs.TakeLast(15))}.";
-    }
-
-    // Counts at hz for the given time and checks every cycle: issued = applied, none lost, the LEDs one by one.
-    private async Task<BridgeSummary> CountAsync(ConnectedBoard board, double hz, TimeSpan time)
-    {
-        var run = new CounterRun();
-        using var cts = new CancellationTokenSource(time);
-        var summary = await run.Runner(hz).RunAsync(board.Session, cts.Token);
-        var c = summary.Clock!;
-        output.WriteLine($"{board.Link.Kind} {board.Link.Where}: {hz} Hz asked, {c.MeasuredHz:0.#} Hz effective (timer {c.TimerHz:0.#}); " +
-                         $"{c.Applied}/{c.Issued} applied, {c.Waits} waits ({c.Waited.TotalMilliseconds:0} ms), {summary.WritesSent} writes, " +
-                         $"{summary.OutputStatesMerged} merged" +
-                         (board.Session.Signing is { } s ? $", {s.Sent} frames signed, {s.Received} checked" : ""));
-        // Correctness only: the pace depends on the network and is measured, not asserted (docs/MEDICIONES.md).
-        Assert.True(c.Applied == c.Issued && c.Lost == 0 && c.Issued >= 20,
-            $"{time.TotalSeconds:0} s at {hz} Hz over {board.Link.Where}: every issued cycle applied, none lost, and the run going (20 cycles or more); " +
-            $"issued {c.Issued}, applied {c.Applied}, lost {c.Lost}.{run.Context()}");
-        CounterLeds.AssertConsecutive(CounterLeds.Values(run.Writes), c.Applied, run.Context());
-        if (summary.BoardStats is { } st)
-            Assert.True(st.FramesBadTag == 0, $"no frame may fail its tag on a healthy network; the board counted {st.FramesBadTag}.{run.Context()}");
-        return summary;
-    }
-
     [Esp32WifiUsbFact]
     public async Task Status_over_USB_gives_the_address_mDNS_finds()
     {
@@ -240,7 +214,7 @@ public class Esp32LinkHardwareTests(ITestOutputHelper output)
         await using var board = await bench.ConnectAsync();
         Assert.True(board.Link.Kind == BoardLinkKind.Tcp && board.Session.Signing is not null,
             $"{board.Link.Where}: a session over Wi-Fi signs every frame after AUTH; link {board.Link.Kind}, signing {board.Session.Signing?.ToString() ?? "off"}.");
-        await CountAsync(board, hz, TimeSpan.FromSeconds(5));
+        await CounterBench.CountAsync(output, board, hz, TimeSpan.FromSeconds(5));
     }
 
     [Esp32WifiFact]
@@ -257,7 +231,7 @@ public class Esp32LinkHardwareTests(ITestOutputHelper output)
     public async Task Without_AUTH_the_board_answers_only_HELLO()
     {
         await using var bench = await WifiBench.OpenAsync();
-        var ip = await bench.ResolveAsync();
+        var ip = bench.OnlineAt ?? await bench.ResolveAsync();
         string where = $"{ip}:{bench.Address.Port}";
         var stream = await TcpLink.OpenAsync(ip, bench.Address.Port, where, WifiBench.Step, CancellationToken.None);
         await using var session = new BoardSession(stream, where, BoardLinkKind.Tcp);
@@ -285,7 +259,7 @@ public class Esp32LinkHardwareTests(ITestOutputHelper output)
     {
         await using var bench = await WifiBench.OpenAsync();
         var board = await bench.ConnectAsync();
-        var run = new CounterRun();
+        var run = new CounterBench.CounterRun();
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(40));
         var running = run.Runner(50).RunAsync(board.Session, cts.Token);
         await BridgeTests.WaitUntil(() => CounterLeds.Values(run.Writes).Length >= 10, running, "the counter to count over Wi-Fi" + run.Context());
@@ -308,7 +282,7 @@ public class Esp32LinkHardwareTests(ITestOutputHelper output)
     {
         await using var bench = await WifiBench.OpenAsync();
         var board = await bench.ConnectAsync();
-        var run = new CounterRun();
+        var run = new CounterBench.CounterRun();
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(40));
         var running = run.Runner(50).RunAsync(board.Session, cts.Token);
         await BridgeTests.WaitUntil(() => CounterLeds.Values(run.Writes).Length >= 10, running, "the counter to count over Wi-Fi" + run.Context());
@@ -343,6 +317,48 @@ public class Esp32LinkHardwareTests(ITestOutputHelper output)
         await using var board = await BoardConnector.ConnectAsync(BoardAddress.Serial(port), new ConnectOptions(), CancellationToken.None);
         Assert.True(board.Link.Baud == 921_600 && board.Link.Negotiated,
             $"{port}: the board offers {board.Hello.MaxBaud} baud; the link should go to 921600 negotiated, it is at {board.Link.Baud} ({board.Link.BaudReason ?? "no reason given"}).");
-        await CountAsync(board, 2000, TimeSpan.FromSeconds(5));
+        await CounterBench.CountAsync(output, board, 2000, TimeSpan.FromSeconds(5));
     }
+}
+
+/// <summary>The counter run every Wi-Fi and USB link test makes: contador.vhdl on the board timer, checked cycle by cycle.</summary>
+internal static class CounterBench
+{
+    private static string Dir(string name) => Path.Combine(AppContext.BaseDirectory, name);
+    private static readonly BoardModel Esp32 = BoardCatalog.Load(Dir("boards")).Get("esp32-devkitc");
+
+    public sealed class CounterRun
+    {
+        public ConcurrentQueue<string> Logs { get; } = new();
+        public ConcurrentQueue<IReadOnlyList<(byte Pin, bool High)>> Writes { get; } = new();
+
+        public BridgeRunner Runner(double hz) => new(
+            DesignLoader.Load([Path.Combine(Dir("designs"), "contador.vhdl")]), Esp32,
+            PinMap.Load(Path.Combine(Dir("maps"), "contador-esp32.json")),
+            new BridgeOptions { Clock = new MapClock { Port = "clk", Hz = hz }, Log = Logs.Enqueue, Wrote = Writes.Enqueue });
+
+        public string Context() => $" Board log: {string.Join(" | ", Logs.TakeLast(15))}.";
+    }
+
+    // Counts at hz for the given time and checks every cycle: issued = applied, none lost, the LEDs one by one.
+    public static async Task<BridgeSummary> CountAsync(ITestOutputHelper output, ConnectedBoard board, double hz, TimeSpan time)
+    {
+        var run = new CounterBench.CounterRun();
+        using var cts = new CancellationTokenSource(time);
+        var summary = await run.Runner(hz).RunAsync(board.Session, cts.Token);
+        var c = summary.Clock!;
+        output.WriteLine($"{board.Link.Kind} {board.Link.Where}: {hz} Hz asked, {c.MeasuredHz:0.#} Hz effective (timer {c.TimerHz:0.#}); " +
+                         $"{c.Applied}/{c.Issued} applied, {c.Waits} waits ({c.Waited.TotalMilliseconds:0} ms), {summary.WritesSent} writes, " +
+                         $"{summary.OutputStatesMerged} merged" +
+                         (board.Session.Signing is { } s ? $", {s.Sent} frames signed, {s.Received} checked" : ""));
+        // Correctness only: the pace depends on the network and is measured, not asserted (docs/MEDICIONES.md).
+        Assert.True(c.Applied == c.Issued && c.Lost == 0 && c.Issued >= 20,
+            $"{time.TotalSeconds:0} s at {hz} Hz over {board.Link.Where}: every issued cycle applied, none lost, and the run going (20 cycles or more); " +
+            $"issued {c.Issued}, applied {c.Applied}, lost {c.Lost}.{run.Context()}");
+        CounterLeds.AssertConsecutive(CounterLeds.Values(run.Writes), c.Applied, run.Context());
+        if (summary.BoardStats is { } st)
+            Assert.True(st.FramesBadTag == 0, $"no frame may fail its tag on a healthy network; the board counted {st.FramesBadTag}.{run.Context()}");
+        return summary;
+    }
+
 }
