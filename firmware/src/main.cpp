@@ -29,6 +29,12 @@ void send_stats() {
 #endif
 
 void hello(Link link, const Frame& f) {
+  // Opening the port no longer restarts the board (SerialLink drops RTS before DTR), so a USB hello may find the session
+  // of a host that died without BYE, within its 3 s: the new session starts from scratch, as after a restart.
+  if (link == kUsb && gate.owner() == kUsb) {
+    release_all();
+    DEBUG_LOG(1, "a new hello on USB: the previous session's pins, clock and displays released");
+  }
   const uint8_t state = gate.hello_state(link, link_authenticated(link));
   const size_t id_len = strlen(KMILA_BOARD_ID);
   uint8_t body[6 + 32 + 11 + 5 + kNonceBytes];

@@ -456,6 +456,9 @@ void scan_inputs() {
 
 void release_all() {
   clock_stop();
+  portENTER_CRITICAL(&shared);
+  board_clock.clear();  // the next session's INPUTs are stamped from cycle 0 (the board is not restarted between them)
+  portEXIT_CRITICAL(&shared);
   for (uint8_t id = 0; id < kMaxDisplays; id++) display_release(id);
   owners.release_all_of(kOwnerBinding, release_pin_to_input);
   memset(mode_of, 0xFF, sizeof mode_of);

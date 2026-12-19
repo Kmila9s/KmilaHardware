@@ -124,6 +124,27 @@ void test_a_stopped_clock_issues_nothing() {
   TEST_ASSERT_EQUAL_UINT32_MESSAGE(1, c.issued(), message);
 }
 
+void test_a_cleared_clock_starts_the_next_session_at_cycle_zero() {
+  BoardClock c;
+  uint32_t now = 0;
+  c.start(kClockFromTimer, 10, now);
+  run_halves(c, 8, 100, &now);
+  c.stop(now);
+  c.clear();
+  ClockCounters k = c.counters(now);
+  snprintf(message, sizeof message,
+           "after a session's clock is cleared the next session's INPUTs are stamped 0: expected 0 issued, 0 waits, 0 lost; "
+           "got %lu issued, %lu waits, %lu lost",
+           (unsigned long)k.issued, (unsigned long)k.waits, (unsigned long)k.lost);
+  TEST_ASSERT_TRUE_MESSAGE(c.issued() == 0 && k.issued == 0 && k.waits == 0 && k.lost == 0, message);
+  c.start(kClockFromTimer, 10, now);
+  run_halves(c, 2, 100, &now);
+  c.clear();
+  snprintf(message, sizeof message, "clearing a running clock must not touch its counters: expected 1 issued, got %lu",
+           (unsigned long)c.issued());
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(1, c.issued(), message);
+}
+
 }  // namespace
 
 int main(int, char**) {
@@ -135,5 +156,6 @@ int main(int, char**) {
   RUN_TEST(test_host_cannot_apply_more_than_issued);
   RUN_TEST(test_pin_edges_beyond_the_window_are_lost_and_counted);
   RUN_TEST(test_a_stopped_clock_issues_nothing);
+  RUN_TEST(test_a_cleared_clock_starts_the_next_session_at_cycle_zero);
   return UNITY_END();
 }

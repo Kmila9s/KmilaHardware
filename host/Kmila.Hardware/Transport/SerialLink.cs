@@ -24,22 +24,29 @@ public static class SerialLink
 
     /// <summary>
     /// Opens <paramref name="port"/> with DTR and RTS released and returns the port itself, for callers that drive the
-    /// control lines (the hardware tests press BOOT through DTR, as esptool does).
+    /// control lines (the hardware tests press BOOT through DTR, as esptool does). Opening does not restart the board.
     /// </summary>
     public static SerialPort OpenPort(string port, int baud = DefaultBaud)
     {
         if (!OperatingSystem.IsWindows() && !File.Exists(port))
             throw new BoardException($"serial port {port} does not exist. {Available()}");
+        // The ESP32's auto-reset circuit pulls EN (reset) low while RTS is asserted and DTR is not. Linux and macOS
+        // assert both lines when a port opens; releasing DTR first would pass through that state and restart the board,
+        // which drops its Wi-Fi and any session over it. So the port opens with both lines as the system left them, and
+        // RTS is released before DTR (DTR alone only touches GPIO0, the BOOT pin, which nobody reads outside a session).
+        // Windows leaves both released when told so: nothing to undo there (untested, docs/PLATAFORMAS.md).
+        bool unix = !OperatingSystem.IsWindows();
         var serial = new SerialPort(port, baud, Parity.None, 8, StopBits.One)
         {
-            // Do not hold the ESP32 in reset or bootloader: both control lines released.
-            DtrEnable = false,
-            RtsEnable = false,
+            DtrEnable = unix,
+            RtsEnable = unix,
             Handshake = Handshake.None,
         };
         try
         {
             serial.Open();
+            serial.RtsEnable = false;
+            serial.DtrEnable = false;
         }
         catch (UnauthorizedAccessException ex)
         {

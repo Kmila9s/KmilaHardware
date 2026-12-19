@@ -47,6 +47,14 @@ class BoardClock {
     level_ = 0;
   }
 
+  // Forgets the last run's counters (stop keeps them for CLOCK_STOP's report): a new session starts at cycle 0, and the
+  // INPUTs it reports before its clock starts are stamped 0, as the host expects. Only on a stopped clock.
+  void clear() {
+    if (running_) return;  // a running clock's counters are the session's; release_all stops it first
+    waiting_ = false;
+    issued_ = applied_ = waits_ = waited_us_ = lost_ = 0;
+  }
+
   bool running() const { return running_; }
   ClockSource source() const { return source_; }
   uint8_t level() const { return level_; }
