@@ -1,0 +1,196 @@
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace Kmila.Hardware.Fpga;
+
+/// <summary>The virtual FPGA core refused a bitstream or stopped (its kvfpga_describe sentence, with where).</summary>
+public sealed class KvfpgaException(string message) : Exception(message);
+
+/// <summary>
+/// The virtual FPGA core (core/, kvfpga.h) running a .kbit in this process (M-FPGA-Kmila, V3). The image and the arena
+/// live in native memory, freed on <see cref="Dispose"/> (or by the finalizer when it was forgotten). Every refusal or stop of the core becomes a
+/// <see cref="KvfpgaException"/> with the core's own sentence and <c>origin</c> (rule 25).
+/// </summary>
+public sealed class NativeFpga : IDisposable
+{
+    private const string Library = "kvfpga";
+    private readonly string _origin;
+    private IntPtr _image, _arena;
+    private readonly IntPtr _handle;
+
+    static NativeFpga() => NativeLibrary.SetDllImportResolver(typeof(NativeFpga).Assembly, Resolve);
+
+    private NativeFpga(string origin, IntPtr image, IntPtr arena, IntPtr handle)
+    {
+        _origin = origin;
+        _image = image;
+        _arena = arena;
+        _handle = handle;
+        Ports = Signals(Native.kvfpga_port_count(handle), Native.kvfpga_port);
+        Watches = Signals(Native.kvfpga_watch_count(handle), Native.kvfpga_watch);
+    }
+
+    ~NativeFpga() => Free();
+
+    /// <summary>Inputs and outputs, in the bitstream's order (<see cref="FpgaSignal.Direction"/> 0 or 1).</summary>
+    public IReadOnlyList<FpgaSignal> Ports { get; }
+
+    public IReadOnlyList<FpgaSignal> Watches { get; }
+
+    /// <summary>Flip-flop captures and memory writes since the bitstream was opened or reset.</summary>
+    public ulong Edges => Native.kvfpga_edges(Live());
+
+    /// <summary>Opens <paramref name="image"/> (<paramref name="origin"/> names it in errors), at its initial state.</summary>
+    public static NativeFpga Open(byte[] image, string origin)
+    {
+        var error = default(Native.Error);
+        // Native memory is aligned for the core (the image at 4 bytes, the arena at 8): malloc's alignment.
+        IntPtr imageAt = Marshal.AllocHGlobal(Math.Max(image.Length, 1)), arenaAt = IntPtr.Zero;
+        try
+        {
+            Marshal.Copy(image, 0, imageAt, image.Length);
+            Check(Native.kvfpga_measure(imageAt, (uint)image.Length, out uint arena, ref error), error, origin);
+            arenaAt = Marshal.AllocHGlobal((nint)arena);
+            IntPtr handle = Native.kvfpga_open(imageAt, (uint)image.Length, arenaAt, arena, ref error);
+            if (handle == IntPtr.Zero)
+                Check(error.Code == 0 ? -1 : error.Code, error, origin);
+            return new NativeFpga(origin, imageAt, arenaAt, handle);
+        }
+        catch
+        {
+            // The handle was never made: its memory goes back before the error travels on.
+            Marshal.FreeHGlobal(imageAt);
+            if (arenaAt != IntPtr.Zero) Marshal.FreeHGlobal(arenaAt);
+            throw;
+        }
+    }
+
+    public FpgaSignal Port(string name) =>
+        Ports.FirstOrDefault(p => p.Name == name)
+        ?? throw new KvfpgaException($"{_origin}: the design has no port {name}; it has {string.Join(", ", Ports.Select(p => p.Name))}.");
+
+    public int Width(FpgaSignal signal) => (int)Native.kvfpga_read(Live(), (uint)signal.Vector, null, 0);
+
+    /// <summary>Sets an input (bit 0 in bit 0 of <c>words[0]</c>); it takes effect at the next <see cref="Settle"/>.</summary>
+    public void Set(FpgaSignal input, uint[] words)
+    {
+        int index = IndexOf(input);
+        var error = default(Native.Error);
+        Check(Native.kvfpga_set_input(Live(), (uint)index, words, (uint)words.Length, ref error), error, $"{_origin}, input {input.Name}");
+    }
+
+    /// <summary>Evaluates until stable: logic, resets, latches and every clock edge since the last settle.</summary>
+    public void Settle()
+    {
+        var error = default(Native.Error);
+        Check(Native.kvfpga_settle(Live(), ref error), error, _origin);
+    }
+
+    public uint[] Read(FpgaSignal signal)
+    {
+        var words = new uint[Bitstream.WordsOf(Width(signal))];
+        Native.kvfpga_read(Live(), (uint)signal.Vector, words, (uint)words.Length);
+        return words;
+    }
+
+    /// <summary>Back to the initial state (power-up), inputs included.</summary>
+    public void Reset()
+    {
+        var error = default(Native.Error);
+        Check(Native.kvfpga_reset(Live(), ref error), error, _origin);
+    }
+
+    public void Dispose()
+    {
+        Free();
+        GC.SuppressFinalize(this);
+    }
+
+    private void Free()
+    {
+        if (_arena == IntPtr.Zero) return;
+        Marshal.FreeHGlobal(_arena);
+        Marshal.FreeHGlobal(_image);
+        _arena = _image = IntPtr.Zero;
+    }
+
+    private IntPtr Live() => _arena != IntPtr.Zero ? _handle : throw new ObjectDisposedException(nameof(NativeFpga), $"{_origin} was closed.");
+
+    private int IndexOf(FpgaSignal port)
+    {
+        for (int i = 0; i < Ports.Count; i++)
+            if (ReferenceEquals(Ports[i], port) || Ports[i] == port) return i;
+        throw new KvfpgaException($"{_origin}: {port.Name} is not one of this design's ports.");
+    }
+
+    private delegate int SignalGetter(IntPtr f, uint index, out Native.SignalInfo info);
+
+    private List<FpgaSignal> Signals(uint count, SignalGetter get)
+    {
+        var list = new List<FpgaSignal>((int)count);
+        for (uint i = 0; i < count; i++)
+        {
+            get(_handle, i, out var info);
+            var name = new byte[info.NameLen];
+            if (info.NameLen > 0) Marshal.Copy(info.Name, name, 0, (int)info.NameLen);
+            list.Add(new FpgaSignal(Encoding.UTF8.GetString(name), (int)info.Vector, (int)info.Direction));
+        }
+        return list;
+    }
+
+    private static void Check(int status, Native.Error error, string origin)
+    {
+        if (status == 0) return;
+        var text = new byte[512];
+        uint length = Native.kvfpga_describe(ref error, text, (uint)text.Length);
+        throw new KvfpgaException($"{origin}: {Encoding.UTF8.GetString(text, 0, (int)Math.Min(length, (uint)text.Length - 1))}.");
+    }
+
+    /// <summary>
+    /// The library next to this assembly (where Kmila.Hardware's build copies it), else the system's search. Missing,
+    /// it says how to build it (core/README.md).
+    /// </summary>
+    private static IntPtr Resolve(string name, Assembly assembly, DllImportSearchPath? path)
+    {
+        if (name != Library) return IntPtr.Zero;
+        string file = OperatingSystem.IsWindows() ? "kvfpga.dll" : OperatingSystem.IsMacOS() ? "libkvfpga.dylib" : "libkvfpga.so";
+        string here = Path.Combine(AppContext.BaseDirectory, file);
+        if (NativeLibrary.TryLoad(here, out IntPtr handle) || NativeLibrary.TryLoad(file, assembly, path, out handle))
+            return handle;
+        throw new DllNotFoundException(
+            $"The virtual FPGA's native library ({file}) is not in {AppContext.BaseDirectory} nor on the system's library path. " +
+            "Kmila.Hardware builds it from core/ when CMake and a C++ compiler are installed (macOS: brew install cmake; " +
+            "Debian/Ubuntu: apt install cmake g++); then build again (core/README.md).");
+    }
+
+    private static class Native
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        public struct Error
+        {
+            public int Code;
+            public uint Kind, Index, Field, Op, Expected, Got;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct SignalInfo
+        {
+            public uint Vector, Direction, Width, NameLen;
+            public IntPtr Name;
+        }
+
+        [DllImport(Library)] public static extern int kvfpga_measure(IntPtr image, uint length, out uint arenaBytes, ref Error error);
+        [DllImport(Library)] public static extern IntPtr kvfpga_open(IntPtr image, uint length, IntPtr arena, uint arenaBytes, ref Error error);
+        [DllImport(Library)] public static extern int kvfpga_reset(IntPtr f, ref Error error);
+        [DllImport(Library)] public static extern uint kvfpga_port_count(IntPtr f);
+        [DllImport(Library)] public static extern int kvfpga_port(IntPtr f, uint index, out SignalInfo info);
+        [DllImport(Library)] public static extern uint kvfpga_watch_count(IntPtr f);
+        [DllImport(Library)] public static extern int kvfpga_watch(IntPtr f, uint index, out SignalInfo info);
+        [DllImport(Library)] public static extern int kvfpga_set_input(IntPtr f, uint port, uint[] words, uint wordCount, ref Error error);
+        [DllImport(Library)] public static extern int kvfpga_settle(IntPtr f, ref Error error);
+        [DllImport(Library)] public static extern uint kvfpga_read(IntPtr f, uint vector, uint[]? words, uint wordCount);
+        [DllImport(Library)] public static extern ulong kvfpga_edges(IntPtr f);
+        [DllImport(Library)] public static extern uint kvfpga_describe(ref Error error, byte[] text, uint size);
+    }
+}

@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using Kmila.Frontend;
+using Kmila.Hardware.Fpga;
 using Kmila.Hardware.Fpga.Yosys;
 using Kmila.TestKit.Cases;
 using Kmila.TestKit.Reference;
@@ -24,7 +25,7 @@ public sealed partial record BenchDesign(string CaseId, CaseSpec Spec, CaseVaria
 }
 
 /// <summary>What GHDL and yosys made of one design: the netlist, or the step that failed and why.</summary>
-public sealed record BenchNetlist(BenchDesign Design, string? Json, IReadOnlyDictionary<string, YosysModule>? Modules, string Status, string Detail, int CheckWarnings);
+public sealed record BenchNetlist(BenchDesign Design, string? Json, Netlist? Netlist, string Status, string Detail, int CheckWarnings);
 
 /// <summary>The bench's cases with a VHDL variant, and their synthesis by GHDL and yosys.</summary>
 public static class BenchCorpus
@@ -52,8 +53,15 @@ public static class BenchCorpus
         var (json, log) = await yosys.NetlistAsync(verilog, d.Top, timeout, ct);
         if (json is null)
             return new BenchNetlist(d, null, null, "n/a:yosys", OneLine(log), 0);
-        var modules = YosysJson.Parse(json, $"{d.CaseId} ({d.Vhdl.Entity})");
-        return new BenchNetlist(d, json, modules, "ok", "", YosysRunner.CheckProblems(log).Count);
+        try
+        {
+            var netlist = new YosysJsonSource(json, $"{d.CaseId} ({d.Vhdl.Entity})").Read(d.Top);
+            return new BenchNetlist(d, json, netlist, "ok", "", YosysRunner.CheckProblems(log).Count);
+        }
+        catch (FormatException ex)
+        {
+            return new BenchNetlist(d, json, null, "n/a:netlist", OneLine(ex.Message), 0);
+        }
     }
 
     /// <summary>The last 300 characters of a log on one line, for a table cell.</summary>

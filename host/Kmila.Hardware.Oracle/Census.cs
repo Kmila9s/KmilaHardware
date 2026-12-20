@@ -53,21 +53,20 @@ public static class Census
         var d = r.Design;
         string ports = string.Join(',', d.Spec.Ports.Select(p =>
             $"{p.Name}:{p.Dir}:{p.Width}:{d.Vhdl.PortTypes.GetValueOrDefault(p.Name, "?")}"));
-        string cells = r.Modules?.GetValueOrDefault(d.Top) is { } m
-            ? string.Join(',', m.Cells.GroupBy(c => c.Type).OrderBy(g => g.Key, StringComparer.Ordinal).Select(g => $"{g.Key}x{g.Count()}"))
+        string cells = r.Netlist is { } n
+            ? string.Join(',', n.Cells.GroupBy(c => c.Type).OrderBy(g => g.Key, StringComparer.Ordinal).Select(g => $"{g.Key}x{g.Count()}"))
             : "";
-        string missingTop = r.Modules is not null && !r.Modules.ContainsKey(d.Top) ? $"no module {d.Top} in yosys's output ({string.Join(',', r.Modules.Keys)})" : "";
-        return string.Join('\t', d.CaseId, d.Vhdl.Entity, r.Status, cells, ports, d.TestbenchMapsGenerics ? "tb" : "", r.CheckWarnings.ToString(CultureInfo.InvariantCulture),
-            r.Detail.Length > 0 ? r.Detail : missingTop);
+        return string.Join('\t', d.CaseId, d.Vhdl.Entity, r.Status, cells, ports, d.TestbenchMapsGenerics ? "tb" : "",
+            r.CheckWarnings.ToString(CultureInfo.InvariantCulture), r.Detail);
     }
 
     private static void Summary(int total, List<BenchNetlist> results)
     {
         Console.WriteLine($"[census] {total} cases; synthesized: {results.Count(r => r.Status == "ok")}; " +
                           string.Join(", ", results.Where(r => r.Status != "ok").GroupBy(r => r.Status).Select(g => $"{g.Key}: {g.Count()}")));
-        var ok = results.Where(r => r.Modules?.GetValueOrDefault(r.Design.Top) is not null).ToList();
+        var ok = results.Where(r => r.Netlist is not null).ToList();
         Console.WriteLine("[census] cell types (cases using it, cells in all):");
-        foreach (var g in ok.SelectMany(r => r.Modules![r.Design.Top].Cells.Select(c => (r.Design.CaseId, c.Type)))
+        foreach (var g in ok.SelectMany(r => r.Netlist!.Cells.Select(c => (r.Design.CaseId, c.Type)))
                      .GroupBy(x => x.Type).OrderByDescending(g => g.Select(x => x.CaseId).Distinct().Count()))
             Console.WriteLine($"  {g.Key,-14} {g.Select(x => x.CaseId).Distinct().Count(),4} {g.Count(),7}");
         Console.WriteLine("[census] port types (ports):");

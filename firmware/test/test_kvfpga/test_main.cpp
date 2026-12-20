@@ -1,0 +1,631 @@
+// The virtual FPGA core (core/, docs/KVFPGA.md): the .kbit checks, every instruction (also across words) and the
+// settle model (flip-flops sampling together, edges, asynchronous reset, latches, ripple clocks, memories,
+// oscillation). The yosys cells over the compiler are tested on the host against yosys eval (conformance/kvfpga).
+// Run: pio test -e native -f test_kvfpga
+#include <stdio.h>
+#include <string.h>
+#include <unity.h>
+
+#include <string>
+#include <vector>
+
+#include "kvfpga.h"
+
+namespace {
+
+char message[400];
+
+// ---- A .kbit written by hand (docs/KVFPGA.md «Formato .kbit v1») ----
+
+struct Kbit {
+  std::vector<uint32_t> vectors, init, code, regs, mems, wps, meminit, ports, watches;
+  std::string names;
+  uint32_t vector_count = 0, port_count = 0;
+
+  // A vector of `width` bits whose first words start as `value`.
+  uint32_t vec(uint32_t width, std::vector<uint32_t> value = {}) {
+    uint32_t word = (uint32_t)init.size(), n = (width + 31) / 32;
+    for (uint32_t i = 0; i < n; i++) init.push_back(i < value.size() ? value[i] : 0);
+    vectors.push_back(word);
+    vectors.push_back(width);
+    return vector_count++;
+  }
+  uint32_t port(uint32_t vector, uint32_t direction, const char* name) {
+    ports.insert(ports.end(), {vector, direction, (uint32_t)names.size(), (uint32_t)strlen(name)});
+    names += name;
+    return port_count++;
+  }
+  uint32_t input(uint32_t width, const char* name) { return port(vec(width), 0, name); }
+  void op(uint8_t code_, uint32_t y, uint32_t a, uint32_t b = 0, uint32_t c = 0, uint8_t flags = 0, uint32_t p0 = 0,
+          uint32_t p1 = 0, uint32_t p2 = 0) {
+    code.insert(code.end(), {(uint32_t)code_ | ((uint32_t)flags << 8), y, a, b, c, p0, p1, p2});
+  }
+  void reg(uint32_t trigger, uint32_t trigger_bit, uint32_t d, uint32_t q, uint32_t flags, uint32_t arst = 0,
+           uint32_t arst_bit = 0, uint32_t arst_value = 0) {
+    regs.insert(regs.end(), {trigger, trigger_bit, d, q, flags, arst, arst_bit, arst_value});
+  }
+  uint32_t memory(uint32_t width, uint32_t rows, uint32_t offset, std::vector<uint32_t> contents = {}) {
+    uint32_t first = (uint32_t)meminit.size(), n = (width + 31) / 32;
+    for (uint32_t i = 0; i < rows * n; i++) meminit.push_back(i < contents.size() ? contents[i] : 0);
+    mems.insert(mems.end(), {width, rows, offset, first});
+    return (uint32_t)mems.size() / 4 - 1;
+  }
+  void write_port(uint32_t memory_, uint32_t clock, uint32_t en, uint32_t addr, uint32_t data) {
+    wps.insert(wps.end(), {memory_, clock, 0, 1, en, addr, data, 0});
+  }
+
+  std::vector<uint8_t> image() const {
+    std::vector<uint8_t> out(64, 0);
+    auto put = [&](const std::vector<uint32_t>& words) {
+      size_t at = out.size();
+      out.resize(at + words.size() * 4);
+      if (!words.empty()) memcpy(&out[at], words.data(), words.size() * 4);
+    };
+    put(vectors);
+    put(init);
+    put(code);
+    put(regs);
+    put(mems);
+    put(wps);
+    put(meminit);
+    put(ports);
+    put(watches);
+    out.insert(out.end(), names.begin(), names.end());
+    while (out.size() % 4) out.push_back(0);
+    uint32_t header[16] = {0};
+    memcpy(header, "KBIT", 4);
+    header[1] = KVFPGA_FORMAT_VERSION;
+    header[2] = (uint32_t)out.size();
+    header[4] = (uint32_t)init.size();
+    header[5] = vector_count;
+    header[6] = (uint32_t)code.size() / 8;
+    header[7] = (uint32_t)regs.size() / 8;
+    header[8] = (uint32_t)mems.size() / 4;
+    header[9] = (uint32_t)wps.size() / 8;
+    header[10] = (uint32_t)meminit.size();
+    header[11] = port_count;
+    header[12] = (uint32_t)watches.size() / 3;
+    header[13] = (uint32_t)names.size();
+    memcpy(out.data(), header, 64);
+    seal(out);
+    return out;
+  }
+
+  static void seal(std::vector<uint8_t>& image) {
+    uint32_t crc = kvfpga_crc32(image.data() + 16, (uint32_t)image.size() - 16);
+    memcpy(image.data() + 12, &crc, 4);
+  }
+};
+
+// ---- Running one ----
+
+struct Fpga {
+  std::vector<uint8_t> image;
+  std::vector<uint64_t> arena;
+  kvfpga* f = nullptr;
+  kvfpga_error error = {};
+
+  explicit Fpga(const Kbit& k) : image(k.image()) {
+    uint32_t bytes = 0;
+    int32_t s = kvfpga_measure(image.data(), (uint32_t)image.size(), &bytes, &error);
+    TEST_ASSERT_EQUAL_INT32_MESSAGE(KVFPGA_OK, s, describe());
+    arena.resize(bytes / 8 + 1);
+    f = kvfpga_open(image.data(), (uint32_t)image.size(), arena.data(), bytes, &error);
+    TEST_ASSERT_NOT_NULL_MESSAGE(f, describe());
+  }
+  const char* describe() {
+    static char text[300];
+    kvfpga_describe(&error, text, sizeof text);
+    return text;
+  }
+  void set(uint32_t port, std::vector<uint32_t> words) {
+    TEST_ASSERT_EQUAL_INT32_MESSAGE(KVFPGA_OK, kvfpga_set_input(f, port, words.data(), (uint32_t)words.size(), &error),
+                                    describe());
+  }
+  void settle() { TEST_ASSERT_EQUAL_INT32_MESSAGE(KVFPGA_OK, kvfpga_settle(f, &error), describe()); }
+  std::vector<uint32_t> read(uint32_t port) {
+    kvfpga_signal_info info;
+    TEST_ASSERT_EQUAL_INT32(KVFPGA_OK, kvfpga_port(f, port, &info));
+    std::vector<uint32_t> words((info.width + 31) / 32);
+    kvfpga_read(f, info.vector, words.data(), (uint32_t)words.size());
+    return words;
+  }
+  uint32_t read32(uint32_t port) { return read(port)[0]; }
+};
+
+std::string hex(const std::vector<uint32_t>& w) {
+  std::string s = "0x";
+  char part[12];
+  for (size_t i = w.size(); i-- > 0;) {
+    snprintf(part, sizeof part, i + 1 == w.size() ? "%x" : "_%08x", (unsigned)w[i]);
+    s += part;
+  }
+  return s;
+}
+
+void expect_words(const std::vector<uint32_t>& expected, const std::vector<uint32_t>& got, const char* what) {
+  snprintf(message, sizeof message, "%s: expected %s, got %s", what, hex(expected).c_str(), hex(got).c_str());
+  TEST_ASSERT_TRUE_MESSAGE(expected == got, message);
+}
+
+// One binary instruction y = op(a, b) at `width` bits (y of `wy` bits; 0 = width).
+struct Binary {
+  Kbit k;
+  uint32_t a, b, y;
+  Binary(uint8_t op, uint32_t width, uint32_t wy = 0, uint8_t flags = 0, uint32_t wb = 0, uint32_t p0 = 0) {
+    a = k.input(width, "a");
+    b = k.input(wb ? wb : width, "b");
+    uint32_t vy = k.vec(wy ? wy : width);
+    y = k.port(vy, 1, "y");
+    k.op(op, vy, k.ports[a * 4], k.ports[b * 4], 0, flags, p0);
+  }
+};
+
+std::vector<uint32_t> eval(uint8_t op, uint32_t width, std::vector<uint32_t> a, std::vector<uint32_t> b,
+                           uint32_t wy = 0, uint8_t flags = 0, uint32_t wb = 0, uint32_t p0 = 0) {
+  Binary t(op, width, wy, flags, wb, p0);
+  Fpga f(t.k);
+  f.set(t.a, a);
+  f.set(t.b, b);
+  f.settle();
+  return f.read(t.y);
+}
+
+struct OpCase {
+  uint8_t op;
+  const char* name;
+  uint32_t width;
+  std::vector<uint32_t> a, b, y;
+  uint8_t flags;
+  uint32_t wy, wb, p0;
+};
+
+void run_cases(const OpCase* cases, size_t count) {
+  for (size_t i = 0; i < count; i++) {
+    const OpCase& c = cases[i];
+    std::vector<uint32_t> got = eval(c.op, c.width, c.a, c.b, c.wy, c.flags, c.wb, c.p0);
+    char what[160];
+    snprintf(what, sizeof what, "%s at %u bits, a=%s b=%s (case %u)", c.name, (unsigned)c.width, hex(c.a).c_str(),
+             hex(c.b).c_str(), (unsigned)i);
+    expect_words(c.y, got, what);
+  }
+}
+
+const uint8_t COPY = 0x01, EXT = 0x02, NOT = 0x10, AND = 0x11, OR = 0x12, XOR = 0x13, XNOR = 0x14, ADD = 0x20,
+              SUB = 0x21, NEG = 0x22, MUL = 0x23, DIVU = 0x24, DIVS = 0x25, MODU = 0x26, MODS = 0x27,
+              DIVFLOOR = 0x28, MODFLOOR = 0x29, EQ = 0x30, NE = 0x31, LTU = 0x32, LTS = 0x33, LEU = 0x34, LES = 0x35,
+              REDAND = 0x40, REDOR = 0x41, REDXOR = 0x42, SHL = 0x50, SHRU = 0x51, SHRS = 0x52, SHIFT = 0x53,
+              SEL = 0x54, MUX = 0x60, MEMRD = 0x70;
+const uint32_t RISING = 1, HAS_ARST = 2, ARST_HIGH = 4, LATCH = 8;
+
+// ---- Tests ----
+
+void test_crc32_is_zlibs() {
+  const char* check = "123456789";
+  TEST_ASSERT_EQUAL_HEX32_MESSAGE(0xCBF43926u, kvfpga_crc32((const uint8_t*)check, 9), "CRC32 of \"123456789\"");
+  TEST_ASSERT_EQUAL_HEX32_MESSAGE(0u, kvfpga_crc32((const uint8_t*)check, 0), "CRC32 of nothing");
+}
+
+void test_arithmetic_wraps_at_its_width_also_across_words() {
+  const OpCase cases[] = {
+      {ADD, "ADD", 8, {0xFF}, {0x01}, {0x00}, 0, 0, 0, 0},
+      {ADD, "ADD", 33, {0xFFFFFFFF, 1}, {1, 0}, {0, 0}, 0, 0, 0, 0},
+      {ADD, "ADD", 70, {0xFFFFFFFF, 0xFFFFFFFF, 0}, {1, 0, 0}, {0, 0, 1}, 0, 0, 0, 0},
+      {SUB, "SUB", 8, {0x00}, {0x01}, {0xFF}, 0, 0, 0, 0},
+      {SUB, "SUB", 70, {0, 0, 1}, {1, 0, 0}, {0xFFFFFFFF, 0xFFFFFFFF, 0}, 0, 0, 0, 0},
+      {NEG, "NEG", 33, {1, 0}, {0, 0}, {0xFFFFFFFF, 1}, 0, 0, 0, 0},
+      {MUL, "MUL", 8, {0x10}, {0x11}, {0x10}, 0, 0, 0, 0},
+      {MUL, "MUL", 64, {0xFFFFFFFF, 0}, {0xFFFFFFFF, 0}, {0x00000001, 0xFFFFFFFE}, 0, 0, 0, 0},
+      {MUL, "MUL", 96, {0, 1, 0}, {0, 1, 0}, {0, 0, 1}, 0, 0, 0, 0},
+      {AND, "AND", 12, {0xF0F}, {0x3C3}, {0x303}, 0, 0, 0, 0},
+      {OR, "OR", 12, {0xF00}, {0x00F}, {0xF0F}, 0, 0, 0, 0},
+      {XOR, "XOR", 12, {0xFFF}, {0x0F0}, {0xF0F}, 0, 0, 0, 0},
+      {XNOR, "XNOR", 12, {0xFFF}, {0x0F0}, {0x0F0}, 0, 0, 0, 0},
+      {NOT, "NOT", 12, {0x0F0}, {0}, {0xF0F}, 0, 0, 0, 0},
+  };
+  run_cases(cases, sizeof cases / sizeof *cases);
+}
+
+void test_division_truncates_or_floors_and_by_zero_is_zero() {
+  // 8 bits: -7 = 0xF9, 3, -3 = 0xFD, -128 = 0x80, -1 = 0xFF.
+  const OpCase cases[] = {
+      {DIVU, "DIVU", 8, {200}, {7}, {28}, 0, 0, 0, 0},
+      {MODU, "MODU", 8, {200}, {7}, {4}, 0, 0, 0, 0},
+      {DIVU, "DIVU", 8, {200}, {0}, {0}, 0, 0, 0, 0},
+      {MODU, "MODU", 8, {200}, {0}, {0}, 0, 0, 0, 0},
+      {DIVS, "DIVS", 8, {0xF9}, {3}, {0xFE}, 0, 0, 0, 0},         // -7 / 3 = -2
+      {MODS, "MODS", 8, {0xF9}, {3}, {0xFF}, 0, 0, 0, 0},         // -7 rem 3 = -1
+      {DIVFLOOR, "DIVFLOOR", 8, {0xF9}, {3}, {0xFD}, 0, 0, 0, 0}, // floor(-7 / 3) = -3
+      {MODFLOOR, "MODFLOOR", 8, {0xF9}, {3}, {2}, 0, 0, 0, 0},    // -7 mod 3 = 2
+      {MODFLOOR, "MODFLOOR", 8, {7}, {0xFD}, {0xFE}, 0, 0, 0, 0}, // 7 mod -3 = -2
+      {DIVFLOOR, "DIVFLOOR", 8, {6}, {0xFD}, {0xFE}, 0, 0, 0, 0}, // 6 / -3 = -2 exactly
+      {DIVS, "DIVS", 8, {0x80}, {0xFF}, {0x80}, 0, 0, 0, 0},      // -128 / -1 wraps to -128
+      {DIVS, "DIVS", 8, {0x80}, {0}, {0}, 0, 0, 0, 0},
+      {DIVU, "DIVU", 64, {0, 1}, {3, 0}, {0x55555555, 0}, 0, 0, 0, 0},
+      {DIVU, "DIVU", 96, {0, 0, 1}, {0, 1, 0}, {0, 1, 0}, 0, 0, 0, 0},
+      {MODU, "MODU", 96, {5, 0, 1}, {0, 1, 0}, {5, 0, 0}, 0, 0, 0, 0},
+      {DIVS, "DIVS", 96, {0xFFFFFFF9, 0xFFFFFFFF, 0xFFFFFFFF}, {3, 0, 0}, {0xFFFFFFFE, 0xFFFFFFFF, 0xFFFFFFFF}, 0, 0, 0, 0},
+      {MODFLOOR, "MODFLOOR", 96, {0xFFFFFFF9, 0xFFFFFFFF, 0xFFFFFFFF}, {3, 0, 0}, {2, 0, 0}, 0, 0, 0, 0},
+  };
+  run_cases(cases, sizeof cases / sizeof *cases);
+}
+
+void test_comparisons_and_reductions_give_one_bit() {
+  const OpCase cases[] = {
+      {EQ, "EQ", 70, {1, 2, 3}, {1, 2, 3}, {1}, 0, 1, 0, 0},
+      {NE, "NE", 70, {1, 2, 3}, {1, 2, 2}, {1}, 0, 1, 0, 0},
+      {LTU, "LTU", 8, {0x7F}, {0x80}, {1}, 0, 1, 0, 0},
+      {LTS, "LTS", 8, {0x7F}, {0x80}, {0}, 0, 1, 0, 0},  // 127 < -128 is false
+      {LTS, "LTS", 8, {0xFE}, {0xFF}, {1}, 0, 1, 0, 0},  // -2 < -1
+      {LEU, "LEU", 8, {5}, {5}, {1}, 0, 1, 0, 0},
+      {LES, "LES", 40, {0, 0x80}, {0, 0}, {1}, 0, 1, 0, 0},
+      {REDAND, "REDAND", 33, {0xFFFFFFFF, 1}, {0}, {1}, 0, 1, 0, 0},
+      {REDAND, "REDAND", 33, {0xFFFFFFFF, 0}, {0}, {0}, 0, 1, 0, 0},
+      {REDOR, "REDOR", 33, {0, 1}, {0}, {1}, 0, 1, 0, 0},
+      {REDXOR, "REDXOR", 33, {0x7, 1}, {0}, {0}, 0, 1, 0, 0},
+  };
+  run_cases(cases, sizeof cases / sizeof *cases);
+}
+
+void test_shifts_fill_and_saturate() {
+  const OpCase cases[] = {
+      {SHL, "SHL", 8, {0x81}, {1}, {0x02}, 0, 0, 8, 0},
+      {SHRU, "SHRU", 8, {0x81}, {1}, {0x40}, 0, 0, 8, 0},
+      {SHRS, "SHRS", 8, {0x81}, {1}, {0xC0}, 0, 0, 8, 0},
+      {SHRS, "SHRS", 8, {0x81}, {200}, {0xFF}, 0, 0, 8, 0},
+      {SHL, "SHL", 40, {1, 0}, {35}, {0, 8}, 0, 0, 8, 0},
+      {SHRU, "SHRU", 40, {0, 0x80}, {39}, {1, 0}, 0, 0, 8, 0},
+      {SHL, "SHL", 8, {0xFF}, {0, 0, 1}, {0}, 0, 0, 65, 0},  // an amount beyond 64 bits
+      {SHIFT, "SHIFT", 8, {0x81}, {0xFE}, {0x04}, 1, 0, 8, 0},    // signed -2: left by 2
+      {SHIFT, "SHIFT", 8, {0x81}, {0x02}, {0x20}, 1, 0, 8, 0},    // +2: right, zero fill
+      {SHIFT, "SHIFT", 8, {0x81}, {0x02}, {0xE0}, 3, 0, 8, 0},    // +2: right, sign fill
+      {SHIFT, "SHIFT", 8, {0x81}, {0xFE}, {0x00}, 0, 0, 8, 0},    // unsigned 254: right by 254
+  };
+  run_cases(cases, sizeof cases / sizeof *cases);
+}
+
+void test_select_reads_a_slice_and_zero_outside() {
+  const OpCase cases[] = {
+      {SEL, "SEL (stride 4)", 16, {0xABCD}, {2}, {0xB}, 0, 4, 2, 4},
+      {SEL, "SEL (stride 4, top slice)", 16, {0xABCD}, {3}, {0xA}, 0, 4, 2, 4},
+      {SEL, "SEL (stride 4, out of range)", 16, {0xABCD}, {4}, {0x0}, 0, 4, 3, 4},
+      {SEL, "SEL (stride 1, partly outside)", 16, {0xABCD}, {14}, {0x2}, 0, 4, 4, 1},
+      {SEL, "SEL (signed -1)", 16, {0xABCD}, {0xF}, {0xA}, 1, 4, 4, 1},  // bit -1 is 0
+      {SEL, "SEL across words", 64, {0x89ABCDEF, 0x01234567}, {7}, {0x78}, 0, 8, 4, 4},
+  };
+  run_cases(cases, sizeof cases / sizeof *cases);
+}
+
+void test_copy_ext_and_mux_move_bits() {
+  Kbit k;
+  uint32_t a = k.input(40, "a"), s = k.input(1, "s");
+  uint32_t va = k.ports[a * 4], vs = k.ports[s * 4];
+  uint32_t cat = k.vec(70, {0, 0, 0x30});  // bits 64..69 hold 0b110000 from the initial image (constants)
+  k.op(COPY, cat, va, 0, 0, 0, 30, 4, 34);  // cat[30..63] = a[4..37]
+  uint32_t sext = k.vec(70), zext = k.vec(70), cut = k.vec(5);
+  k.op(EXT, sext, va, 0, 0, 1);
+  k.op(EXT, zext, va);
+  k.op(EXT, cut, va);
+  uint32_t m = k.vec(70);
+  k.op(MUX, m, sext, zext, vs);
+  uint32_t o_cat = k.port(cat, 1, "cat"), o_sext = k.port(sext, 1, "sext"), o_zext = k.port(zext, 1, "zext"),
+           o_cut = k.port(cut, 1, "cut"), o_m = k.port(m, 1, "m");
+  Fpga f(k);
+  f.set(a, {0x12345678, 0x9A});  // bit 39 set: negative at 40 bits
+  f.set(s, {0});
+  f.settle();
+  expect_words({0xC0000000u, 0x6848D159u, 0x30}, f.read(o_cat), "COPY a[4..37] to bit 30");
+  expect_words({0x12345678, 0xFFFFFF9A, 0x3F}, f.read(o_sext), "EXT signed 40 → 70");
+  expect_words({0x12345678, 0x9A, 0}, f.read(o_zext), "EXT unsigned 40 → 70");
+  expect_words({0x18}, f.read(o_cut), "EXT 40 → 5");
+  expect_words(f.read(o_sext), f.read(o_m), "MUX with s = 0 takes a (sext)");
+  f.set(s, {1});
+  f.settle();
+  expect_words(f.read(o_zext), f.read(o_m), "MUX with s = 1 takes b (zext)");
+}
+
+// d1 = in, d2 = q1 on the same clock: both sample before either changes (an FPGA's shift register).
+void test_flip_flops_sample_together_on_their_edge() {
+  Kbit k;
+  uint32_t clk = k.input(1, "clk"), in = k.input(4, "in");
+  uint32_t q1 = k.vec(4), q2 = k.vec(4, {0x5});
+  uint32_t vclk = k.ports[clk * 4], vin = k.ports[in * 4];
+  k.reg(vclk, 0, vin, q1, RISING);
+  k.reg(vclk, 0, q1, q2, RISING);
+  uint32_t o1 = k.port(q1, 1, "q1"), o2 = k.port(q2, 1, "q2");
+  Fpga f(k);
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(0x5, f.read32(o2), "q2 starts at its initial value");
+  f.set(in, {0xA});
+  f.settle();
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(0, f.read32(o1), "no edge yet: q1 keeps 0");
+  f.set(clk, {1});
+  f.settle();
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(0xA, f.read32(o1), "after the rising edge q1 = in");
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(0, f.read32(o2), "and q2 = the old q1, not the new one");
+  f.set(clk, {0});
+  f.settle();
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(0, f.read32(o2), "a falling edge does nothing to rising flip-flops");
+  f.set(clk, {1});
+  f.settle();
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(0xA, f.read32(o2), "second edge: q2 = 0xA");
+  snprintf(message, sizeof message, "two edges of two flip-flops: expected 4 captures, got %llu",
+           (unsigned long long)kvfpga_edges(f.f));
+  TEST_ASSERT_TRUE_MESSAGE(kvfpga_edges(f.f) == 4, message);
+  TEST_ASSERT_EQUAL_INT32(KVFPGA_OK, kvfpga_reset(f.f, &f.error));
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(0x5, f.read32(o2), "reset brings back the initial value");
+  TEST_ASSERT_TRUE_MESSAGE(kvfpga_edges(f.f) == 0, "reset clears the edge count");
+}
+
+// q = 0 while rst = 1, whatever the clock; counting resumes when it drops.
+void test_asynchronous_reset_wins_over_the_clock() {
+  Kbit k;
+  uint32_t clk = k.input(1, "clk"), rst = k.input(1, "rst");
+  uint32_t q = k.vec(8), d = k.vec(8), one = k.vec(8, {1}), reset_value = k.vec(8, {0x3C});
+  k.op(ADD, d, q, one);
+  k.reg(k.ports[clk * 4], 0, d, q, RISING | HAS_ARST | ARST_HIGH, k.ports[rst * 4], 0, reset_value);
+  uint32_t out = k.port(q, 1, "q");
+  Fpga f(k);
+  for (int i = 0; i < 3; i++) {
+    f.set(clk, {1});
+    f.settle();
+    f.set(clk, {0});
+    f.settle();
+  }
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(3, f.read32(out), "three edges count to 3");
+  f.set(rst, {1});
+  f.settle();
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(0x3C, f.read32(out), "rst = 1 loads the reset value at once, without an edge");
+  f.set(clk, {1});
+  f.settle();
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(0x3C, f.read32(out), "an edge during the reset changes nothing");
+  f.set(clk, {0});
+  f.set(rst, {0});
+  f.settle();
+  f.set(clk, {1});
+  f.settle();
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(0x3D, f.read32(out), "after the reset the count goes on");
+}
+
+void test_latch_follows_while_enabled_and_holds_after() {
+  Kbit k;
+  uint32_t en = k.input(1, "en"), d = k.input(4, "d");
+  uint32_t q = k.vec(4);
+  k.reg(k.ports[en * 4], 0, k.ports[d * 4], q, LATCH | RISING);
+  uint32_t out = k.port(q, 1, "q");
+  Fpga f(k);
+  f.set(d, {7});
+  f.settle();
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(0, f.read32(out), "closed latch keeps 0");
+  f.set(en, {1});
+  f.settle();
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(7, f.read32(out), "open latch follows d");
+  f.set(d, {9});
+  f.settle();
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(9, f.read32(out), "and keeps following");
+  f.set(en, {0});
+  f.set(d, {2});
+  f.settle();
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(9, f.read32(out), "closed again: holds 9");
+}
+
+// Each flip-flop toggles on the falling edge of the one before: a 4-bit ripple counter settles in one call.
+void test_ripple_clocks_settle_in_one_call() {
+  Kbit k;
+  uint32_t clk = k.input(1, "clk");
+  uint32_t q[4], nq[4];
+  for (int i = 0; i < 4; i++) q[i] = k.vec(1), nq[i] = k.vec(1);
+  for (int i = 0; i < 4; i++) {
+    k.op(NOT, nq[i], q[i]);
+    k.reg(i == 0 ? k.ports[clk * 4] : q[i - 1], 0, nq[i], q[i], 0 /* falling */);
+  }
+  uint32_t count = k.vec(4);
+  for (int i = 0; i < 4; i++) k.op(COPY, count, q[i], 0, 0, 0, (uint32_t)i, 0, 1);
+  uint32_t out = k.port(count, 1, "count");
+  Fpga f(k);
+  for (uint32_t n = 1; n <= 20; n++) {
+    f.set(clk, {1});
+    f.settle();
+    f.set(clk, {0});
+    f.settle();
+    snprintf(message, sizeof message, "after %u falling edges", (unsigned)n);
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(n % 16, f.read32(out), message);
+  }
+}
+
+// A transparent latch whose d is its own q inverted never settles: the core stops and names it.
+void test_a_latch_feeding_itself_inverted_is_an_oscillation() {
+  Kbit k;
+  uint32_t go = k.input(1, "go");
+  uint32_t q = k.vec(1), nq = k.vec(1);
+  k.op(NOT, nq, q);
+  k.reg(k.ports[go * 4], 0, nq, q, LATCH | RISING);
+  k.port(q, 1, "q");
+  Fpga f(k);
+  f.set(go, {1});
+  int32_t s = kvfpga_settle(f.f, &f.error);
+  TEST_ASSERT_EQUAL_INT32_MESSAGE(KVFPGA_E_OSCILLATION, s, f.describe());
+  snprintf(message, sizeof message, "the message names the latch: %s", f.describe());
+  TEST_ASSERT_NOT_NULL_MESSAGE(strstr(f.describe(), "register 0 changed last"), message);
+}
+
+void test_memory_writes_on_the_edge_by_enable_mask_and_reads_at_once() {
+  Kbit k;
+  uint32_t clk = k.input(1, "clk"), en = k.input(16, "en"), wa = k.input(4, "wa"), wd = k.input(16, "wd"),
+           ra = k.input(4, "ra");
+  uint32_t mem = k.memory(16, 4, 2, {0x1111, 0x2222, 0x3333, 0x4444});  // addresses 2..5
+  k.write_port(mem, k.ports[clk * 4], k.ports[en * 4], k.ports[wa * 4], k.ports[wd * 4]);
+  uint32_t rd = k.vec(16);
+  k.op(MEMRD, rd, k.ports[ra * 4], 0, 0, 0, mem);
+  uint32_t out = k.port(rd, 1, "rd");
+  Fpga f(k);
+  struct Read { uint32_t addr, value; const char* what; } reads[] = {
+      {2, 0x1111, "row 0 from the initial image"}, {5, 0x4444, "last row"}, {1, 0, "below the offset reads 0"},
+      {6, 0, "past the rows reads 0"}};
+  for (const auto& r : reads) {
+    f.set(ra, {r.addr});
+    f.settle();
+    TEST_ASSERT_EQUAL_HEX32_MESSAGE(r.value, f.read32(out), r.what);
+  }
+  f.set(ra, {3});
+  f.set(wa, {3});
+  f.set(wd, {0xABCD});
+  f.set(en, {0x00FF});
+  f.settle();
+  TEST_ASSERT_EQUAL_HEX32_MESSAGE(0x2222, f.read32(out), "no edge: nothing written");
+  f.set(clk, {1});
+  f.settle();
+  TEST_ASSERT_EQUAL_HEX32_MESSAGE(0x22CD, f.read32(out), "the edge writes the enabled low byte only");
+  f.set(clk, {0});
+  f.set(wa, {9});
+  f.set(en, {0xFFFF});
+  f.settle();
+  f.set(clk, {1});
+  f.settle();
+  TEST_ASSERT_EQUAL_HEX32_MESSAGE(0x22CD, f.read32(out), "a write out of range changes nothing");
+}
+
+void expect_refused(std::vector<uint8_t> image, int32_t code, const char* words, const char* what) {
+  kvfpga_error e = {};
+  uint32_t bytes = 0;
+  int32_t s = kvfpga_measure(image.data(), (uint32_t)image.size(), &bytes, &e);
+  char text[300];
+  kvfpga_describe(&e, text, sizeof text);
+  snprintf(message, sizeof message, "%s: expected code %d, got %d (%s)", what, (int)code, (int)s, text);
+  TEST_ASSERT_EQUAL_INT32_MESSAGE(code, s, message);
+  snprintf(message, sizeof message, "%s: the message should say \"%s\"; it says \"%s\"", what, words, text);
+  TEST_ASSERT_NOT_NULL_MESSAGE(strstr(text, words), message);
+}
+
+Kbit small_adder() {
+  Kbit k;
+  uint32_t a = k.input(8, "a"), b = k.input(8, "b");
+  uint32_t y = k.vec(8);
+  k.op(ADD, y, k.ports[a * 4], k.ports[b * 4]);
+  k.port(y, 1, "y");
+  return k;
+}
+
+void test_damaged_or_foreign_images_are_refused_with_their_cause() {
+  std::vector<uint8_t> good = small_adder().image();
+  expect_refused(std::vector<uint8_t>(good.begin(), good.begin() + 20), KVFPGA_E_SHORT, "it needs 64",
+                 "20 bytes");
+  std::vector<uint8_t> cut(good.begin(), good.end() - 4);
+  expect_refused(cut, KVFPGA_E_SHORT, "cut short", "4 bytes missing");
+  std::vector<uint8_t> magic = good;
+  magic[0] = 'X';
+  expect_refused(magic, KVFPGA_E_MAGIC, "not a Kmila bitstream", "wrong magic");
+  std::vector<uint8_t> version = good;
+  version[4] = 2;
+  expect_refused(version, KVFPGA_E_VERSION, "format 2", "format 2");
+  std::vector<uint8_t> damaged = good;
+  damaged[70] ^= 0x10;
+  expect_refused(damaged, KVFPGA_E_CRC, "damaged", "one flipped bit");
+  std::vector<uint8_t> layout = good;
+  layout[16 + 4 * 2] += 1;  // one more instruction than the file holds (header word 6)
+  Kbit::seal(layout);
+  expect_refused(layout, KVFPGA_E_LAYOUT, "sections end at byte", "instruction count off by one");
+  std::vector<uint8_t> shifted(good.size() + 1);
+  memcpy(shifted.data() + 1, good.data(), good.size());
+  kvfpga_error e = {};
+  uint32_t bytes = 0;
+  TEST_ASSERT_EQUAL_INT32_MESSAGE(KVFPGA_E_ALIGN, kvfpga_measure(shifted.data() + 1, (uint32_t)good.size(), &bytes, &e),
+                                  "an image at an odd address");
+}
+
+void test_bad_elements_are_refused_naming_the_element_and_field() {
+  {
+    Kbit k = small_adder();
+    k.code[0] = 0x99;
+    expect_refused(k.image(), KVFPGA_E_OPCODE, "instruction 0 (?): unknown operation 0x99", "unknown operation");
+  }
+  {
+    Kbit k = small_adder();
+    k.code[3] = 40;  // b
+    expect_refused(k.image(), KVFPGA_E_OPERAND, "instruction 0 (ADD): its b is number 40, but there are 3",
+                   "b out of range");
+  }
+  {
+    Kbit k = small_adder();
+    uint32_t wide = k.vec(16);
+    k.code[3] = wide;
+    expect_refused(k.image(), KVFPGA_E_WIDTH, "instruction 0 (ADD): its b has width 16; it must be 8", "b too wide");
+  }
+  {
+    Kbit k = small_adder();
+    k.code[1] = k.code[2];  // y = a
+    expect_refused(k.image(), KVFPGA_E_OVERLAP, "writes y over the words of its operand a", "y over a");
+  }
+  {
+    Kbit k = small_adder();
+    k.op(COPY, k.code[1] /* y */, k.code[2], 0, 0, 0, 4, 0, 8);
+    expect_refused(k.image(), KVFPGA_E_BITFIELD, "instruction 1 (COPY): bit 12 of its y is past its width, 8",
+                   "copy past y");
+  }
+  {
+    Kbit k = small_adder();
+    uint32_t q = k.vec(4);
+    k.reg(k.code[2], 9, k.code[2], q, RISING);
+    expect_refused(k.image(), KVFPGA_E_BITFIELD, "register 0: bit 9 of its clock/enable is past its width, 8",
+                   "clock bit 9 of 8");
+  }
+  {
+    Kbit k = small_adder();
+    k.memory(8, 4, 0);
+    k.mems[3] = 2;  // first word: rows 2..5 of a 4-word area
+    expect_refused(k.image(), KVFPGA_E_MEMORY, "memory 0 has no rows or no width, or ends at word 6", "memory past");
+  }
+  {
+    Kbit k = small_adder();
+    k.ports[2] = 50;  // name offset of port 0
+    expect_refused(k.image(), KVFPGA_E_NAME, "port 0: its name ends at byte 51", "name past the names");
+  }
+}
+
+void test_arena_and_ports_are_checked_at_use() {
+  std::vector<uint8_t> image = small_adder().image();
+  kvfpga_error e = {};
+  uint32_t bytes = 0;
+  TEST_ASSERT_EQUAL_INT32(KVFPGA_OK, kvfpga_measure(image.data(), (uint32_t)image.size(), &bytes, &e));
+  std::vector<uint64_t> arena(bytes / 8 + 1);
+  TEST_ASSERT_NULL(kvfpga_open(image.data(), (uint32_t)image.size(), arena.data(), bytes - 8, &e));
+  char text[200];
+  kvfpga_describe(&e, text, sizeof text);
+  snprintf(message, sizeof message, "a small arena: %s", text);
+  TEST_ASSERT_EQUAL_INT32_MESSAGE(KVFPGA_E_ARENA, e.code, message);
+  TEST_ASSERT_NOT_NULL_MESSAGE(strstr(text, "needs"), message);
+  kvfpga* f = kvfpga_open(image.data(), (uint32_t)image.size(), arena.data(), bytes, &e);
+  TEST_ASSERT_NOT_NULL(f);
+  uint32_t one = 1;
+  TEST_ASSERT_EQUAL_INT32(KVFPGA_E_DIRECTION, kvfpga_set_input(f, 2, &one, 1, &e));
+  kvfpga_describe(&e, text, sizeof text);
+  TEST_ASSERT_NOT_NULL_MESSAGE(strstr(text, "port 2 is an output"), text);
+  TEST_ASSERT_EQUAL_INT32(KVFPGA_E_PORT, kvfpga_set_input(f, 7, &one, 1, &e));
+  kvfpga_describe(&e, text, sizeof text);
+  TEST_ASSERT_NOT_NULL_MESSAGE(strstr(text, "port 7 does not exist: the design has 3 ports"), text);
+}
+
+}  // namespace
+
+void setUp() {}
+void tearDown() {}
+
+int main(int, char**) {
+  UNITY_BEGIN();
+  RUN_TEST(test_crc32_is_zlibs);
+  RUN_TEST(test_arithmetic_wraps_at_its_width_also_across_words);
+  RUN_TEST(test_division_truncates_or_floors_and_by_zero_is_zero);
+  RUN_TEST(test_comparisons_and_reductions_give_one_bit);
+  RUN_TEST(test_shifts_fill_and_saturate);
+  RUN_TEST(test_select_reads_a_slice_and_zero_outside);
+  RUN_TEST(test_copy_ext_and_mux_move_bits);
+  RUN_TEST(test_flip_flops_sample_together_on_their_edge);
+  RUN_TEST(test_asynchronous_reset_wins_over_the_clock);
+  RUN_TEST(test_latch_follows_while_enabled_and_holds_after);
+  RUN_TEST(test_ripple_clocks_settle_in_one_call);
+  RUN_TEST(test_a_latch_feeding_itself_inverted_is_an_oscillation);
+  RUN_TEST(test_memory_writes_on_the_edge_by_enable_mask_and_reads_at_once);
+  RUN_TEST(test_damaged_or_foreign_images_are_refused_with_their_cause);
+  RUN_TEST(test_bad_elements_are_refused_naming_the_element_and_field);
+  RUN_TEST(test_arena_and_ports_are_checked_at_use);
+  return UNITY_END();
+}
