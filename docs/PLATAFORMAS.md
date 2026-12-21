@@ -8,8 +8,8 @@ el sistema.
 ## Tabla
 | Sistema | USB | Wi-Fi (red del lugar) | Red propia de la placa | Clave de emparejamiento |
 |---|---|---|---|---|
-| **Linux** (Debian 13, Raspberry Pi 5, el homelab) | Probado: HIL completo | Probado: HIL completo | Probado: `Category=HardwareAp` con NetworkManager | Secret Service (`secret-tool`); sin él, `--key-stdin` |
-| **macOS** (27.2, Mac M1) | Sin probar con la placa (la placa vive en el homelab); el código es el mismo de Linux | Probado: `find`, `hello`, corridas de 4 Hz a 10 kHz | Sin probar | Llavero, probado |
+| **Linux** (Debian 13, Raspberry Pi 5, el homelab) | Probado: HIL completo, con la FPGA en la placa (HW-E5) | Probado: HIL completo, con la FPGA cargada por Wi-Fi firmado | Probado: `Category=HardwareAp` con NetworkManager | Secret Service (`secret-tool`); sin él, `--key-stdin` |
+| **macOS** (27.2, Mac M1) | Sin probar con la placa (la placa vive en el homelab); el código es el mismo de Linux | Probado: `find`, `hello`, corridas de 4 Hz a 10 kHz; la FPGA de la placa (`fpga load/speed/erase` y la prueba 9 de HW-E5) | Sin probar | Llavero, probado |
 | **Windows** | Sin probar (no hay equipo) | Sin probar | Sin probar | Credential Manager, sin probar |
 | **Android, iOS/iPadOS** | Fuera de esta etapa (I-USB-móvil) | Por la integración con la App | Por la integración con la App | `SecureStorage` de MAUI, por la integración |
 
