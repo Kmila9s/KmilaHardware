@@ -160,3 +160,30 @@ en `docs/mediciones/2026-12-18-*.txt`. Todas las corridas son por Wi-Fi con cada
   Mac: 2 kHz → 188 Hz y 10 kHz → 693 Hz.
 - **mDNS:** cuatro consultas en los 2 s de búsqueda. Con dos, en momentos de mucho tráfico la Pi no vio la placa en una
   de cada cuatro búsquedas (29 de 40); la Mac la vio 20 de 20.
+
+## FPGA virtual (HW-E4, 2026-12-20)
+El núcleo `kvfpga` corre la red sintetizada (GHDL + yosys, `conformance/kvfpga/bench`) en vez de simular el VHDL. Se
+mide contra el intérprete de Kmila (HW0) **en los mismos diseños**: los casos de la bench con red y con una entrada
+de un bit con nombre de reloj (la regla de `ClockPortPolicy`, la misma en los dos lados).
+
+### Método
+- `tools/fpga-bench.sh "<kmila-board>" 2 1000000 <salida.tsv>`, por caso:
+  - el núcleo: `kmila-board fpga sim --kbit … --cycles 1000000 --every 0` (el `.kbit` se compila antes, fuera del
+    tiempo), con el reloj subiendo y bajando: dos asentamientos por ciclo, sin escribir en la consola;
+  - el intérprete: `kmila-board bench --design … --entity … --seconds 2` (como en HW0: flancos de subida por segundo
+    en la velocidad libre del modo visual, con el arranque del JIT).
+- `core_over_interpreter` es la razón entre los dos, por caso. Datos crudos: `docs/mediciones/2026-12-20-fpga-*.tsv`.
+- Los 65 casos sin reloj (combinacionales) quedan fuera; el script los nombra.
+
+### Resultados
+| Máquina | Núcleo, ciclos/s (mediana · p10 · mín · máx) | Intérprete, Hz (mediana) | Núcleo / intérprete (mediana · p10 · mín) |
+|---|---|---|---|
+| Mac M1, 8 GB, **carga 4–8** (otras sesiones) | 5 455 415 · 3 056 031 · 1 618 289 · 10 463 863 | 84 918 | 70× · 38× · 29× |
+
+- 67 diseños, ninguno falló. El más lento en el núcleo es `116-7seg-mux` (1,6 M ciclos/s: un divisor de 17 bits y
+  un multiplexado de displays); la razón más baja, `103-dff-qbar` (29×), y la más alta, `109-cnt9-marq` (234×).
+- La revisión de E4.8 aceleró el núcleo de 2 a 4 veces (`116-7seg-mux` daba 0,47 M ciclos/s): la primera vuelta de
+  cada asentamiento ya no reevalúa la lógica cuando solo cambió el reloj, las extensiones de constantes se hacen al
+  compilar y el envoltorio de .NET no asigna memoria por ciclo.
+- Para M-FPGA-placa (HW-E5): con millones de ciclos por segundo en la PC, el límite en la ESP32 será su CPU, no el
+  formato; se mide en E5.4.

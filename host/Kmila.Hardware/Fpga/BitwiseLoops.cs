@@ -32,6 +32,7 @@ internal static class BitwiseLoops
     {
         var comb = cells.Where(combinational).ToList();
         var driver = new Dictionary<int, int>();
+        // A cell without Y drives nothing here; the compiler refuses it right after, saying which (NetCell.Pin).
         for (int i = 0; i < comb.Count; i++)
             foreach (var b in comb[i].Connections.GetValueOrDefault("Y") ?? [])
                 if (!b.IsConstant) driver[b.Value] = i;
