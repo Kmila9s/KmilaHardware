@@ -2,6 +2,7 @@ using System.Globalization;
 using Kmila.Hardware.Boards;
 using Kmila.Hardware.Bridge;
 using Kmila.Hardware.Fpga;
+using Kmila.Hardware.Protocol;
 using Kmila.Hardware.Secrets;
 using Kmila.Hardware.Transport;
 
@@ -34,14 +35,32 @@ public static class Program
           kmila-board wifi pair --port P [--name PC] [--via "ssh HOST kmila-board"] [--key-stdin]
                                                                 empareja esta PC con la placa (la clave, al llavero)
           kmila-board wifi unpair --port P (--name PC | --all)  olvida una PC o todas
-          kmila-board fpga build --netlist F.json[.gz] [--top T] [--watches] --out F.kbit
-                                                                compila la red de yosys a un «bitstream Kmila»
+          kmila-board fpga build --netlist F.json[.gz] [--top T] [--watches] [--map M.json [--boards DIR]] --out F.kbit
+                                                                compila la red de yosys a un «bitstream Kmila»; con
+                                                                --map, para la placa del mapa (sus pines; LED y BOOT
+                                                                por nombre)
           kmila-board fpga sim (--kbit F.kbit | --netlist F.json[.gz] [--top T]) --trace T.trace[.gz]
                                                                 la FPGA virtual con las entradas del testbench, contra GHDL
           kmila-board fpga sim (--kbit F.kbit | --netlist F.json[.gz] [--top T]) [--cycles N] [--clock C]
                           [--set PUERTO=VALOR …] [--every K]   la FPGA virtual con el reloj C (sin la opción: la primera
                                                                 entrada de un bit con nombre de reloj, como en bench) N ciclos; las
                                                                 salidas tras cada K flancos (0: solo la velocidad)
+          kmila-board fpga load (--port P | --board B) --kbit F.kbit
+                                                                guarda el .kbit en la flash de la placa
+          kmila-board fpga run (--port P | --board B) (--hz F | --fastest | --free) [--kbit F.kbit] [--clock C]
+                          [--cycles N] [--map M.json] [--autorun]
+                                                                la placa corre su .kbit sola: con su temporizador, lo más
+                                                                rápido o sin reloj; --autorun, también al encender
+          kmila-board fpga stop|status|erase (--port P | --board B) [--kbit F.kbit]
+                                                                detenerla (sus pines a entrada), su estado, o borrar el .kbit
+          kmila-board fpga watch (--port P | --board B) --kbit F.kbit [--signal S,…] [--count N] [--every MS]
+                                                                los valores del diseño en la placa (variante debug): sus
+                                                                puertos y watches, y GPIOn, el pad de uno de sus pines
+          kmila-board fpga autorun (--port P | --board B) (--off | --hz F … como run)
+                                                                correr o no el .kbit al encender la placa
+          kmila-board fpga speed (--port P | --board B) --kbit F.kbit [--clock C] [--seconds S] [--pings N]
+                                                                ciclos/s del .kbit guardado, lo más rápido (y lo detiene);
+                                                                con --pings, la ida y vuelta sin y con la FPGA corriendo
 
         --board: dónde está la placa. Un puerto serie (/dev/ttyUSB0, COM3), su nombre (kmila-a1b2c3 o
           kmila-a1b2c3.local, como lo muestran find y wifi status) o tcp:DIRECCIÓN[:PUERTO]. Por Wi-Fi la PC se
@@ -90,7 +109,7 @@ public static class Program
             if (args[0] == "wifi")
                 return await WifiCommands.RunAsync(args.ElementAtOrDefault(1), Options.Parse(args.Skip(2)), cts.Token);
             if (args[0] == "fpga")
-                return FpgaCommands.Run(args.ElementAtOrDefault(1), Options.Parse(args.Skip(2)));
+                return await FpgaCommands.RunAsync(args.ElementAtOrDefault(1), Options.Parse(args.Skip(2)), cts.Token);
             var options = Options.Parse(args.Skip(1));
             return args[0] switch
             {
@@ -148,12 +167,16 @@ public static class Program
 
     private static async Task<int> HelloAsync(Options o, CancellationToken ct)
     {
-        await using var board = await o.ConnectAsync(ct);
+        var logs = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        await using var board = await o.ConnectAsync(ct, l => logs.Enqueue(l.Text));
         var hello = board.Hello;
         var rtt = await board.Session.PingAsync(o.Timeout ?? board.Session.Timeout, ct);
         Console.WriteLine($"placa {hello.BoardId}, firmware {hello.Firmware} ({hello.Variant.ToString().ToLowerInvariant()}), " +
                           $"protocolo v{hello.ProtocolVersion}, ida y vuelta {rtt.TotalMilliseconds:0.0} ms");
         Console.WriteLine($"enlace: {Describe(board.Link)}");
+        // The debug variant follows the hello with its LOG: how long it has been up and why it last restarted.
+        foreach (var line in logs)
+            Console.WriteLine($"la placa: {line}");
         return 0;
     }
 
@@ -267,7 +290,7 @@ public sealed class UsageException(string message) : Exception(message);
 internal sealed class Options
 {
     // Options that take no value.
-    private static readonly HashSet<string> FlagNames = new(StringComparer.Ordinal) { "--password-stdin", "--key-stdin", "--all", "--open", "--auto", "--watches" };
+    private static readonly HashSet<string> FlagNames = new(StringComparer.Ordinal) { "--password-stdin", "--key-stdin", "--all", "--open", "--auto", "--watches", "--fastest", "--free", "--off", "--autorun" };
 
     private readonly Dictionary<string, List<string>> _values = new(StringComparer.Ordinal);
     private readonly HashSet<string> _flags = new(StringComparer.Ordinal);
@@ -339,13 +362,14 @@ internal sealed class Options
     }
 
     /// <summary>Opens the board of --board/--port for a run: negotiated USB, or Wi-Fi with this PC's key.</summary>
-    public Task<ConnectedBoard> ConnectAsync(CancellationToken ct) =>
+    public Task<ConnectedBoard> ConnectAsync(CancellationToken ct, Action<BoardLog>? onLog = null) =>
         BoardConnector.ConnectAsync(Address(), new ConnectOptions
         {
             Timeout = Timeout,
             ForcedBaud = Int("--baud"),
             Key = Flag("--key-stdin") ? WifiCommands.ReadKeyFromStdin() : null,
             Secrets = SecretStores.ForThisSystem(),
+            OnLog = onLog,
         }, ct);
 
     /// <summary>--boards, else the repo's boards/ next to the tool or above the working directory.</summary>

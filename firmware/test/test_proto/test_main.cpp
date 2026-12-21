@@ -5,65 +5,16 @@
 #include <string.h>
 #include <unity.h>
 
+#include "../conformance.h"
 #include "kmila_proto.h"
 
 using namespace kmila;
+using conformance::Vector;
+using conformance::load_vectors;
+using conformance::vector_count;
+using conformance::vectors;
 
 namespace {
-
-struct Vector {
-  char name[64];
-  uint8_t payload[kMaxRaw];
-  size_t payload_len;
-  uint16_t crc;
-  uint8_t wire[kMaxWire];
-  size_t wire_len;
-};
-
-Vector vectors[64];
-int vector_count = 0;
-
-size_t parse_hex(const char* s, uint8_t* out) {
-  size_t n = 0;
-  while (s[0] && s[1] && s[0] != ' ' && s[0] != '|') {
-    char byte[3] = {s[0], s[1], 0};
-    out[n++] = static_cast<uint8_t>(strtoul(byte, nullptr, 16));
-    s += 2;
-  }
-  return n;
-}
-
-const char* field(char* line, int index) {
-  char* p = line;
-  for (int i = 0; i < index; i++) {
-    p = strchr(p, '|');
-    if (!p) return nullptr;
-    p++;
-  }
-  while (*p == ' ') p++;
-  return p;
-}
-
-void load_vectors() {
-  const char* path = getenv("KMILA_CONFORMANCE");
-  if (!path) path = "../conformance/frames.txt";
-  FILE* file = fopen(path, "r");
-  if (!file) {
-    char message[256];
-    snprintf(message, sizeof message, "cannot open %s (run from firmware/ or set KMILA_CONFORMANCE)", path);
-    TEST_FAIL_MESSAGE(message);
-  }
-  static char line[2048];
-  while (fgets(line, sizeof line, file) && vector_count < 64) {
-    if (line[0] == '#' || line[0] == '\n') continue;
-    Vector& v = vectors[vector_count++];
-    sscanf(line, "%63s", v.name);
-    v.payload_len = parse_hex(field(line, 1), v.payload);
-    v.crc = static_cast<uint16_t>(strtoul(field(line, 2), nullptr, 16));
-    v.wire_len = parse_hex(field(line, 3), v.wire);
-  }
-  fclose(file);
-}
 
 void test_vectors_loaded() {
   char message[96];

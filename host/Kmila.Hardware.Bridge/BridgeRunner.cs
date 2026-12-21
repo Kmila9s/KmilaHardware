@@ -93,11 +93,11 @@ public sealed class BridgeRunner
         _board = board;
         _options = options ?? new BridgeOptions();
         // The clock a run uses is the options' (kmila-board passes the map's, or the one --clock chose).
-        _map = map with { Clock = _options.Clock };
+        _map = map.ForBoard(board) with { Clock = _options.Clock };
         if (_options.Clock is not null && _options.TickDelayMs is not null)
             throw new BridgeException("a tick delay and the board clock exclude each other: with the board clock the board sets the pace.");
         EnsureUsable(design, board, _map);
-        foreach (var b in map.Bindings)
+        foreach (var b in _map.Bindings)
         {
             byte pin = (byte)board.Pin(b.Pin)!.Number;
             if (b.Dir == BindingDirection.Out)

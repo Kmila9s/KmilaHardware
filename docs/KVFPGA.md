@@ -84,6 +84,24 @@ yosys deja como un solo `$xor` de 3 bits. Antes de ordenar, `BitwiseLoops` busca
 combinacionales que se alcanzan entre sí (Tarjan) y parte por bit las celdas bit a bit del grupo (`$not $pos $and $or
 $xor $xnor $mux` de más de un bit). Si el lazo sigue, es real y se rechaza nombrando el bit de cada celda.
 
+### En la placa (HW-E5, `firmware/lib/kmila_fpga` y `firmware/src/fpga.cpp`)
+- **El mismo núcleo** que en la PC (`lib_deps = symlink://../core`): la placa y `NativeFpga` dan los mismos valores
+  ciclo a ciclo (`Esp32FpgaHardwareTests` lo comprueba con el LFSR de la bench a 1, 7, 1 000 y 10 000 ciclos).
+- **Una tarea propia en el núcleo 1** (prioridad 2) corre el diseño; el protocolo, el Wi-Fi y el reloj del puente
+  siguen en su sitio. Lo más rápido, corre rebanadas de 4 ms y cede un tick, así que el bucle del firmware (USB y
+  sesión por Wi-Fi) sigue respondiendo.
+- **El reloj:**
+  - con el temporizador de la placa (`esp_timer`), cada medio periodo es un flanco;
+  - lo más rápido, sin esperas;
+  - libre, sin reloj: solo se asienta cuando cambia una entrada.
+- **Entradas y salidas:**
+  - en cada flanco (y, entre flancos, cada tick) se leen los pines de entrada del `.kbit`, con su antirrebote y su
+    polaridad;
+  - un cambio se asienta enseguida: un reset asíncrono actúa sin esperar flanco;
+  - después de cada asentamiento se escriben las salidas que cambiaron.
+- **Arranque:** cada corrida empieza desde el encendido del diseño (`kvfpga_reset`). Las salidas reciben su nivel
+  antes de volverse salidas, así que un pin no pasa por un valor que el diseño no dio.
+
 ## Formato `.kbit` v1
 Todo en little-endian; cada sección empieza alineada a 4 bytes.
 
@@ -121,12 +139,30 @@ Todo en little-endian; cada sección empieza alineada a 4 bytes.
 | Puertos | P × 16 B | `vector, dirección (0 entrada, 1 salida), nombre_off, nombre_len` |
 | Watches | K × 12 B | `vector, nombre_off, nombre_len`: señales internas a la vista (el firmware debug) |
 | Nombres | NB B | UTF-8, sin terminador, rellenado con ceros hasta múltiplo de 4 |
-| Pines | PN × 16 B | `puerto, bit, gpio, banderas` (bit 0 activo en bajo); solo en un `.kbit` para una placa |
+| Pines | PN × 16 B | `puerto, bit, gpio, banderas` (bit 0 activo en bajo, bit 1 pull-up, bit 2 pull-down); solo en un `.kbit` para una placa |
 
 Banderas de un registro: bit 0 = flanco de subida (en un latch: transparente con el disparo en 1); bit 1 = tiene reset
 asíncrono; bit 2 = reset activo en alto; bit 3 = es un latch (el disparo es su enable, por nivel).
 
 La imagen se lee en su lugar: debe estar alineada a 4 bytes, y el arena que da quien llama, a 8.
+
+### Pines de placa (`fpga build --map`, HW-E5)
+- **El mapa es el del puente** (`maps/*.json`), revisado por el mismo `PinMap.Validate`: cada enlace se vuelve un pin.
+  - Lo hace `BoardLink` en `host/Kmila.Hardware/Fpga`.
+  - Un reloj que llega por un pin (`"source": "pin"`) es un pin de entrada más; el flanco de bajada se guarda como
+    activo en bajo.
+  - Un reloj por temporizador no es un pin: lo genera la placa con `FPGA_RUN`.
+- **El bit de un puerto cuenta desde el menos significativo**, como en la red: `cout[0]` es el bit de la derecha de un
+  vector de VHDL. GHDL normaliza los rangos al sintetizar, así que `(1 to 4)` también cuenta desde la derecha.
+- **Partes de la placa por nombre** (D-HW29): `"pin": "LED"` o `"BOOT"`, en el puente y en la FPGA.
+  - El nombre viene de `onboard` del modelo de tarjeta, con la polaridad de la parte: el `1` es el LED encendido o el
+    botón apretado, y `activeLow` lo invierte.
+- **Lo que la FPGA de la placa no hace:**
+  - **displays que barre el puente:** el diseño maneja sus segmentos y dígitos como salidas;
+  - **el eco del reloj:** se liga una salida del diseño a ese pin.
+- **La FPGA solo toca los pines de su `.kbit`** (D-HW29). Una entrada sin pin queda en 0, y `fpga build` las nombra.
+- **El firmware revisa cada pin otra vez al cargar:** que exista, que no esté reservado y que sirva para su dirección
+  (problema 10 de `FPGA_STATUS_REPLY`).
 
 ### Instrucciones
 Los operandos `y`, `a`, `b` y `c` son índices de vector. Salvo que se diga otra cosa, `a`, `b` e `y` tienen el mismo

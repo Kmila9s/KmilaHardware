@@ -31,6 +31,12 @@ public sealed record ConnectOptions
     /// <summary>Wi-Fi: where this PC keeps its keys, by board name.</summary>
     public ISecretStore? Secrets { get; init; }
 
+    /// <summary>
+    /// The board's LOG messages (debug variant), from before the hello: its own LOG (how long the board has been up, why
+    /// it last restarted, the restarts nobody asked for) follows the hello's reply.
+    /// </summary>
+    public Action<BoardLog>? OnLog { get; init; }
+
     /// <summary>How long to wait for mDNS answers when a name or an address must be resolved.</summary>
     public TimeSpan DiscoveryWait { get; init; } = TimeSpan.FromSeconds(2);
 }
@@ -79,6 +85,7 @@ public static class BoardConnector
         int openAt = options.ForcedBaud ?? SerialLink.DefaultBaud;
         var serial = SerialLink.OpenPort(port, openAt);
         var session = new BoardSession(serial.BaseStream, port);
+        if (options.OnLog is { } onLog) session.Log += onLog;
         try
         {
             BoardHello hello;
@@ -124,6 +131,7 @@ public static class BoardConnector
         var step = options.Timeout ?? BoardSession.WifiTimeout;
         var stream = await TcpLink.OpenAsync(ip, address.Port, where, options.Timeout ?? BoardSession.UsbTimeout, ct).ConfigureAwait(false);
         var session = new BoardSession(stream, where, BoardLinkKind.Tcp);
+        if (options.OnLog is { } onLog) session.Log += onLog;
         try
         {
             var hello = await session.HelloAsync(step, ct).ConfigureAwait(false);

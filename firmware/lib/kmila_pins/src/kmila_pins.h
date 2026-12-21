@@ -1,5 +1,6 @@
-// Which function owns each pin of the board: a CONFIG_PIN binding, the board clock (its source pin or its echo), or a
-// display. A pin has one owner; a function that wants a pin another one holds gets kPinInUse (docs/PROTOCOLO.md).
+// Which function owns each pin of the board: a CONFIG_PIN binding, the board clock (its source pin or its echo), a
+// display, or the FPGA on the board. A pin has one owner; a function that wants a pin another one holds gets kPinInUse
+// (docs/PROTOCOLO.md).
 // Plain logic: tested natively (pio test -e native).
 #pragma once
 #include <stdint.h>
@@ -7,11 +8,22 @@
 
 namespace kmila {
 
+// How the logic reaches the pins (the displays, the FPGA on the board): the pads on the board, a recorder in the tests.
+class PinIo {
+ public:
+  virtual void write(uint8_t pin, uint8_t level) = 0;
+  virtual uint8_t read(uint8_t pin) = 0;
+
+ protected:
+  ~PinIo() = default;
+};
+
 enum PinOwner : uint8_t {
   kOwnerNone = 0,
   kOwnerBinding = 1,  // CONFIG_PIN
   kOwnerClock = 2,    // the clock's source pin or echo pin
   kOwnerDisplay0 = 3, // display n owns kOwnerDisplay0 + n
+  kOwnerFpga = 0x80,  // the FPGA on the board (revision 3): the pins of its .kbit, until FPGA_STOP or FPGA_ERASE
 };
 
 class PinOwners {

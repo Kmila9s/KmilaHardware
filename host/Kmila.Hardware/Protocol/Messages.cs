@@ -31,6 +31,8 @@ public enum BoardFeatures : byte
     AccessPoint = 1 << 5,
     /// <summary>Revision 2: the serial link's baud rate can be switched with SET_BAUD.</summary>
     BaudSwitch = 1 << 6,
+    /// <summary>Revision 3: the board keeps a bitstream and runs it itself (virtual FPGA).</summary>
+    Fpga = 1 << 7,
 }
 
 /// <summary>How the board's session stands when it answers a hello (revision 2).</summary>
@@ -47,6 +49,13 @@ public enum BoardLinkState : byte
 }
 
 /// <summary>The capabilities of a revision-1 board: features, timer range in millihertz, display limits.</summary>
+public static partial class Messages
+{
+    /// <summary>The replies that answer an order by carrying its seq (the others are an ACK, or come on their own).</summary>
+    public static bool AnswersBySeq(MessageType type) =>
+        type is MessageType.WifiScanReply or MessageType.WifiStatusReply or MessageType.FpgaStatusReply or MessageType.FpgaWatchReply;
+}
+
 public sealed record BoardCapabilities(BoardFeatures Features, uint MinMilliHz, uint MaxMilliHz, byte MaxDisplays, byte MaxDigits)
 {
     /// <summary>A firmware without capabilities (revision 0, firmware 0.1): only pins.</summary>
@@ -387,6 +396,11 @@ public static partial class Messages
         AckStatus.WifiBadConfig => "the board cannot use those Wi-Fi settings (network name 1–32 bytes, password empty or 8–63 characters, " +
             "own-network password 8–63, name of letters, digits and '-')",
         AckStatus.PairingFull => "the board already remembers 4 PCs: unpair one first (kmila-board wifi unpair --port … --name …)",
+        AckStatus.FpgaRunning => "the board is running its FPGA: stop it first (kmila-board fpga stop), or wait until it ends; while it runs, the bridge's pin, clock and display orders are refused",
+        AckStatus.BitstreamBad => "the board refused the bitstream (chunk order, CRC32, the core's checks or its pins); the board's FPGA status says which",
+        AckStatus.BitstreamTooBig => "the bitstream does not fit in the board's flash, or its design in the board's RAM; the board's FPGA status says how much it needs and has",
+        AckStatus.FpgaEmpty => "the board has no design to run or read: load one (kmila-board fpga load) and run it (kmila-board fpga run)",
+        AckStatus.FpgaStorage => "the board's flash failed writing or reading the bitstream; the board's FPGA status says how many bytes went through (load it again; if it repeats, erase it with kmila-board fpga erase)",
         _ => $"unknown status {(byte)status} (firmware newer than this host?)",
     };
 

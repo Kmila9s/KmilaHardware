@@ -14,12 +14,14 @@ CASES="${CASES:-$HERE/../SimulatorBench/Cases}"
 BENCH="$HERE/conformance/kvfpga/bench"
 # shellcheck source=tools/idle.sh
 . "$HERE/tools/idle.sh"
+# shellcheck source=tools/fpga-cases.sh
+. "$HERE/tools/fpga-cases.sh"
 [ -d "$CASES" ] || { echo "fpga-bench: no bench cases at $CASES (set CASES)." >&2; exit 2; }
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 printf 'case\tentity\tclock\tinterpreter_hz\tcore_cycles_per_s\tcore_over_interpreter\tload1\tstate\n' > "$OUT"
-awk -F'\t' 'NR > 2 && $3 == "ok" { print $1 }' "$BENCH/index.tsv" |
+fpga_cases |
 while read -r c; do
   variant="$CASES/$c/variants/vhdl"
   # One read of the variant: the entity on the first line, then its sources (a loop, not mapfile: macOS has bash 3).
@@ -27,16 +29,12 @@ while read -r c; do
   while read -r line; do
     if [ -z "$entity" ]; then entity=$line; else designs+=(--design "$variant/reference/$line"); fi
   done < <(python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); print(v["entity"]); print("\n".join(v["sources"]))' "$variant/variant.json")
-  # Compiled once; a design without an input named like a clock (combinational, or a clock under another name) has
-  # no cycles to compare, and kmila-board says so before running, so this needs no idle machine.
+  # Compiled once, before waiting for an idle machine (which only the measurements need).
   kbit="$WORK/$c.kbit"
-  build=$($KB fpga build --netlist "$BENCH/$c.json.gz" --out "$kbit" 2>&1) || {
-    printf '%s\t%s\tERROR\t%s\t\t\t-\t-\n' "$c" "$entity" "$(head -1 <<<"$build" | tr '\t' ' ')" >> "$OUT"; continue; }
-  probe=$($KB fpga sim --kbit "$kbit" --cycles 1 --every 0 2>&1 >/dev/null)
-  case "$probe" in
-    *"named like a clock"*) echo "fpga-bench: $c: no input named like a clock, left out" >&2; continue ;;
-    *"cycles/s"*) ;;
-    *) printf '%s\t%s\tERROR\t%s\t\t\t-\t-\n' "$c" "$entity" "$(head -1 <<<"$probe" | tr '\t' ' ')" >> "$OUT"; continue ;;
+  err=$(fpga_case_kbit "$c" "$kbit")
+  case $? in
+    2) continue ;;
+    1) printf '%s\t%s\tERROR\t%s\t\t\t-\t-\n' "$c" "$entity" "$err" >> "$OUT"; continue ;;
   esac
   state=$(wait_idle)
   load=$(load1)

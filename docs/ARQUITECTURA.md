@@ -7,9 +7,29 @@ plataformas, D-HW16–D-HW22, en `PLAN_2026-12-14_hw_E3_wifi_y_multiplataforma.m
 ## Tres modos
 - **M-Puente (E1):** Kmila ejecuta el diseño con su motor; la placa es sus manos, ojos y cuerpo. El firmware de puente
   es genérico: no guarda ningún diseño; si la placa se apaga, no queda programa.
-- **M-FPGA-placa (futuro):** Kmila genera su propio bitstream y lo carga en la placa; persiste al apagarla y corre
-  independiente de Kmila.
-- **M-FPGA-Kmila (futuro):** el mismo núcleo emulado dentro de Kmila, sin hardware adicional.
+- **M-FPGA-placa (HW-E5):** Kmila compila su propio bitstream (`.kbit`) y lo carga en la placa; persiste al apagarla
+  y corre independiente de Kmila (`docs/PROTOCOLO.md`, «FPGA en la placa»).
+- **M-FPGA-Kmila (HW-E4):** el mismo núcleo `kvfpga` dentro de Kmila, sin hardware adicional (`docs/KVFPGA.md`).
+
+## Lo que Kmila usa de la placa (D-HW29: Kmila no secuestra la placa)
+Kmila usa lo mínimo para cargar y depurar; todo lo demás es del diseño del usuario: pines, LEDs, botones, radio,
+temporizadores, PWM y ADC. Lo que Kmila use se declara aquí y, si es un pin, en `reserved` del modelo de tarjeta.
+
+| Recurso (ESP32 DevKit) | Para qué lo usa Kmila | Cuándo |
+|---|---|---|
+| UART0 (GPIO1/GPIO3) | El USB serie del protocolo | Siempre (reservados en `boards/esp32-devkitc.json`) |
+| Wi-Fi (estación o red propia), puerto TCP 7269 y mDNS | La sesión por Wi-Fi | Solo si el usuario la configuró (`wifi join`/`wifi ap`) |
+| NVS (espacio `kmila`) | La red, su contraseña, el nombre de la placa y las PCs emparejadas; los reinicios que nadie pidió (fallo, watchdog, caída de voltaje) y la causa del último, que el LOG del saludo dice (`kmila-board hello`) | Desde que se configura el Wi-Fi; los reinicios, desde el primero |
+| Partición `spiffs` de fábrica (LittleFS) | El `.kbit` guardado y su arranque automático (D-HW27) | Desde la primera carga |
+| Un temporizador de `esp_timer` | El reloj de la placa del puente | Mientras corre |
+| Un temporizador de hardware (GPTimer, con su interrupción en el núcleo 1) y una tarea en el núcleo 1 | El reloj y la corrida de la FPGA de la placa: no dependen de la tarea de `esp_timer` del núcleo 0, que comparten el Wi-Fi y mDNS | El temporizador, mientras corre con reloj de la placa; la tarea, desde la primera corrida |
+| RAM: el `.kbit` y su arena | El diseño abierto | Mientras hay un diseño abierto |
+
+- **El firmware no usa ningún LED ni pin por su cuenta.** El LED de la placa (GPIO2) y BOOT (GPIO0) son del diseño, y
+  un mapa los nombra `LED` y `BOOT`.
+- **Terminar una sesión no detiene ni suelta los pines del diseño que corre en la placa.** Solo `FPGA_STOP` y
+  `FPGA_ERASE` lo hacen.
+- **Lo que sigue (V8, HW-E6):** la radio también para el diseño, con bloques de la placa como componentes HDL.
 
 ## Variantes de firmware
 - **debug:** bus de depuración propio (mensajes `LOG` y `STATS`, eco de cada orden); más didáctico; cuesta tiempo de
@@ -35,7 +55,9 @@ La variante se compila con `-DKMILA_VARIANT_DEBUG=1` o `-DKMILA_VARIANT_DEBUG=0`
 | Descubrimiento | `Discovery/MdnsBrowser` (lector mDNS propio, sin dependencias ni `nss-mdns`) |
 | Dónde se guarda la clave de la PC | `Secrets/`, elegido en un solo punto (`SecretStores.ForThisSystem()`) |
 | Patrones de 7 segmentos (hex/dec) | `SevenSegPatterns` de Kmila (reuso, sin copia) |
-| Núcleo de FPGA virtual (futuro) | `core/` en C/C++: firmware, librería nativa de Kmila y Wasm |
+| Núcleo de FPGA virtual | `core/` en C/C++ (`kvfpga`): el mismo código en el firmware (`lib_deps = symlink://../core`) y en la librería nativa de la PC (`NativeFpga`) |
+| La FPGA en la placa: carga por trozos, corrida, pines del `.kbit`, watches, estado, arranque automático | `firmware/lib/kmila_fpga` (lógica pura, con pruebas nativas); `firmware/src/fpga.cpp` solo pone la flash (LittleFS), la tarea del núcleo 1, el temporizador y los pads; en la PC, `BoardSession.Fpga` y `kmila-board fpga` |
+| Pines del `.kbit` (mapa → sección «Pines») | `Fpga/BoardLink` sobre `PinMap`, `PinMapValidator` y `BoardModel` (los mismos del puente) |
 
 ## Flujo de M-Puente
 ```

@@ -10,19 +10,10 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "kmila_pins.h"
 #include "kmila_proto.h"
 
 namespace kmila {
-
-// How the logic reaches the pins: digitalWrite and a read of the pad on the board, a recorder in the tests.
-class PinIo {
- public:
-  virtual void write(uint8_t pin, uint8_t level) = 0;
-  virtual uint8_t read(uint8_t pin) = 0;
-
- protected:
-  ~PinIo() = default;
-};
 
 struct DisplayWiring {
   uint8_t digits;          // 1..kMaxDigits

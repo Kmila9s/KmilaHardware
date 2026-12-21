@@ -306,27 +306,27 @@ struct Checker {
 
   // A vector index of field `field`.
   int32_t vector(uint32_t field, uint32_t v) const {
-    return v < l.h->vectors ? KVFPGA_OK : fail(e, KVFPGA_E_OPERAND, kind, index, field, l.h->vectors, v, op);
+    return v < l.h->vectors ? int32_t(KVFPGA_OK) : fail(e, KVFPGA_E_OPERAND, kind, index, field, l.h->vectors, v, op);
   }
   int32_t vector_width(uint32_t field, uint32_t v, uint32_t expected) const {
     int32_t s = vector(field, v);
     if (s) return s;
-    return width(v) == expected ? KVFPGA_OK : fail(e, KVFPGA_E_WIDTH, kind, index, field, expected, width(v), op);
+    return width(v) == expected ? int32_t(KVFPGA_OK) : fail(e, KVFPGA_E_WIDTH, kind, index, field, expected, width(v), op);
   }
   int32_t bit(uint32_t field, uint32_t v, uint32_t b) const {
     int32_t s = vector(field, v);
     if (s) return s;
-    return b < width(v) ? KVFPGA_OK : fail(e, KVFPGA_E_BITFIELD, kind, index, field, width(v), b, op);
+    return b < width(v) ? int32_t(KVFPGA_OK) : fail(e, KVFPGA_E_BITFIELD, kind, index, field, width(v), b, op);
   }
   // y must not share words with an operand (the core writes y while it reads them).
   int32_t apart(uint32_t y, uint32_t field, uint32_t v) const {
     uint32_t y0 = l.vec[y].word, y1 = y0 + words_of(width(y));
     uint32_t v0 = l.vec[v].word, v1 = v0 + words_of(width(v));
-    return (y1 <= v0 || v1 <= y0) ? KVFPGA_OK : fail(e, KVFPGA_E_OVERLAP, kind, index, field, 0, v, op);
+    return (y1 <= v0 || v1 <= y0) ? int32_t(KVFPGA_OK) : fail(e, KVFPGA_E_OVERLAP, kind, index, field, 0, v, op);
   }
   int32_t name(uint32_t off, uint32_t len) const {
     uint64_t end = (uint64_t)off + len;
-    return end <= l.h->name_bytes ? KVFPGA_OK
+    return end <= l.h->name_bytes ? int32_t(KVFPGA_OK)
                                   : fail(e, KVFPGA_E_NAME, kind, index, KVFPGA_FIELD_NONE, l.h->name_bytes, clamp32(end));
   }
 };
@@ -857,6 +857,20 @@ int32_t kvfpga_watch(const kvfpga* f, uint32_t index, kvfpga_signal_info* info) 
   if (index >= f->l.h->watches) return KVFPGA_E_OPERAND;
   const Watch& w = f->l.watches[index];
   return fill_info(f, w.vector, 2, w.name_off, w.name_len, info);
+}
+
+uint32_t kvfpga_pin_count(const kvfpga* f) { return f->l.h->pins; }
+
+int32_t kvfpga_pin(const kvfpga* f, uint32_t index, kvfpga_pin_info* info) {
+  if (index >= f->l.h->pins) return KVFPGA_E_OPERAND;
+  const Pin& p = f->l.pins[index];
+  if (info) {
+    info->port = p.port;
+    info->bit = p.bit;
+    info->gpio = p.gpio;
+    info->flags = p.flags;
+  }
+  return KVFPGA_OK;
 }
 
 int32_t kvfpga_set_input(kvfpga* f, uint32_t port, const uint32_t* words, uint32_t word_count, kvfpga_error* error) {

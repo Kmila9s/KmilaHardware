@@ -1,4 +1,4 @@
-# Protocolo Kmila ↔ placa, versión 0 (revisión 2, 2026-12-14)
+# Protocolo Kmila ↔ placa, versión 0 (revisión 3, 2026-12-21)
 
 Transportes:
 - **USB serie:** 8N1; arranca a 115 200 baudios (`KMILA_BAUD` en la placa) y la PC puede subir la velocidad con
@@ -14,8 +14,10 @@ Todo número multibyte va en little-endian.
   segmentos y capacidades en el saludo.
 - **Revisión 2 (2026-12-14, HW-E3):** Wi-Fi (TCP), emparejamiento y sesiones firmadas, red propia de la placa,
   velocidad USB negociada.
+- **Revisión 3 (2026-12-21, HW-E5):** la FPGA virtual en la placa: carga del `.kbit` por trozos, corrida, estado,
+  arranque automático, borrado y watches (debug). Ver «FPGA en la placa».
 
-Las revisiones 1 y 2 son **aditivas**:
+Las revisiones 1, 2 y 3 son **aditivas**:
 - el marco, los tipos y los cuerpos de la revisión 0 no cambian, y sus vectores siguen válidos;
 - el byte de versión del saludo sigue en 0;
 - la placa anuncia en su saludo qué sabe hacer (capacidades). Una placa con firmware 0.1, sin capacidades, sigue
@@ -58,6 +60,15 @@ El byte de versión solo cambia si un cambio deja de ser compatible.
 | 0x13 | `SET_BAUD` | `baudios:u32` | `ACK` (a la velocidad de antes) | 2, solo USB |
 | 0x14 | `WIFI_DROP` | `ms:u32` | `ACK`; la placa deja su red ese tiempo | 2, solo USB, solo debug |
 | 0x15 | `BYE` | — | `ACK`, y la sesión de ese enlace termina (pines a entrada) sin esperar el límite de silencio | 2 |
+| 0x16 | `FPGA_LOAD_BEGIN` | `tamaño:u32, crc32:u32` | `ACK` | 3 |
+| 0x17 | `FPGA_LOAD` | `offset:u32, datos:1–246 bytes` | `ACK` | 3 |
+| 0x18 | `FPGA_LOAD_END` | — | `ACK` (con `OK`, el `.kbit` quedó guardado) | 3 |
+| 0x19 | `FPGA_RUN` | `modo:u8, puerto_reloj:u8, frec_mhz:u32, ciclos:u32` (10 bytes) | `ACK` | 3 |
+| 0x1A | `FPGA_STOP` | — | `ACK` | 3 |
+| 0x1B | `FPGA_STATUS` | — | `FPGA_STATUS_REPLY` | 3 |
+| 0x1C | `FPGA_AUTORUN` | `activo:u8` y, si es 1, los 10 bytes de `FPGA_RUN` | `ACK` | 3 |
+| 0x1D | `FPGA_ERASE` | — | `ACK` | 3 |
+| 0x1E | `FPGA_WATCH` | `n:u8, n × señal:u16` | `FPGA_WATCH_REPLY` | 3, solo debug |
 
 Al configurar un pin como entrada (modos 0–2) la placa responde el `ACK` y enseguida un `INPUT` con su nivel actual,
 para que el diseño arranque con el valor real. Después manda un `INPUT` por cada flanco (con antirrebote de 5 ms en la
@@ -89,8 +100,11 @@ polaridad aplicada por la PC).
 | 0x89 | `WIFI_SCAN_REPLY` | `vistas:u8, n:u8`, luego `n × (rssi:i8, canal:u8, seguridad:u8, len:u8, ssid:len)` | 2 |
 | 0x8A | `WIFI_STATUS_REPLY` | ver «Wi-Fi» | 2 |
 | 0x8B | `AUTH_OK` | `etiqueta_placa:32` | 2 |
+| 0x8C | `FPGA_STATUS_REPLY` | ver «FPGA en la placa» (85 bytes) | 3 |
+| 0x8D | `FPGA_WATCH_REPLY` | ver «FPGA en la placa» — **solo variante debug** | 3 |
 
-Las respuestas `WIFI_SCAN_REPLY`, `WIFI_STATUS_REPLY` y `AUTH_OK` llevan en `seq` el de la orden que contestan.
+Las respuestas `WIFI_SCAN_REPLY`, `WIFI_STATUS_REPLY`, `AUTH_OK`, `FPGA_STATUS_REPLY` y `FPGA_WATCH_REPLY` llevan en
+`seq` el de la orden que contestan.
 `STATS` (debug) agrega en la revisión 2 `firmas_malas:u32, reconexiones:u32` (24 bytes).
 
 `variante`: 0 raw, 1 debug.
@@ -105,7 +119,8 @@ Las respuestas `WIFI_SCAN_REPLY`, `WIFI_STATUS_REPLY` y `AUTH_OK` llevan en `seq
 - Las frecuencias van en milihercios: 0.5 Hz = 500.
   - 4: Wi-Fi (rev. 2);
   - 5: red propia (rev. 2);
-  - 6: `SET_BAUD` (rev. 2).
+  - 6: `SET_BAUD` (rev. 2);
+  - 7: FPGA en la placa (rev. 3).
 - Un `HELLO_REPLY` sin estos 11 bytes (firmware 0.1) no tiene capacidades.
 
 ### Saludo de la revisión 2
@@ -212,7 +227,8 @@ emparejada (solo el nombre).
 saludo con el bit «ocupada» y `ACK BUSY` en todo lo demás. La sesión termina si el dueño cierra el enlace, si pasan 3 s
 sin tramas (15 s por Wi-Fi), si la placa no puede entregarle nada en 15 s, si manda `BYE` o si la placa pierde el Wi-Fi. `WIFI_STATUS` y `WIFI_DROP` por USB se atienden aunque la
 sesión sea de otro enlace (leen o son de prueba). Al terminar: pines a entrada, reloj detenido, displays apagados y la
-velocidad USB de vuelta a la de arranque.
+velocidad USB de vuelta a la de arranque. Lo que termina es lo del puente: una FPGA que corre en la placa
+(revisión 3) sigue corriendo con sus pines (D-HW29, «FPGA en la placa»).
 
 **Velocidad USB (`SET_BAUD`):**
 1. La placa contesta `ACK OK` a la velocidad de antes, vacía su salida y cambia.
@@ -282,6 +298,104 @@ segmento **encendido** (lógico); la placa aplica la polaridad física.
 - Es una vuelta completa del barrido, leída de los pads (niveles eléctricos reales, bit d / bit s), cada ~200 ms.
 - Sirve para comprobar el barrido sin un display conectado y sin nadie junto a la placa.
 
+## FPGA en la placa (rev. 3)
+La placa guarda un `.kbit` (`docs/KVFPGA.md`) en su flash y lo corre sola, sin la PC (M-FPGA-placa, V6). **Kmila no
+secuestra la placa (D-HW29):** la FPGA usa solo los pines de su `.kbit`. Terminar la sesión, `BYE` o `RESET` no la
+detienen ni le quitan sus pines; solo `FPGA_STOP` y `FPGA_ERASE`. Todas las órdenes viajan por USB y por Wi-Fi
+(firmadas) y necesitan sesión.
+
+**Carga:**
+1. `FPGA_LOAD_BEGIN` `tamaño:u32, crc32:u32`: el CRC32 (IEEE 802.3, como zlib) es el del archivo entero.
+2. `FPGA_LOAD` `offset:u32, datos:1–246 bytes`, en orden: cada trozo empieza donde terminó el anterior. La placa
+   contesta un `ACK` por trozo.
+3. `FPGA_LOAD_END`, y la placa comprueba:
+   - el tamaño y el CRC32;
+   - el `.kbit`, con el núcleo (`kvfpga_measure`);
+   - que cada pin del `.kbit` exista en la placa, no esté reservado y sirva para su dirección.
+
+Si todo está bien, reemplaza el `.kbit` guardado; si no, el anterior sigue. Con la FPGA corriendo,
+`FPGA_LOAD_BEGIN` recibe `FPGA_RUNNING`.
+
+**Corrida:** `FPGA_RUN` `modo:u8, puerto_reloj:u8, frec_mhz:u32, ciclos:u32`.
+- **`modo`:**
+  - 0, temporizador: la placa genera el reloj en `puerto_reloj` a `frec_mhz` (el rango del saludo);
+  - 1, lo más rápido: un ciclo tras otro;
+  - 2, libre: sin reloj generado (`puerto_reloj` = 0xFF y `ciclos` = 0). La placa evalúa el diseño continuamente con
+    sus entradas; un reloj que llega por un pin es una entrada más.
+- **`puerto_reloj`:** el índice de un puerto de entrada de 1 bit del `.kbit`. La PC lo elige con la misma regla que
+  `fpga sim` (`ClockPortPolicy`).
+- **`ciclos`:** la FPGA se detiene sola después de tantos ciclos (0: sin límite). Con el modo 1 es la corrida paso a
+  paso de las pruebas.
+- **Pines:** la FPGA toma los de su `.kbit`, las entradas con su pull y las salidas con su polaridad.
+  - Un pin que ya usa el puente (`CONFIG_PIN`, el reloj o un display) da `PIN_IN_USE`.
+  - Mientras corre, `CONFIG_PIN`, `WRITE`, `CLOCK_START` y las órdenes de displays reciben `FPGA_RUNNING`.
+
+**Las demás órdenes:**
+- **`FPGA_STOP`:** detiene la FPGA y devuelve sus pines a entrada. El `.kbit` sigue guardado y los valores quedan
+  para `FPGA_WATCH`.
+- **`FPGA_AUTORUN`** `activo:u8` y, si es 1, los 10 bytes de `FPGA_RUN`: al encender, la placa corre el `.kbit`
+  guardado con esos parámetros, sin sesión.
+  - Queda ligado al CRC32 del `.kbit` guardado: cargar otro lo deja sin efecto hasta volver a darlo (el estado lo dice).
+- **`FPGA_ERASE`:** detiene la FPGA y borra el `.kbit` y el arranque automático; la placa vuelve a ser solo puente.
+
+**Estado:** `FPGA_STATUS` → `FPGA_STATUS_REPLY`, con 85 bytes:
+`estado:u8, tamaño:u32, crc32:u32, ciclos:u64, corrida:10 bytes, autorun:u8, puertos:u16, watches:u16, arena:u32,
+heap_libre:u32, heap_bloque:u32, espacio:u32, problema:u8, esperado:u32, obtenido:u32, error_nucleo:7 × u32`.
+- **`estado`:** 0, vacía (sin `.kbit`); 1, detenida (con `.kbit`); 2, corriendo.
+- **`ciclos`:** los de la corrida actual o de la última; en el modo libre, las veces que cambió una entrada.
+- **`corrida`:** los 10 bytes de `FPGA_RUN` de esa corrida; diez ceros si el diseño aún no ha corrido.
+- **`autorun`:** 0, apagado; 1, para este `.kbit`; 2, dado para otro `.kbit` (sin efecto).
+- **Memoria:**
+  - `arena`: bytes del diseño abierto (0 si no hay);
+  - `heap_libre` y `heap_bloque`: memoria libre y su bloque más grande;
+  - `espacio`: los bytes que caben para un `.kbit` en la flash.
+- **`problema`:** el de la última orden de la FPGA que falló, o el de la corrida que se detuvo sola (también el
+  arranque automático sin sesión). Cada orden nueva de la FPGA, salvo `FPGA_STATUS` y `FPGA_STOP`, empieza sin
+  problema.
+  - La PC lo pide al recibir un `ACK` de error y arma el mensaje.
+  - `error_nucleo` es el `kvfpga_error` cuando lo dio el núcleo: código, sección, índice, campo, operación, esperado y
+    obtenido.
+
+| Problema | Qué pasó | `esperado` / `obtenido` |
+|---|---|---|
+| 0 | Ninguno | |
+| 1 | Trozo fuera de orden | el offset que la placa esperaba / el del trozo |
+| 2 | `FPGA_LOAD` o `FPGA_LOAD_END` sin `FPGA_LOAD_BEGIN` | |
+| 3 | Carga incompleta | el tamaño anunciado / los bytes recibidos |
+| 4 | CRC32 distinto | el anunciado / el calculado |
+| 5 | El núcleo rechazó el `.kbit` | ver `error_nucleo` |
+| 6 | No cabe en la flash | el espacio / el tamaño |
+| 7 | No cabe en la RAM | el bloque libre más grande / los bytes que necesita (imagen + arena) |
+| 8 | La flash falló al escribir o leer | los bytes pedidos / los que se escribieron o leyeron |
+| 9 | No hay `.kbit` guardado | |
+| 10 | Pin no permitido en esta placa | el índice del pin en el `.kbit` / su GPIO |
+| 11 | El puerto de reloj no es una entrada de 1 bit | el número de puertos / el índice dado |
+| 12 | Pin en uso por el puente | el índice del pin en el `.kbit` / su GPIO |
+| 13 | La respuesta de `FPGA_WATCH` no cabe en una trama | 250 / los bytes que haría falta |
+| 14 | El núcleo falló al correr (la FPGA se detuvo) | ver `error_nucleo` (por ejemplo, una oscilación) |
+
+El `ACK` de la orden que falla según el problema:
+
+| Problemas | `ACK` |
+|---|---|
+| 1–5 y 14 | `BITSTREAM_BAD` |
+| 6 y 7 | `BITSTREAM_TOO_BIG` |
+| 8 | `FPGA_STORAGE` |
+| 9 | `FPGA_EMPTY` |
+| 10 | `PIN_NOT_ALLOWED` |
+| 11 y 13 | `BAD_ARGUMENT` |
+| 12 | `PIN_IN_USE` |
+
+**Watches (solo debug):** `FPGA_WATCH` `n:u8, n × señal:u16` → `FPGA_WATCH_REPLY`
+`ciclos:u64, n:u8, n × (señal:u16, palabras:u8, palabras × u32)`.
+- `señal` numera los puertos (0…P−1), después los watches (P…P+K−1) y después los pines del `.kbit` (P+K…P+K+N−1),
+  en su orden.
+  - El valor de un pin es el nivel de su pad, como lo lee la placa: una palabra con el bit 0, 1 = alto, sin la
+    polaridad del pin.
+  - Con él se ve el cableado de punta a punta: por ejemplo, que el LED de la placa sigue la salida del diseño.
+- Todos los valores son del mismo instante, entre dos ciclos.
+- En la variante raw, `NOT_SUPPORTED`; sin un diseño abierto desde el arranque o la última carga, `FPGA_EMPTY`.
+
 ## Estados (`ACK.estado`)
 | Código | Nombre | Significado | Rev. |
 |---|---|---|---|
@@ -304,6 +418,11 @@ segmento **encendido** (lógico); la placa aplica la polaridad física.
 | 16 | `USB_ONLY` | Una orden que solo viaja por USB (Wi-Fi, emparejar, velocidad) | 2 |
 | 17 | `WIFI_BAD_CONFIG` | Ajustes de Wi-Fi que no cumplen las reglas de «Wi-Fi» | 2 |
 | 18 | `PAIRING_FULL` | La placa ya recuerda 4 PCs | 2 |
+| 19 | `FPGA_RUNNING` | La FPGA de la placa está corriendo: `FPGA_STOP` primero (o la orden es del puente) | 3 |
+| 20 | `BITSTREAM_BAD` | El `.kbit` está mal (orden, CRC, núcleo o pines); el detalle, en `FPGA_STATUS_REPLY` | 3 |
+| 21 | `BITSTREAM_TOO_BIG` | El `.kbit` no cabe en la flash o el diseño no cabe en la RAM; el detalle, en el estado | 3 |
+| 22 | `FPGA_EMPTY` | No hay `.kbit` guardado, o ningún diseño abierto para `FPGA_WATCH` | 3 |
+| 23 | `FPGA_STORAGE` | La flash falló al escribir o leer el `.kbit` | 3 |
 
 La PC traduce cada estado a un mensaje claro con la placa, el puerto del diseño, el pin y qué hacer (regla 25).
 

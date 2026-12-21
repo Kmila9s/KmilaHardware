@@ -54,9 +54,18 @@ public sealed record BoardModel
     public required IReadOnlyList<BoardPin> Pins { get; init; }
     public IReadOnlyList<OnboardPart> Onboard { get; init; } = [];
 
-    /// <summary>The pin named <paramref name="name"/> (case-insensitive), or null.</summary>
-    public BoardPin? Pin(string name) =>
-        Pins.FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
+    /// <summary>
+    /// The pin named <paramref name="name"/> (case-insensitive), or the pin of the on-board part of that name (LED,
+    /// BOOT: a map may name the part instead of its GPIO, D-HW29), or null.
+    /// </summary>
+    public BoardPin? Pin(string name) => PinNamed(name) ?? (Part(name) is { } part ? PinNamed(part.Pin) : null);
+
+    // The pin of that very name (case-insensitive), not a part's.
+    private BoardPin? PinNamed(string name) => Pins.FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>The on-board part named <paramref name="name"/> (case-insensitive), or null.</summary>
+    public OnboardPart? Part(string name) =>
+        Onboard.FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>The pin with firmware number <paramref name="number"/>, or null.</summary>
     public BoardPin? PinByNumber(int number) => Pins.FirstOrDefault(p => p.Number == number);
@@ -100,8 +109,10 @@ public sealed record BoardModel
             problems.Add($"pin number {g.Key} appears {g.Count()} times ({string.Join(", ", g.Select(p => p.Name))})");
         foreach (var p in Pins.Where(p => p.Number is < 0 or > 255))
             problems.Add($"pin '{p.Name}' has number {p.Number}; protocol v0 carries 0..255");
-        foreach (var part in Onboard.Where(part => Pin(part.Pin) is null))
+        foreach (var part in Onboard.Where(part => PinNamed(part.Pin) is null))
             problems.Add($"on-board {part.Kind} '{part.Name}' is on pin '{part.Pin}', which the board does not list");
+        foreach (var part in Onboard.Where(part => PinNamed(part.Name) is not null))
+            problems.Add($"on-board {part.Kind} '{part.Name}' has the name of a pin; a map could not tell them apart");
         return problems;
     }
 }

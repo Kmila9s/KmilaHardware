@@ -115,6 +115,8 @@ internal sealed class FakeBoard
     /// <summary>Every level change of every output, in order.</summary>
     public List<(byte Pin, bool High)> History { get; } = [];
     public int Resets { get; private set; }
+    /// <summary>The PINGs answered.</summary>
+    public int Pings { get; private set; }
     public byte ProtocolVersion { get; init; } = Frame.ProtocolVersion;
     /// <summary>Revision 1: what the hello announces (null: a revision-0 board, firmware 0.1.0).</summary>
     public BoardCapabilities? Capabilities { get; init; }
@@ -130,6 +132,8 @@ internal sealed class FakeBoard
     public Dictionary<byte, List<(byte Segments, byte Selected)>> DisplayFeeds { get; } = [];
     /// <summary>Revision 2 (firmware 0.3.0): Wi-Fi, pairing, AUTH, SET_BAUD, BYE. Needs <see cref="Capabilities"/>.</summary>
     public bool Revision2 { get; init; }
+    /// <summary>Revision 3: the FPGA on the board, as far as the PC's session sees it (null: the orders are unknown).</summary>
+    public FakeFpga? Fpga { get; init; }
     /// <summary>Revision 2: the PCs paired with the board, by name.</summary>
     public Dictionary<string, byte[]> Paired { get; } = [];
     /// <summary>Revision 2: what WIFI_SCAN finds.</summary>
@@ -323,6 +327,8 @@ internal sealed class FakeBoard
         }
         if (Revision2 && await HandleRevision2Async(link, f).ConfigureAwait(false))
             return;
+        if (Fpga is not null && await HandleFpgaAsync(link, f).ConfigureAwait(false))
+            return;
         switch (f.Type)
         {
             case MessageType.Hello when DamagedHellos > 0:
@@ -451,6 +457,7 @@ internal sealed class FakeBoard
                         DisplayFeeds[f.Body[0]].Add((f.Body[2 + 2 * i], f.Body[3 + 2 * i]));
                 break;
             case MessageType.Ping:
+                Pings++;
                 await SendAsync(link, new Frame(MessageType.Pong, f.Seq, [])).ConfigureAwait(false);
                 break;
             default:
@@ -464,6 +471,45 @@ internal sealed class FakeBoard
         if (_owner is not null && _owner != link)
             return BoardLinkState.Busy | (_owner.Tcp ? BoardLinkState.OwnerOverWifi : BoardLinkState.None);
         return link.Tcp && !link.Authenticated ? BoardLinkState.NeedsAuth : BoardLinkState.None;
+    }
+
+    // Revision 3's FPGA orders, as the session sees them: a load checked for order and CRC, a run refused as the test
+    // says, and the status the test set; false for the others.
+    private async Task<bool> HandleFpgaAsync(FakeLink link, Frame f)
+    {
+        var fpga = Fpga!;
+        switch (f.Type)
+        {
+            case MessageType.FpgaLoadBegin:
+                fpga.Loaded.Clear();
+                fpga.Chunks.Clear();
+                fpga.AnnouncedCrc = BinaryPrimitives.ReadUInt32LittleEndian(f.Body.AsSpan(4));
+                await AckAsync(link, f.Seq, AckStatus.Ok).ConfigureAwait(false);
+                return true;
+            case MessageType.FpgaLoad:
+                bool inOrder = BinaryPrimitives.ReadUInt32LittleEndian(f.Body) == fpga.Loaded.Count;
+                if (inOrder)
+                {
+                    fpga.Loaded.AddRange(f.Body[4..]);
+                    fpga.Chunks.Add(f.Body.Length - 4);
+                }
+                await AckAsync(link, f.Seq, inOrder ? AckStatus.Ok : AckStatus.BitstreamBad).ConfigureAwait(false);
+                return true;
+            case MessageType.FpgaLoadEnd:
+                await AckAsync(link, f.Seq, fpga.Crc32Matches ? AckStatus.Ok : AckStatus.BitstreamBad).ConfigureAwait(false);
+                return true;
+            case MessageType.FpgaRun:
+                await AckAsync(link, f.Seq, fpga.RunAnswer).ConfigureAwait(false);
+                return true;
+            case MessageType.FpgaStatus:
+                await SendAsync(link, new Frame(MessageType.FpgaStatusReply, f.Seq, fpga.Status)).ConfigureAwait(false);
+                return true;
+            case MessageType.FpgaStop or MessageType.FpgaAutorun or MessageType.FpgaErase:
+                await AckAsync(link, f.Seq, AckStatus.Ok).ConfigureAwait(false);
+                return true;
+            default:
+                return false;
+        }
     }
 
     // Revision 2's orders; false for the others.
@@ -809,4 +855,19 @@ internal sealed class FakeBoard
         }
     }
 
+}
+
+/// <summary>The fake board's FPGA (revision 3): what it was loaded with, and what it answers.</summary>
+internal sealed class FakeFpga
+{
+    /// <summary>The bytes of the load in progress or the last one, in the order they came.</summary>
+    public List<byte> Loaded { get; } = [];
+    /// <summary>The size of each FPGA_LOAD's chunk.</summary>
+    public List<int> Chunks { get; } = [];
+    public uint AnnouncedCrc { get; set; }
+    public bool Crc32Matches => Fpga.Crc32.Compute(Loaded.ToArray()) == AnnouncedCrc;
+    /// <summary>The ACK of FPGA_RUN.</summary>
+    public AckStatus RunAnswer { get; set; } = AckStatus.Ok;
+    /// <summary>The body of FPGA_STATUS_REPLY (85 bytes; all zeros: empty, no problem).</summary>
+    public byte[] Status { get; } = new byte[Messages.FpgaStatusBody];
 }

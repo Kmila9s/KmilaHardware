@@ -23,7 +23,7 @@ public sealed record BaudOutcome(int Baud, bool Negotiated, string? Reason);
 /// announcements; logs, stats and display traces of the debug variant). Sends are serialized, so several tasks may
 /// send at once; each frame is encoded inside that lock, so a signed session's counters follow the order on the wire.
 /// </summary>
-public sealed class BoardSession : IAsyncDisposable
+public sealed partial class BoardSession : IAsyncDisposable
 {
     private readonly Stream _stream;
     private readonly string _where;
@@ -311,10 +311,8 @@ public sealed class BoardSession : IAsyncDisposable
                 $"{_where}: the board's firmware {Board.Firmware} has no {(clock.Source == ClockSource.Timer ? "timer" : "pin")} clock " +
                 "(it is older than this host, or its variant lacks it). Flash this KmilaHardware version's firmware " +
                 "(firmware/, `pio run -e esp32dev_debug -t upload`), or run with --clock pc.");
-        if (clock.Source == ClockSource.Timer && (clock.MilliHz < caps.MinMilliHz || clock.MilliHz > caps.MaxMilliHz))
-            throw new BoardException(
-                $"{_where}: the board's timer gives {caps.MinMilliHz / 1000.0:0.###} Hz to {caps.MaxMilliHz / 1000.0:0.###} Hz; " +
-                $"{clock.MilliHz / 1000.0:0.###} Hz is outside. Choose a frequency in that range.");
+        if (clock.Source == ClockSource.Timer)
+            CheckTimerRange(caps, clock.MilliHz);
         _clockStopped = false;
         return CommandAsync(Messages.StartClock(NextSeq(), clock), timeout, "start the clock", ct);
     }
@@ -388,11 +386,31 @@ public sealed class BoardSession : IAsyncDisposable
         return started.Elapsed;
     }
 
+    /// <summary>How often <see cref="KeepOpenAsync"/> pings: well inside the board's 3 s over USB.</summary>
+    public static readonly TimeSpan KeepOpenEvery = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// Waits <paramref name="time"/> with the session open: a PING every <see cref="KeepOpenEvery"/>. A board ends a
+    /// session after 3 s without frames over USB (15 s over Wi-Fi) and, over USB, goes back to its default speed, so a
+    /// silent wait longer than that loses every later answer (docs/PROTOCOLO.md).
+    /// </summary>
+    public async Task KeepOpenAsync(TimeSpan time, CancellationToken ct = default)
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        for (TimeSpan left; (left = time - watch.Elapsed) > TimeSpan.Zero;)
+        {
+            await Task.Delay(left < KeepOpenEvery ? left : KeepOpenEvery, ct).ConfigureAwait(false);
+            if (watch.Elapsed < time) await PingAsync(Timeout, ct).ConfigureAwait(false);  // the caller's own order ends the wait
+        }
+    }
+
     private Task CommandAsync(Frame order, TimeSpan timeout, string what, CancellationToken ct) =>
         RequestAsync(order, timeout, what, ct, acknowledged: true);
 
-    // Sends an order and waits for its answer: an ACK (refused unless OK) or a reply carrying the order's seq.
-    private async Task<Frame> RequestAsync(Frame order, TimeSpan timeout, string what, CancellationToken ct, bool acknowledged = false)
+    // Sends an order and waits for its answer: an ACK (refused unless OK) or a reply carrying the order's seq. A refusal
+    // says the status and, with `explain`, what the board adds about it (the FPGA orders' problem, from FPGA_STATUS).
+    private async Task<Frame> RequestAsync(Frame order, TimeSpan timeout, string what, CancellationToken ct, bool acknowledged = false,
+                                           Func<CancellationToken, Task<string>>? explain = null)
     {
         StartReader();
         ThrowIfFaulted();
@@ -411,7 +429,10 @@ public sealed class BoardSession : IAsyncDisposable
             }
             var answer = await tcs.Task.ConfigureAwait(false);
             if (answer.Type == MessageType.Ack && Messages.ParseAck(answer).Status is var status && status != AckStatus.Ok)
-                throw new BoardException($"{_where}: the board refused to {what}: {Messages.Describe(status)}.{SilenceBefore(status, silence)}");
+            {
+                string more = explain is null ? "" : await explain(ct).ConfigureAwait(false);
+                throw new BoardException($"{_where}: the board refused to {what}: {Messages.Describe(status)}{more}.{SilenceBefore(status, silence)}");
+            }
             return answer;
         }
         finally
@@ -524,6 +545,15 @@ public sealed class BoardSession : IAsyncDisposable
             Dropped?.Invoke(reason);
     }
 
+    // The board's timer range (revision 1), checked before an order that runs it is sent: the range in the message.
+    private void CheckTimerRange(BoardCapabilities caps, uint milliHz)
+    {
+        if (milliHz < caps.MinMilliHz || milliHz > caps.MaxMilliHz)
+            throw new BoardException(
+                $"{_where}: the board's timer gives {caps.MinMilliHz / 1000.0:0.###} Hz to {caps.MaxMilliHz / 1000.0:0.###} Hz; " +
+                $"{milliHz / 1000.0:0.###} Hz is outside. Choose a frequency in that range.");
+    }
+
     private void Dispatch(Frame frame)
     {
         try
@@ -548,7 +578,7 @@ public sealed class BoardSession : IAsyncDisposable
                 case MessageType.AuthOk:
                     OnAuthOk(frame);
                     break;
-                case MessageType.WifiScanReply or MessageType.WifiStatusReply:
+                case var type when Messages.AnswersBySeq(type):
                     if (_pending.TryGetValue(frame.Seq, out var reply))
                         reply.TrySetResult(frame);
                     else

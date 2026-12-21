@@ -12,7 +12,7 @@ later, a virtual FPGA running on the board or inside Kmila.
 | Modo | Qué hace | Estado |
 |---|---|---|
 | **M-Puente** | Kmila simula el HDL; la placa solo mueve pines (LEDs, botones, switches). Sin diseño cargado: apagada, no guarda nada. | E1 (este repo) |
-| **M-FPGA-placa** | Kmila carga su propio bitstream a la placa; persiste al apagarla y corre sin Kmila. | HW-E5 (HW5) |
+| **M-FPGA-placa** | Kmila carga su propio bitstream a la placa; persiste al apagarla y corre sin Kmila. | HW-E5 (HW5, «Uso (M-FPGA-placa)») |
 | **M-FPGA-Kmila** | El mismo núcleo de FPGA virtual, emulado dentro de Kmila, sin hardware. | HW-E4 (HW4, [`docs/KVFPGA.md`](docs/KVFPGA.md)) |
 
 Cada firmware tiene dos variantes: **debug** (bus de depuración propio: logs y contadores) y **raw** (sin watchers,
@@ -26,9 +26,9 @@ toda la placa para el diseño). Ver [`docs/ARQUITECTURA.md`](docs/ARQUITECTURA.m
 | `maps/` | Mapas puerto del diseño → pin de la placa |
 | `designs/` | Diseños de demostración |
 | `conformance/` | Vectores del protocolo, los mismos para C++ y .NET; `kvfpga/`: semántica de cada celda (`cells.txt`, de `yosys eval`) y la bench contra GHDL (`bench/`, `known-diffs.tsv`) |
-| `firmware/` | PlatformIO: firmware de puente (ESP32) y sus bibliotecas de lógica pura (`kmila_proto`, `kmila_clock`, `kmila_inputs`, `kmila_display`, `kmila_pins`, `kmila_link`, `kmila_auth`, `kmila_wifi_cfg`), probadas en la PC |
+| `firmware/` | PlatformIO: firmware de la placa (ESP32: el puente y la FPGA en la placa) y sus bibliotecas de lógica pura (`kmila_proto`, `kmila_clock`, `kmila_inputs`, `kmila_display`, `kmila_pins`, `kmila_link`, `kmila_auth`, `kmila_wifi_cfg`, `kmila_fpga`), probadas en la PC |
 | `host/` | .NET 10: `Kmila.Hardware` (protocolo, tarjetas, transporte USB y Wi-Fi, descubrimiento, secretos; `Fpga/`: red, compilador del `.kbit` y carga del núcleo nativo), `Kmila.Hardware.Bridge` (puente con el motor), `kmila-board` (herramienta), `Kmila.Hardware.Oracle` (solo desarrollo y CI: GHDL y yosys), pruebas |
-| `tools/` | `bench-all.sh` (la medición HW0 sobre todas las prácticas), `baud-soak.sh` y `wifi-soak.sh` (el enlace bajo carga), `firmware-tests.sh`, `oracle.sh` (el oráculo de la FPGA virtual en un contenedor con GHDL 6 y yosys) e `install-cli.sh` ([`docs/MEDICIONES.md`](docs/MEDICIONES.md)) |
+| `tools/` | `bench-all.sh` (la medición HW0 sobre todas las prácticas), `baud-soak.sh` y `wifi-soak.sh` (el enlace bajo carga), `fpga-bench.sh` y `fpga-board-bench.sh` (la FPGA virtual en la PC y en la placa), `firmware-tests.sh`, `oracle.sh` (el oráculo de la FPGA virtual en un contenedor con GHDL 6 y yosys) e `install-cli.sh` ([`docs/MEDICIONES.md`](docs/MEDICIONES.md)) |
 | `core/` | Núcleo C++11 de la FPGA virtual (`kvfpga`): sin memoria dinámica ni dependencias, el mismo código en la PC (librería nativa, CMake) y en la ESP32 |
 
 ## Dependencias
@@ -99,6 +99,27 @@ kmila-board run --design designs/contador.vhdl --map maps/contador-esp32.json --
 ```
 
 Cada trama por Wi-Fi va firmada; ver [`docs/SEGURIDAD.md`](docs/SEGURIDAD.md).
+
+## Uso (M-FPGA-placa)
+El diseño corre **en la placa**, sin Kmila ni PC: la red sintetizada del VHDL/Verilog (GHDL + yosys) se compila a un
+`.kbit` con los pines de la placa y se carga una vez. Persiste al apagarla y, con el arranque automático, corre al
+encenderla. Kmila no se queda con la placa (D-HW29): solo usa el USB, la sesión por Wi-Fi si se configuró y su espacio
+en la flash; terminar la sesión no detiene el diseño ni suelta sus pines.
+
+```bash
+kmila-board fpga build --netlist contador.json --map maps/counter8-fpga-esp32.json --out contador.kbit
+kmila-board fpga load    --kbit contador.kbit --port /dev/ttyUSB0      # o --board kmila-a1b2c3 (Wi-Fi firmado)
+kmila-board fpga run     --kbit contador.kbit --port /dev/ttyUSB0      # el reloj del mapa (2 Hz), o --hz F / --fastest
+kmila-board fpga watch   --kbit contador.kbit --port /dev/ttyUSB0      # puertos, watches y pads (GPIOn); solo debug
+kmila-board fpga autorun --kbit contador.kbit --port /dev/ttyUSB0      # correr al encender (--off lo quita)
+kmila-board fpga status  --port /dev/ttyUSB0                           # qué guarda, si corre, ciclos, RAM y flash
+kmila-board fpga erase   --port /dev/ttyUSB0                           # la placa vuelve a ser solo el puente
+```
+
+- En el mapa, `"pin": "LED"` y `"pin": "BOOT"` nombran el LED y el botón de la placa con su polaridad.
+- Mientras corre la FPGA, las órdenes de pines del puente reciben `FPGA_RUNNING`: primero `fpga stop` o `fpga erase`.
+- `Esp32FpgaHardwareTests` lo prueba en la placa real ([`docs/BANCO.md`](docs/BANCO.md)); el formato del `.kbit` está
+  en [`docs/KVFPGA.md`](docs/KVFPGA.md) y las órdenes, en [`docs/PROTOCOLO.md`](docs/PROTOCOLO.md).
 
 ## Plataformas
 | Sistema | USB | Wi-Fi | Red propia |

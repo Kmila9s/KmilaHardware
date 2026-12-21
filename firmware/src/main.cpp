@@ -1,10 +1,12 @@
 // KmilaHardware bridge firmware (M-Puente, docs/ARQUITECTURA.md): the board is Kmila's hands and eyes, over USB or
-// Wi-Fi. Protocol v0, revision 2: docs/PROTOCOLO.md. This file holds the session (one link at a time) and sends each
+// Wi-Fi, and since revision 3 also runs a design of its own (M-FPGA-placa, fpga.cpp). Protocol v0, revision 3:
+// docs/PROTOCOLO.md. This file holds the session (one link at a time) and sends each
 // order to its handler; the other files are listed in bridge.h.
 // Variants: KMILA_VARIANT_DEBUG=1 (LOG/STATS, 5 ms debounce with bounce counts, display traces, WIFI_DROP) or 0 (raw:
 // no watchers).
 #include "bridge.h"
 
+#include <Preferences.h>
 #include <esp_system.h>
 
 namespace bridge {
@@ -14,7 +16,32 @@ SessionGate gate;
 
 namespace {
 
-const char* restart_reason();
+const char* restart_reason(esp_reset_reason_t why);
+
+// Restarts nobody asked for (a crash, a watchdog, a brownout), counted in the NVS at the next start with the last one's
+// cause: the hello's LOG says them, so a board that went silent for a few seconds tells a restart from a lost network,
+// even after a later restart by EN (which on the ESP32 is a power-on and clears the RTC memory).
+uint32_t crashes = 0;
+esp_reset_reason_t last_crash = ESP_RST_UNKNOWN;
+
+bool unexpected(esp_reset_reason_t why) {
+  return why == ESP_RST_PANIC || why == ESP_RST_INT_WDT || why == ESP_RST_TASK_WDT || why == ESP_RST_WDT ||
+         why == ESP_RST_BROWNOUT;
+}
+
+void count_crash() {
+  Preferences nvs;
+  if (!nvs.begin("kmila", false)) return;  // wifi_begin says so in its LOG: the NVS keeps nothing then
+  crashes = nvs.isKey("crashes") ? nvs.getUInt("crashes", 0) : 0;
+  last_crash = nvs.isKey("crash_why") ? esp_reset_reason_t(nvs.getUChar("crash_why", 0)) : ESP_RST_UNKNOWN;
+  if (unexpected(esp_reset_reason())) {
+    crashes++;
+    last_crash = esp_reset_reason();
+    nvs.putUInt("crashes", crashes);
+    nvs.putUChar("crash_why", uint8_t(last_crash));
+  }
+  nvs.end();
+}
 
 #if KMILA_VARIANT_DEBUG
 constexpr uint32_t kStatsEveryMs = 5000;
@@ -62,15 +89,17 @@ void hello(Link link, const Frame& f) {
   send(kHelloReply, f.seq, body, uint8_t(n));
   // Over USB the hello opens the session; over TCP only AUTH does.
   if (link == kUsb && !(state & kLinkBusy)) gate.take(kUsb, millis());
-  DEBUG_LOG(1, "hello on %s: protocol v%u from host%s; up %lu s, last restart: %s", link == kUsb ? "USB" : "TCP",
-            f.body_len ? f.body[0] : 0, state & kLinkBusy ? " (busy: another link has the session)" : "",
-            (unsigned long)(millis() / 1000), restart_reason());
+  DEBUG_LOG(1, "hello on %s: protocol v%u from host%s; up %lu s, last restart: %s; restarts nobody asked for: %lu%s%s",
+            link == kUsb ? "USB" : "TCP", f.body_len ? f.body[0] : 0,
+            state & kLinkBusy ? " (busy: another link has the session)" : "", (unsigned long)(millis() / 1000),
+            restart_reason(esp_reset_reason()), (unsigned long)crashes, crashes ? ", the last by " : "",
+            crashes ? restart_reason(last_crash) : "");
 }
 
-// Why the chip last started, for the hello's LOG: a restart nobody asked for (a crash, a watchdog, a brownout) shows
-// up here the next time a PC says hello.
-[[maybe_unused]] const char* restart_reason() {
-  switch (esp_reset_reason()) {
+// Why the chip started, for the hello's LOG: a restart nobody asked for (a crash, a watchdog, a brownout) shows up
+// here the next time a PC says hello.
+[[maybe_unused]] const char* restart_reason(esp_reset_reason_t why) {
+  switch (why) {
     case ESP_RST_POWERON: return "power on";
     case ESP_RST_EXT: return "the reset pin (EN)";
     case ESP_RST_SW: return "the firmware asked for it";
@@ -87,6 +116,19 @@ void hello(Link link, const Frame& f) {
 
 [[maybe_unused]] const char* link_name(Link link) { return link == kUsb ? "USB" : "Wi-Fi"; }
 
+// The bridge's orders that take pins: while the FPGA on the board runs, its pins are the design's (FPGA_RUNNING).
+bool takes_pins(uint8_t type) {
+  switch (type) {
+    case kConfigPin:
+    case kWrite:
+    case kClockStart:
+    case kDisplayConfig:
+    case kDisplayDigits:
+    case kDisplayFeed: return true;
+    default: return false;
+  }
+}
+
 }  // namespace
 
 void end_session(const char* why) {
@@ -100,7 +142,9 @@ void end_session(const char* why) {
   } else {
     usb_default_baud();
   }
-  DEBUG_LOG(2, "session over %s ended (%s): every pin back to input, clock stopped, displays off", link_name(owner), why);
+  DEBUG_LOG(2, "session over %s ended (%s): %s, clock stopped, displays off", link_name(owner), why,
+            fpga_running() ? "the bridge's pins back to input (the FPGA on the board keeps running with its own)"
+                           : "every pin back to input");
 }
 
 void handle(Link link, const Frame& f) {
@@ -114,13 +158,18 @@ void handle(Link link, const Frame& f) {
     return;
   }
   if (gate.owner() == link) gate.touch(millis());
+  if (fpga_running() && takes_pins(f.type)) {
+    DEBUG_LOG(2, "message 0x%02x refused: the FPGA on the board is running (fpga stop first)", f.type);
+    return ack(f.seq, kFpgaRunning);
+  }
   switch (f.type) {
     case kHello: return hello(link, f);
     case kConfigPin: return config_pin(f);
     case kWrite: return write_pins(f);
     case kReset:
       release_all();
-      DEBUG_LOG(1, "reset: every pin is an input, the clock stopped, the displays off");
+      DEBUG_LOG(1, "reset: %s, the clock stopped, the displays off",
+                fpga_running() ? "the bridge's pins are inputs (the FPGA on the board keeps its own)" : "every pin is an input");
       return ack(f.seq, kOk);
     case kPing: return send(kPong, f.seq, nullptr, 0);
     case kClockStart: return clock_start(f);
@@ -138,6 +187,15 @@ void handle(Link link, const Frame& f) {
     case kAuth: return auth(link, f);
     case kSetBaud: return set_baud(f);
     case kWifiDrop: return wifi_drop(f);
+    case kFpgaLoadBegin:
+    case kFpgaLoad:
+    case kFpgaLoadEnd:
+    case kFpgaRun:
+    case kFpgaStop:
+    case kFpgaStatus:
+    case kFpgaAutorun:
+    case kFpgaErase:
+    case kFpgaWatch: return fpga_handle(f);
     case kBye:
       ack(f.seq, kOk);
       return end_session("the host said goodbye");
@@ -152,8 +210,10 @@ void handle(Link link, const Frame& f) {
 using namespace bridge;
 
 void setup() {
+  count_crash();
   io_begin();
   links_begin();
+  fpga_begin();  // after the links: a failed autorun may log
   wifi_begin();
 }
 
@@ -164,6 +224,7 @@ void loop() {
   links_loop();
   wifi_loop();
   io_loop();
+  fpga_loop();
 #if KMILA_VARIANT_DEBUG
   if (gate.open() && millis() - last_stats_ms >= kStatsEveryMs) {
     last_stats_ms = millis();

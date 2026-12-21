@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using Kmila.Hardware.Protocol;
 using Xunit;
+using static Kmila.Hardware.Tests.ProtocolTests;
 
 namespace Kmila.Hardware.Tests;
 
@@ -12,25 +13,6 @@ namespace Kmila.Hardware.Tests;
 /// </summary>
 public class ProtocolRevision2Tests
 {
-    private static ProtocolTests.Vector V(string name) =>
-        ProtocolTests.Reference.SingleOrDefault(v => v.Name == name)
-        ?? throw new InvalidOperationException($"conformance/frames.txt has no vector «{name}» (gen_frames.py).");
-
-    private static Frame Decode(string name)
-    {
-        var v = V(name);
-        Assert.True(Frame.TryDecode(v.Wire.AsSpan(0, v.Wire.Length - 1), out var frame, out var error),
-            $"{name}: the reference frame does not decode: {error}");
-        return frame!;
-    }
-
-    private static void SameAs(string vector, Frame built)
-    {
-        var v = V(vector);
-        Assert.True(built.Payload().AsSpan().SequenceEqual(v.Payload),
-            $"{vector}: the host builds {Convert.ToHexStringLower(built.Payload())}; the reference is {Convert.ToHexStringLower(v.Payload)}.");
-    }
-
     /// <summary>One line of conformance/auth.txt, split in fields.</summary>
     private static string[] Auth(string kind, string name)
     {

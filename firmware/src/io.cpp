@@ -1,6 +1,6 @@
 // Pins, the board clock and the 7-segment displays (revisions 0 and 1; docs/PROTOCOLO.md): the part of the bridge
 // that is Kmila's hands and eyes. It keeps no design: Kmila runs the HDL and says which pins to drive; the board
-// reports its inputs. It wires lib/kmila_{clock,display,inputs,pins} to the ESP32's timers, interrupts and pads.
+// reports its inputs. The FPGA on the board (fpga.cpp) takes its pins through the same rules and owners. It wires lib/kmila_{clock,display,inputs,pins} to the ESP32's timers, interrupts and pads.
 #include <driver/gpio.h>
 #include <esp_timer.h>
 
@@ -16,8 +16,6 @@ namespace {
 
 constexpr uint8_t kMaxPin = PinOwners::kPins;
 constexpr uint8_t kMaxDisplays = 2;
-// Inputs: 5 ms debounce in the debug variant; the raw one forwards every change.
-constexpr uint32_t kInputDebounceUs = KMILA_VARIANT_DEBUG ? 5000 : 0;
 // CLOCK announcements: at once when half the window is unannounced (a slow clock: every cycle), else at most one every
 // 20 ms (the link stays free for the outputs: one CLOCK is ~30 bytes on the wire), and one every 500 ms anyway.
 constexpr uint32_t kClockReportMinUs = 20000;
@@ -75,7 +73,13 @@ bool in_list(const uint8_t* list, size_t n, uint8_t pin) {
 }
 #define IN(list, pin) in_list(list, sizeof(list), pin)
 
-// Whether the board allows `pin` in protocol mode `mode` (0–2 inputs, 3 output).
+// The Arduino pin mode of a protocol input mode.
+uint8_t arduino_input_mode(uint8_t mode) {
+  return mode == kModeInputPullUp ? INPUT_PULLUP : mode == kModeInputPullDown ? INPUT_PULLDOWN : INPUT;
+}
+
+}  // namespace
+
 bool pin_allowed(uint8_t pin, uint8_t mode) {
   if (pin >= kMaxPin) return false;
   switch (mode) {
@@ -86,17 +90,11 @@ bool pin_allowed(uint8_t pin, uint8_t mode) {
   }
 }
 
-// The Arduino pin mode of a protocol input mode.
-uint8_t arduino_input_mode(uint8_t mode) {
-  return mode == kModeInputPullUp ? INPUT_PULLUP : mode == kModeInputPullDown ? INPUT_PULLDOWN : INPUT;
-}
+PinOwners& pin_owners() { return owners; }
 
-}  // namespace
+void set_input_mode(uint8_t pin, uint8_t mode) { pinMode(pin, arduino_input_mode(mode)); }
 
-uint32_t get_u32(const uint8_t* p) { return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24; }
-void put_u32(uint8_t* p, uint32_t v) {
-  for (int b = 0; b < 4; b++) p[b] = uint8_t(v >> (8 * b));
-}
+void release_pin_to_input(uint8_t pin) { pinMode(pin, INPUT); }
 
 namespace {
 
@@ -160,9 +158,6 @@ void report_clock(bool force) {
   last_reported_issued = c.issued;
   last_clock_report_us = now;
 }
-
-
-void release_pin_to_input(uint8_t pin) { pinMode(pin, INPUT); }
 
 void clock_stop() {
   portENTER_CRITICAL(&shared);
@@ -515,7 +510,7 @@ void clock_stop_and_report(const Frame& f) {
 
 void put_caps(uint8_t* caps) {
   caps[0] = uint8_t((clock_timer ? kCapClockTimer : 0) | kCapClockPin | kCapDisplay | (KMILA_VARIANT_DEBUG ? kCapDisplayTrace : 0) |
-                    kCapWifi | kCapAccessPoint | kCapBaudSwitch);
+                    kCapWifi | kCapAccessPoint | kCapBaudSwitch | (fpga_available() ? kCapFpga : 0));
   put_u32(caps + 1, BoardClock::kMinMilliHz);
   put_u32(caps + 5, BoardClock::kMaxMilliHz);
   caps[9] = kMaxDisplays;

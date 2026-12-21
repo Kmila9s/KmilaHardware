@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using Kmila.Hardware.Boards;
 using Kmila.Hardware.Fpga;
 using Kmila.Hardware.Fpga.Yosys;
 using Kmila.Shared.Services;
@@ -8,29 +9,44 @@ namespace Kmila.Hardware.Cli;
 
 /// <summary>
 /// <c>kmila-board fpga …</c>: the virtual FPGA in the PC (M-FPGA-Kmila, V3; docs/KVFPGA.md). <c>build</c> compiles a
-/// netlist into a «bitstream Kmila» (<c>.kbit</c>); <c>sim</c> runs one in the native core, replaying a trace of the
-/// author's testbench or clocking it a number of cycles.
+/// netlist into a «bitstream Kmila» (<c>.kbit</c>; with --map, for a board); <c>sim</c> runs one in the native core,
+/// replaying a trace of the author's testbench or clocking it a number of cycles. The board's FPGA is
+/// <see cref="FpgaBoardCommands"/>.
 /// </summary>
 internal static class FpgaCommands
 {
-    public static int Run(string? sub, Options o) => sub switch
+    public static async Task<int> RunAsync(string? sub, Options o, CancellationToken ct) => sub switch
     {
         "build" => Build(o),
         "sim" => Sim(o),
-        null => throw new UsageException("fpga needs what to do: build or sim."),
-        _ => throw new UsageException($"unknown fpga command '{sub}' (build or sim)."),
+        _ when FpgaBoardCommands.Names.Contains(sub) => await FpgaBoardCommands.RunAsync(sub!, o, ct),
+        null => throw new UsageException($"fpga needs what to do: build, sim, {string.Join(", ", FpgaBoardCommands.Names)}."),
+        _ => throw new UsageException($"unknown fpga command '{sub}' (build, sim, {string.Join(", ", FpgaBoardCommands.Names)})."),
     };
 
     private static int Build(Options o)
     {
         string output = o.Require("--out");
         var (netlist, compiled) = Compile(o.Require("--netlist"), o.Get("--top"), o.Flag("--watches"));
-        byte[] image = compiled.Bitstream.ToBytes();
-        File.WriteAllBytes(output, image);
         var b = compiled.Bitstream;
+        string board = "";
+        if (o.Get("--map") is { } mapPath)
+        {
+            var map = PinMap.Load(mapPath);
+            var model = BoardCatalog.Load(o.BoardsDir).Get(map.Board);
+            var problems = BoardLink.Apply(b, map, model);
+            if (problems.Count > 0)
+                throw new InvalidDataException($"{mapPath} cannot bind {netlist.Top} on {model.Name}:\n  - " + string.Join("\n  - ", problems));
+            board = $", {b.Pins.Count} pins of {model.Id}";
+            var unbound = BoardLink.UnboundInputs(b, map);
+            if (unbound.Count > 0)
+                Console.WriteLine($"aviso: on the board these inputs have no pin and stay at 0 (unless one is the clock fpga run drives): {string.Join(", ", unbound)}");
+        }
+        byte[] image = b.ToBytes();
+        File.WriteAllBytes(output, image);
         Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
             $"{output}: {image.Length} bytes, {netlist.Top}: {b.Ports.Count} ports, {b.Registers.Count} registers, " +
-            $"{b.Memories.Count} memories, {b.Code.Count} instructions, {b.Watches.Count} watches"));
+            $"{b.Memories.Count} memories, {b.Code.Count} instructions, {b.Watches.Count} watches{board}"));
         return 0;
     }
 
@@ -117,7 +133,7 @@ internal static class FpgaCommands
         return (netlist, compiled);
     }
 
-    private static FpgaSignal Input(NativeFpga fpga, string name, string option)
+    internal static FpgaSignal Input(NativeFpga fpga, string name, string option)
     {
         return fpga.FindPort(name) is { Direction: 0 } port
             ? port
@@ -126,7 +142,7 @@ internal static class FpgaCommands
 
     // The input that clocks the design: the first one-bit input named like a clock, by the rule the editor and
     // 'kmila-board bench' use (ClockPortPolicy: clk, clock, sys_clk, clk_i, aclk…), so both clock the same port.
-    private static FpgaSignal DefaultClock(NativeFpga fpga)
+    internal static FpgaSignal DefaultClock(NativeFpga fpga)
     {
         var inputs = fpga.Ports.Where(p => p.Direction == 0 && fpga.Width(p) == 1).ToList();
         return inputs.FirstOrDefault(p => ClockPortPolicy.IsClockPortName(p.Name))

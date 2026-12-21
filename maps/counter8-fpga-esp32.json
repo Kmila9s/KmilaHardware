@@ -1,0 +1,11 @@
+{
+  "board": "esp32-devkitc",
+  "bindings": [
+    { "port": "cout[0]", "pin": "LED",    "dir": "out" },
+    { "port": "cout[1]", "pin": "GPIO4",  "dir": "out" },
+    { "port": "cout[2]", "pin": "GPIO16", "dir": "out" },
+    { "port": "cout[3]", "pin": "GPIO17", "dir": "out" },
+    { "port": "n_rst",   "pin": "BOOT",   "dir": "in", "activeLow": true, "pull": "up" }
+  ],
+  "clock": { "port": "clk", "source": "timer", "hz": 2 }
+}

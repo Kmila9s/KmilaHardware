@@ -154,6 +154,64 @@ CASES += [
     ("bye", bytes([0x15, 0x25])),
 ]
 
+
+def u16(n: int) -> bytes:
+    return n.to_bytes(2, "little")
+
+
+def u64(n: int) -> bytes:
+    return n.to_bytes(8, "little")
+
+
+def fpga_run(mode: int, clock_port: int, milli_hz: int, cycles: int) -> bytes:
+    return bytes([mode, clock_port]) + u32(milli_hz) + u32(cycles)
+
+
+def core_error(code: int, kind: int, index: int, field: int, op: int, expected: int, got: int) -> bytes:
+    return b"".join(u32(v) for v in (code, kind, index, field, op, expected, got))
+
+
+def fpga_status(state, size, crc, cycles, run, autorun, ports, watches, arena, heap_free, heap_block, space,
+                problem=0, expected=0, got=0, core=core_error(0, 0, 0, 0, 0, 0, 0)) -> bytes:
+    return (bytes([state]) + u32(size) + u32(crc) + u64(cycles) + run + bytes([autorun]) + u16(ports) + u16(watches)
+            + u32(arena) + u32(heap_free) + u32(heap_block) + u32(space) + bytes([problem]) + u32(expected) + u32(got) + core)
+
+
+# Revision 3 (2026-12-21, HW-E5): the virtual FPGA on the board (load in chunks, run, status, autorun, erase, watches).
+# Additive: appended after revision 2. Capabilities bit 7 = FPGA on the board.
+CAPS_REV3 = bytes([0xFF]) + u32(10) + u32(10_000_000) + bytes([2, 8])
+RUN_TIMER_2HZ = fpga_run(0, 0, 2_000, 0)
+CASES += [
+    ("hello_reply_rev3_usb", bytes([0x81, 0x00, 0, 0, 5, 0, 1, 13]) + b"esp32-devkitc" + CAPS_REV3 + u32(921_600) + bytes([0x00])),
+    ("fpga_load_begin", bytes([0x16, 0x26]) + u32(1_234) + u32(0xDEADBEEF)),
+    ("fpga_load_first_chunk", bytes([0x17, 0x27]) + u32(0) + b"KBIT" + bytes([1, 0, 0, 0])),
+    ("fpga_load_chunk_at_240", bytes([0x17, 0x28]) + u32(240) + bytes(range(1, 247))),
+    ("fpga_load_end", bytes([0x18, 0x29])),
+    ("fpga_run_timer_2hz_port0", bytes([0x19, 0x2A]) + RUN_TIMER_2HZ),
+    ("fpga_run_fastest_10000_cycles", bytes([0x19, 0x2B]) + fpga_run(1, 0, 0, 10_000)),
+    ("fpga_run_free", bytes([0x19, 0x2C]) + fpga_run(2, 0xFF, 0, 0)),
+    ("fpga_stop", bytes([0x1A, 0x2D])),
+    ("fpga_status", bytes([0x1B, 0x2E])),
+    ("fpga_status_reply_running", bytes([0x8C, 0x2E]) + fpga_status(2, 1_234, 0xDEADBEEF, 5_000_000_123, RUN_TIMER_2HZ, 1,
+                                                                    3, 1, 512, 180_000, 110_000, 1_400_000)),
+    ("fpga_status_reply_crc_problem", bytes([0x8C, 0x2F]) + fpga_status(0, 0, 0, 0, fpga_run(0, 0, 0, 0), 0, 0, 0, 0,
+                                                                         180_000, 110_000, 1_400_000, 4, 0xDEADBEEF, 0x12345678)),
+    ("fpga_status_reply_oscillation", bytes([0x8C, 0x30]) + fpga_status(1, 1_234, 0xDEADBEEF, 41, fpga_run(1, 0, 0, 0), 2,
+                                                                         3, 1, 512, 180_000, 110_000, 1_400_000, 14, 0, 0,
+                                                                         core_error(18, 2, 7, 0, 0, 256, 0))),
+    ("fpga_autorun_on_timer_2hz", bytes([0x1C, 0x31, 1]) + RUN_TIMER_2HZ),
+    ("fpga_autorun_off", bytes([0x1C, 0x32, 0])),
+    ("fpga_erase", bytes([0x1D, 0x33])),
+    ("fpga_watch_two_signals", bytes([0x1E, 0x34, 2]) + u16(0) + u16(3)),
+    ("fpga_watch_reply", bytes([0x8D, 0x34]) + u64(41) + bytes([2]) + u16(0) + bytes([1]) + u32(1)
+     + u16(3) + bytes([2]) + u32(0x89ABCDEF) + u32(0x1)),
+    ("ack_fpga_running", bytes([0x82, 0x35, 0x02, 19])),
+    ("ack_bitstream_bad", bytes([0x82, 0x36, 0x18, 20])),
+    ("ack_bitstream_too_big", bytes([0x82, 0x37, 0x16, 21])),
+    ("ack_fpga_empty", bytes([0x82, 0x38, 0x19, 22])),
+    ("ack_fpga_storage", bytes([0x82, 0x39, 0x18, 23])),
+]
+
 # The tags of a signed session (conformance/auth.txt): the handshake, then frames each way with their tag and the wire
 # bytes a TCP link carries after AUTH_OK: COBS(type seq body crc tag8) 0x00.
 TAGGED = [
@@ -221,7 +279,7 @@ header += ["", "static const TaggedVector kTagged[] = {"] + entries + ["};", "",
 Path(__file__).with_name("auth_vectors.h").write_text("\n".join(header), encoding="utf-8")
 
 lines = [
-    "# Kmila board protocol v0 (revisions 0, 1 and 2) — conformance vectors (docs/PROTOCOLO.md). Written by gen_frames.py; do not edit.",
+    "# Kmila board protocol v0 (revisions 0 to 3) — conformance vectors (docs/PROTOCOLO.md). Written by gen_frames.py; do not edit.",
     "# name | payload (type seq body) hex | crc16 ccitt-false hex | cobs frame hex (with the trailing 00)",
 ]
 for name, payload in CASES:

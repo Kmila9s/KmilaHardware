@@ -194,3 +194,68 @@ de un bit con nombre de reloj (la regla de `ClockPortPolicy`, la misma en los do
   razón más alta es `122-rom-array-lookup` (602×).
 - Para M-FPGA-placa (HW-E5): con millones de ciclos por segundo en la PC, el límite en la ESP32 será su CPU, no el
   formato; se mide en E5.4.
+
+## FPGA en la placa (HW-E5, 2026-12-21)
+El mismo núcleo `kvfpga` corre en la ESP32 (firmware 0.5.0, tarea propia en el núcleo 1, tramos de 4 ms con 1 ms
+cedido entre uno y otro). Se mide en los mismos 67 diseños de la sección anterior, para ponerlos lado a lado.
+
+### Método
+- `tools/fpga-board-bench.sh "<kmila-board>" "--port /dev/ttyUSB0" 2 <salida.tsv>` desde el homelab, por caso:
+  - el `.kbit` se compila sin pines (sus entradas quedan en 0, como en `tools/fpga-bench.sh`), se carga y corre lo más
+    rápido (`kmila-board fpga speed --seconds 2`);
+  - ciclos/s = la diferencia de ciclos de dos `FPGA_STATUS` entre la que pasan 2 s, sin escribir nada en la consola.
+- La velocidad de la placa no depende de la carga de la PC: no se espera a que baje.
+- Se corrió una vez con el firmware debug y otra con raw. Datos crudos: `docs/mediciones/2026-12-21-fpga-board-*.tsv`.
+- El contador de 8 bits con sus 6 pines de verdad (`conformance/kvfpga/board/counter8-esp32.kbit`: 4 salidas, reset
+  en BOOT y habilitación): `kmila-board fpga speed --seconds 5 --pings 300`, con 300 PING antes de correr y 300
+  mientras corre, por USB desde el homelab y por Wi-Fi firmado desde la Mac.
+
+### Resultados
+| Diseños sin pines (67) | Ciclos/s (mediana · p10 · mín · máx) | El núcleo en la Pi 5 / la placa (mediana · mín · máx) |
+|---|---|---|
+| ESP32, firmware raw | 47 745 · 15 596 · 7 601 · 112 726 | 66× · 36× · 124× |
+| ESP32, firmware debug (65 de 67) | 51 939 · 15 792 · 7 796 · 113 936 | — |
+
+- **Debug y raw corren igual** (razón raw/debug: mediana 0,99, entre 0,94 y 1,04): sin pines no hay rebote ni lectura
+  de pads, y los watches solo cuestan cuando se piden.
+- **Diseños extremos:** el más lento es otra vez `116-7seg-mux` (7,6 k ciclos/s); los más rápidos son
+  `003-counter-8bit` y `120-multi-hop-pure` (113 k).
+- **Frente al intérprete de Kmila:** la placa es más rápida que el intérprete en la Pi en 59 de los 67 diseños
+  (mediana 3,4×). Frente al de la Mac M1 lo es en 17 (mediana 0,61×).
+- **Frente al núcleo en la PC:** en la Mac va 111 veces más rápido (mediana), y en la Pi 66.
+- **Memoria:**
+  - el `.kbit` más grande pesa 4 708 bytes y la arena más grande 704;
+  - con un diseño abierto quedan al menos 127 172 bytes libres.
+- **Firmware:**
+  - raw: 1 084 217 bytes de flash (82,7 % de la ranura de 1,25 MB) y 72 392 de RAM estática;
+  - debug: 1 093 481 bytes (83,4 %) y 72 408 de RAM.
+- **Fallos en debug:** 2 casos, `024-flipflop-jk` y `158-process-local-ram`, fallaron al abrir la sesión: el cambio a
+  921600 baudios no tuvo respuesta. Pasó con el CI del homelab en marcha (carga 6–16) y no se reprodujo después: los dos
+  casos corrieron 24 veces cada uno y hubo 50 saludos más, todos sin fallo.
+
+**El contador con sus 6 pines:**
+
+| Enlace | Ciclos/s | PING sin la FPGA (p50 · p99 · máx) | PING con la FPGA corriendo (p50 · p99 · máx) |
+|---|---|---|---|
+| USB, raw (homelab) | 49 766 | 2,3 · 6,5 · 8,8 ms | 5,0 · 10,0 · 11,9 ms |
+| USB, debug (homelab) | 50 315 | 2,2 · 4,9 · 5,3 ms | 5,0 · 7,8 · 7,9 ms |
+| Wi-Fi firmado, debug (Mac), 4 corridas | 50 244 | 18,5–21,6 · 86–208 · 174–250 ms | 33,6–35,1 · 163–216 · 225–278 ms (una vez: p99 3 606, máx 10 656) |
+
+- **El costo de escribir los pines:** el mismo contador sin pines da 113 k ciclos/s; con 4 salidas que cambian en cada
+  flanco y 2 entradas leídas, unos 50 k.
+- **La sesión sigue respondiendo:** mientras el diseño corre, el PING sube unos 3 ms por USB y unos 15 ms por Wi-Fi.
+  - La causa: la tarea que atiende el protocolo comparte el núcleo 1 con la FPGA y solo tiene 1 ms de cada 5.
+  - Por Wi-Fi pesa más porque cada trama se firma y se verifica en esa misma tarea.
+  - Tramos más cortos acercarían el PING al de reposo a cambio de ciclos; se medirá si hace falta.
+- **Una pausa de 10,7 s por Wi-Fi:** una vez, en una de 4 corridas, la red dejó de responder hasta 10,7 s sin que la
+  placa se reiniciara. Es la misma pausa del Wi-Fi de la ESP32 que se vio en HW-E3 (hasta 9,7 s), y quedó dentro de
+  los 15 s de la sesión por Wi-Fi.
+
+### Lo que se corrigió por estas mediciones
+- `kmila-board fpga speed --seconds 5` fallaba con «did not acknowledge «stop its FPGA»».
+  - La causa: el comando esperaba 5 s en silencio, y la placa cierra la sesión USB a los 3 s sin tramas y vuelve a su
+    velocidad por omisión; ninguna respuesta posterior llegaba. El diseño seguía corriendo, como pide D-HW29.
+  - El arreglo: `BoardSession.KeepOpenAsync` espera con un PING cada segundo, y lo usan `fpga speed` y
+    `fpga watch --every`.
+  - Además, si detener el diseño falla tras otro error, el mensaje dice los dos, el primero primero; antes, el del stop
+    tapaba la causa.
