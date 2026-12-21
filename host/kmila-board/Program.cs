@@ -44,6 +44,18 @@ public static class Program
                           [--set PUERTO=VALOR …] [--every K]   la FPGA virtual con el reloj C (sin la opción: la primera
                                                                 entrada de un bit con nombre de reloj, como en bench) N ciclos; las
                                                                 salidas tras cada K flancos (0: solo la velocidad)
+          kmila-board fpga load (--port P | --board B) --kbit F.kbit
+                                                                guarda el .kbit en la flash de la placa
+          kmila-board fpga run (--port P | --board B) (--hz F | --fastest | --free) [--kbit F.kbit] [--clock C]
+                          [--cycles N] [--map M.json] [--autorun]
+                                                                la placa corre su .kbit sola: con su temporizador, lo más
+                                                                rápido o sin reloj; --autorun, también al encender
+          kmila-board fpga stop|status|erase (--port P | --board B) [--kbit F.kbit]
+                                                                detenerla (sus pines a entrada), su estado, o borrar el .kbit
+          kmila-board fpga watch (--port P | --board B) --kbit F.kbit [--signal S,…] [--count N] [--every MS]
+                                                                los valores del diseño en la placa (variante debug)
+          kmila-board fpga autorun (--port P | --board B) (--off | --hz F … como run)
+                                                                correr o no el .kbit al encender la placa
 
         --board: dónde está la placa. Un puerto serie (/dev/ttyUSB0, COM3), su nombre (kmila-a1b2c3 o
           kmila-a1b2c3.local, como lo muestran find y wifi status) o tcp:DIRECCIÓN[:PUERTO]. Por Wi-Fi la PC se
@@ -92,7 +104,7 @@ public static class Program
             if (args[0] == "wifi")
                 return await WifiCommands.RunAsync(args.ElementAtOrDefault(1), Options.Parse(args.Skip(2)), cts.Token);
             if (args[0] == "fpga")
-                return FpgaCommands.Run(args.ElementAtOrDefault(1), Options.Parse(args.Skip(2)));
+                return await FpgaCommands.RunAsync(args.ElementAtOrDefault(1), Options.Parse(args.Skip(2)), cts.Token);
             var options = Options.Parse(args.Skip(1));
             return args[0] switch
             {
@@ -269,7 +281,7 @@ public sealed class UsageException(string message) : Exception(message);
 internal sealed class Options
 {
     // Options that take no value.
-    private static readonly HashSet<string> FlagNames = new(StringComparer.Ordinal) { "--password-stdin", "--key-stdin", "--all", "--open", "--auto", "--watches" };
+    private static readonly HashSet<string> FlagNames = new(StringComparer.Ordinal) { "--password-stdin", "--key-stdin", "--all", "--open", "--auto", "--watches", "--fastest", "--free", "--off", "--autorun" };
 
     private readonly Dictionary<string, List<string>> _values = new(StringComparer.Ordinal);
     private readonly HashSet<string> _flags = new(StringComparer.Ordinal);

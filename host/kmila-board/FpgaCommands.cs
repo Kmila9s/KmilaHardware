@@ -9,17 +9,19 @@ namespace Kmila.Hardware.Cli;
 
 /// <summary>
 /// <c>kmila-board fpga …</c>: the virtual FPGA in the PC (M-FPGA-Kmila, V3; docs/KVFPGA.md). <c>build</c> compiles a
-/// netlist into a «bitstream Kmila» (<c>.kbit</c>); <c>sim</c> runs one in the native core, replaying a trace of the
-/// author's testbench or clocking it a number of cycles.
+/// netlist into a «bitstream Kmila» (<c>.kbit</c>; with --map, for a board); <c>sim</c> runs one in the native core,
+/// replaying a trace of the author's testbench or clocking it a number of cycles. The board's FPGA is
+/// <see cref="FpgaBoardCommands"/>.
 /// </summary>
 internal static class FpgaCommands
 {
-    public static int Run(string? sub, Options o) => sub switch
+    public static async Task<int> RunAsync(string? sub, Options o, CancellationToken ct) => sub switch
     {
         "build" => Build(o),
         "sim" => Sim(o),
-        null => throw new UsageException("fpga needs what to do: build or sim."),
-        _ => throw new UsageException($"unknown fpga command '{sub}' (build or sim)."),
+        _ when FpgaBoardCommands.Names.Contains(sub) => await FpgaBoardCommands.RunAsync(sub!, o, ct),
+        null => throw new UsageException($"fpga needs what to do: build, sim, {string.Join(", ", FpgaBoardCommands.Names)}."),
+        _ => throw new UsageException($"unknown fpga command '{sub}' (build, sim, {string.Join(", ", FpgaBoardCommands.Names)})."),
     };
 
     private static int Build(Options o)
@@ -133,7 +135,7 @@ internal static class FpgaCommands
         return (netlist, compiled);
     }
 
-    private static FpgaSignal Input(NativeFpga fpga, string name, string option)
+    internal static FpgaSignal Input(NativeFpga fpga, string name, string option)
     {
         return fpga.FindPort(name) is { Direction: 0 } port
             ? port
@@ -142,7 +144,7 @@ internal static class FpgaCommands
 
     // The input that clocks the design: the first one-bit input named like a clock, by the rule the editor and
     // 'kmila-board bench' use (ClockPortPolicy: clk, clock, sys_clk, clk_i, aclk…), so both clock the same port.
-    private static FpgaSignal DefaultClock(NativeFpga fpga)
+    internal static FpgaSignal DefaultClock(NativeFpga fpga)
     {
         var inputs = fpga.Ports.Where(p => p.Direction == 0 && fpga.Width(p) == 1).ToList();
         return inputs.FirstOrDefault(p => ClockPortPolicy.IsClockPortName(p.Name))

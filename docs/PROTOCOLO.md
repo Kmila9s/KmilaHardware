@@ -342,14 +342,16 @@ Si todo está bien, reemplaza el `.kbit` guardado; si no, el anterior sigue. Con
 `estado:u8, tamaño:u32, crc32:u32, ciclos:u64, corrida:10 bytes, autorun:u8, puertos:u16, watches:u16, arena:u32,
 heap_libre:u32, heap_bloque:u32, espacio:u32, problema:u8, esperado:u32, obtenido:u32, error_nucleo:7 × u32`.
 - **`estado`:** 0, vacía (sin `.kbit`); 1, detenida (con `.kbit`); 2, corriendo.
-- **`ciclos`:** los de la corrida actual o de la última.
+- **`ciclos`:** los de la corrida actual o de la última; en el modo libre, las veces que cambió una entrada.
 - **`corrida`:** los 10 bytes de `FPGA_RUN` de esa corrida; diez ceros si el diseño aún no ha corrido.
 - **`autorun`:** 0, apagado; 1, para este `.kbit`; 2, dado para otro `.kbit` (sin efecto).
 - **Memoria:**
   - `arena`: bytes del diseño abierto (0 si no hay);
   - `heap_libre` y `heap_bloque`: memoria libre y su bloque más grande;
   - `espacio`: los bytes que caben para un `.kbit` en la flash.
-- **`problema`:** el último que la placa encontró con la FPGA, también un fallo del arranque automático sin sesión.
+- **`problema`:** el de la última orden de la FPGA que falló, o el de la corrida que se detuvo sola (también el
+  arranque automático sin sesión). Cada orden nueva de la FPGA, salvo `FPGA_STATUS` y `FPGA_STOP`, empieza sin
+  problema.
   - La PC lo pide al recibir un `ACK` de error y arma el mensaje.
   - `error_nucleo` es el `kvfpga_error` cuando lo dio el núcleo: código, sección, índice, campo, operación, esperado y
     obtenido.
@@ -371,6 +373,18 @@ heap_libre:u32, heap_bloque:u32, espacio:u32, problema:u8, esperado:u32, obtenid
 | 12 | Pin en uso por el puente | el índice del pin en el `.kbit` / su GPIO |
 | 13 | La respuesta de `FPGA_WATCH` no cabe en una trama | 250 / los bytes que haría falta |
 | 14 | El núcleo falló al correr (la FPGA se detuvo) | ver `error_nucleo` (por ejemplo, una oscilación) |
+
+El `ACK` de la orden que falla según el problema:
+
+| Problemas | `ACK` |
+|---|---|
+| 1–5 y 14 | `BITSTREAM_BAD` |
+| 6 y 7 | `BITSTREAM_TOO_BIG` |
+| 8 | `FPGA_STORAGE` |
+| 9 | `FPGA_EMPTY` |
+| 10 | `PIN_NOT_ALLOWED` |
+| 11 y 13 | `BAD_ARGUMENT` |
+| 12 | `PIN_IN_USE` |
 
 **Watches (solo debug):** `FPGA_WATCH` `n:u8, n × señal:u16` → `FPGA_WATCH_REPLY`
 `ciclos:u64, n:u8, n × (señal:u16, palabras:u8, palabras × u32)`.

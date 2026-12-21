@@ -1,5 +1,6 @@
 // KmilaHardware bridge firmware (M-Puente, docs/ARQUITECTURA.md): the board is Kmila's hands and eyes, over USB or
-// Wi-Fi. Protocol v0, revision 2: docs/PROTOCOLO.md. This file holds the session (one link at a time) and sends each
+// Wi-Fi, and since revision 3 also runs a design of its own (M-FPGA-placa, fpga.cpp). Protocol v0, revision 3:
+// docs/PROTOCOLO.md. This file holds the session (one link at a time) and sends each
 // order to its handler; the other files are listed in bridge.h.
 // Variants: KMILA_VARIANT_DEBUG=1 (LOG/STATS, 5 ms debounce with bounce counts, display traces, WIFI_DROP) or 0 (raw:
 // no watchers).
@@ -87,6 +88,19 @@ void hello(Link link, const Frame& f) {
 
 [[maybe_unused]] const char* link_name(Link link) { return link == kUsb ? "USB" : "Wi-Fi"; }
 
+// The bridge's orders that take pins: while the FPGA on the board runs, its pins are the design's (FPGA_RUNNING).
+bool takes_pins(uint8_t type) {
+  switch (type) {
+    case kConfigPin:
+    case kWrite:
+    case kClockStart:
+    case kDisplayConfig:
+    case kDisplayDigits:
+    case kDisplayFeed: return true;
+    default: return false;
+  }
+}
+
 }  // namespace
 
 void end_session(const char* why) {
@@ -100,7 +114,9 @@ void end_session(const char* why) {
   } else {
     usb_default_baud();
   }
-  DEBUG_LOG(2, "session over %s ended (%s): every pin back to input, clock stopped, displays off", link_name(owner), why);
+  DEBUG_LOG(2, "session over %s ended (%s): %s, clock stopped, displays off", link_name(owner), why,
+            fpga_running() ? "the bridge's pins back to input (the FPGA on the board keeps running with its own)"
+                           : "every pin back to input");
 }
 
 void handle(Link link, const Frame& f) {
@@ -114,13 +130,18 @@ void handle(Link link, const Frame& f) {
     return;
   }
   if (gate.owner() == link) gate.touch(millis());
+  if (fpga_running() && takes_pins(f.type)) {
+    DEBUG_LOG(2, "message 0x%02x refused: the FPGA on the board is running (fpga stop first)", f.type);
+    return ack(f.seq, kFpgaRunning);
+  }
   switch (f.type) {
     case kHello: return hello(link, f);
     case kConfigPin: return config_pin(f);
     case kWrite: return write_pins(f);
     case kReset:
       release_all();
-      DEBUG_LOG(1, "reset: every pin is an input, the clock stopped, the displays off");
+      DEBUG_LOG(1, "reset: %s, the clock stopped, the displays off",
+                fpga_running() ? "the bridge's pins are inputs (the FPGA on the board keeps its own)" : "every pin is an input");
       return ack(f.seq, kOk);
     case kPing: return send(kPong, f.seq, nullptr, 0);
     case kClockStart: return clock_start(f);
@@ -138,6 +159,15 @@ void handle(Link link, const Frame& f) {
     case kAuth: return auth(link, f);
     case kSetBaud: return set_baud(f);
     case kWifiDrop: return wifi_drop(f);
+    case kFpgaLoadBegin:
+    case kFpgaLoad:
+    case kFpgaLoadEnd:
+    case kFpgaRun:
+    case kFpgaStop:
+    case kFpgaStatus:
+    case kFpgaAutorun:
+    case kFpgaErase:
+    case kFpgaWatch: return fpga_handle(f);
     case kBye:
       ack(f.seq, kOk);
       return end_session("the host said goodbye");
@@ -154,6 +184,7 @@ using namespace bridge;
 void setup() {
   io_begin();
   links_begin();
+  fpga_begin();  // after the links: a failed autorun may log
   wifi_begin();
 }
 
@@ -164,6 +195,7 @@ void loop() {
   links_loop();
   wifi_loop();
   io_loop();
+  fpga_loop();
 #if KMILA_VARIANT_DEBUG
   if (gate.open() && millis() - last_stats_ms >= kStatsEveryMs) {
     last_stats_ms = millis();

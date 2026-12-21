@@ -75,23 +75,25 @@ class FpgaLoader {
   uint32_t received_ = 0;
 };
 
-// One board pin of the open design: its GPIO, the port and bit it carries, the direction (the port's) and its flags.
+// One board pin of the open design: its GPIO, its PinMode (the port's direction; an input with the .kbit's pull), its
+// polarity, and the port and bit it carries.
 struct FpgaPin {
   uint8_t gpio;
-  bool output;
+  uint8_t mode;  // PinMode: kModeInput, kModeInputPullUp, kModeInputPullDown or kModeOutput
   bool active_low;
-  uint8_t pull;  // 0 none, 1 up, 2 down
   uint32_t port;
   uint32_t vector;
   uint32_t bit;
+  bool output() const { return mode == kModeOutput; }
 };
 constexpr size_t kFpgaMaxPins = 64;
 
-// Whether the board lets the design use `gpio` in that direction (the firmware's list: not reserved, can drive).
-using FpgaPinAllowed = bool (*)(uint8_t gpio, bool output);
+// Whether the board lets the design use `gpio` in PinMode `mode` (the firmware's lists: not reserved, can drive, has
+// that pull), as CONFIG_PIN checks it.
+using FpgaPinAllowed = bool (*)(uint8_t gpio, uint8_t mode);
 
-// The pins of the open design into out[kFpgaMaxPins]: kOk, or kBitstreamBad with problem 10 (the pin's index, its GPIO)
-// for one the board does not allow, or for more pins than a board has.
+// The pins of the open design into out[kFpgaMaxPins]: kOk, or kPinNotAllowed with problem 10 (the pin's index, its GPIO)
+// for one the board does not allow in its mode, one GPIO given twice, or more pins than a board has.
 AckStatus plan_pins(const kvfpga* f, FpgaPinAllowed allowed, FpgaPin* out, size_t& count, FpgaProblemRecord& p);
 
 // The board's pins as the runner sees them.
@@ -106,8 +108,9 @@ class FpgaPinIo {
 
 // Runs an open design on the board's pins: each input pin feeds its bit (debounced when debounce_us > 0, as the
 // bridge's debug variant does), each output pin follows its bit and is written only when it changes. Only the pins of
-// the plan are touched. In the clocked modes the clock port is the runner's: one edge at a time (edge()); in the free
-// mode there is no generated clock (evaluate()).
+// the plan are touched. In the clocked modes the clock port is the runner's: one edge at a time (edge()), and poll()
+// between edges lets an asynchronous input (a reset) act at once; in the free mode there is no generated clock, only
+// poll().
 class FpgaRunner {
  public:
   // Up to this many words in an input port with pins (256 bits).
@@ -119,8 +122,9 @@ class FpgaRunner {
   // Clocked modes: the inputs read, the clock port to `rising`, the design settled, the outputs written. A rising edge
   // is a new cycle.
   int32_t edge(bool rising, FpgaPinIo& io, uint32_t now_us, kvfpga_error* error);
-  // Free mode: the inputs read, the design settled, the outputs written.
-  int32_t evaluate(FpgaPinIo& io, uint32_t now_us, kvfpga_error* error);
+  // The inputs read; when one changed, the design settled and the outputs written. In the free mode each change counts
+  // as a cycle (FPGA_STATUS_REPLY's cycles).
+  int32_t poll(FpgaPinIo& io, uint32_t now_us, kvfpga_error* error);
   uint64_t cycles() const { return cycles_; }
   // The run asked for a number of cycles and they are done (after the falling edge of the last one).
   bool done() const { return run_.cycles != 0 && cycles_ >= run_.cycles && !clock_high_; }
@@ -132,7 +136,8 @@ class FpgaRunner {
     uint32_t words[kMaxPortWords];
     uint32_t word_count;
   };
-  int32_t read_inputs(FpgaPinIo& io, uint32_t now_us, kvfpga_error* error);
+  // `changed`: an input pin's bit is not what the design had.
+  int32_t read_inputs(FpgaPinIo& io, uint32_t now_us, bool& changed, kvfpga_error* error);
   void write_outputs(FpgaPinIo& io, bool force);
 
   kvfpga* f_ = nullptr;

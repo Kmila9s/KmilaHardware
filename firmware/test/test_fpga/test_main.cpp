@@ -56,8 +56,9 @@ kvfpga* open_counter() {
   return f;
 }
 
-bool any_pin(uint8_t gpio, bool output) { return gpio != 6 && !(output && gpio >= 34); }
-bool not_gpio17(uint8_t gpio, bool output) { return gpio != 17 && any_pin(gpio, output); }
+bool any_pin(uint8_t gpio, uint8_t mode) { return gpio != 6 && !(mode != kModeInput && gpio >= 34); }
+bool not_gpio17(uint8_t gpio, uint8_t mode) { return gpio != 17 && any_pin(gpio, mode); }
+bool no_pull_up(uint8_t gpio, uint8_t mode) { return mode != kModeInputPullUp && any_pin(gpio, mode); }
 
 // Fake board pins: what the runner reads and every write it makes.
 struct FakePins : FpgaPinIo {
@@ -180,18 +181,23 @@ void test_pins_come_from_the_kbit() {
   for (size_t i = 0; i < 5 && i < count; i++) {
     const FpgaPin& pin = pins[i];
     const bool input = i == 4;
-    snprintf(message, sizeof message, "pin %u: GPIO%u output %d active_low %d pull %u port %u bit %u; expected GPIO%u, "
-             "output %d, active high, pull %u, port %u, bit %u", unsigned(i), pin.gpio, pin.output, pin.active_low, pin.pull,
-             unsigned(pin.port), unsigned(pin.bit), gpios[i], !input, input ? 1 : 0, input ? 1u : 2u, input ? 0u : unsigned(i));
-    TEST_ASSERT_TRUE_MESSAGE(pin.gpio == gpios[i] && pin.output == !input && !pin.active_low && pin.pull == (input ? 1 : 0) &&
-                                 pin.port == (input ? 1u : 2u) && pin.bit == (input ? 0u : i), message);
+    const uint8_t mode = input ? uint8_t(kModeInputPullUp) : uint8_t(kModeOutput);
+    snprintf(message, sizeof message, "pin %u: GPIO%u mode %u active_low %d port %u bit %u; expected GPIO%u, mode %u, "
+             "active high, port %u, bit %u", unsigned(i), pin.gpio, pin.mode, pin.active_low, unsigned(pin.port),
+             unsigned(pin.bit), gpios[i], mode, input ? 1u : 2u, input ? 0u : unsigned(i));
+    TEST_ASSERT_TRUE_MESSAGE(pin.gpio == gpios[i] && pin.mode == mode && !pin.active_low && pin.port == (input ? 1u : 2u) &&
+                                 pin.bit == (input ? 0u : i), message);
   }
   TEST_ASSERT_EQUAL_MESSAGE(5, count, "the .kbit has five pins");
 
   AckStatus s = plan_pins(f, not_gpio17, pins, count, p);
   snprintf(message, sizeof message, "GPIO17 not allowed: status %u problem %u expected %u got %u; expected %u, 10, pin 3, GPIO17",
-           s, p.problem, unsigned(p.expected), unsigned(p.got), kBitstreamBad);
-  TEST_ASSERT_TRUE_MESSAGE(s == kBitstreamBad && p.problem == kProblemPinNotAllowed && p.expected == 3 && p.got == 17, message);
+           s, p.problem, unsigned(p.expected), unsigned(p.got), kPinNotAllowed);
+  TEST_ASSERT_TRUE_MESSAGE(s == kPinNotAllowed && p.problem == kProblemPinNotAllowed && p.expected == 3 && p.got == 17, message);
+  s = plan_pins(f, no_pull_up, pins, count, p);
+  snprintf(message, sizeof message, "a board without pull-ups: status %u problem %u expected %u got %u; expected %u, 10, pin 4 "
+           "(BOOT with its pull-up), GPIO0", s, p.problem, unsigned(p.expected), unsigned(p.got), kPinNotAllowed);
+  TEST_ASSERT_TRUE_MESSAGE(s == kPinNotAllowed && p.problem == kProblemPinNotAllowed && p.expected == 4 && p.got == 0, message);
 }
 
 // ---- The runner ----
@@ -234,10 +240,33 @@ void test_runner_counts_on_the_pins_and_touches_only_its_own() {
     TEST_ASSERT_TRUE_MESSAGE(own || io.writes[gpio] == 0, message);
   }
 
-  io.level[0] = 0;  // BOOT pressed: n_rst = 0, the counter's asynchronous reset
-  TEST_ASSERT_EQUAL_MESSAGE(KVFPGA_OK, r.edge(true, io, t += 10, &e), "an edge with BOOT pressed");
-  snprintf(message, sizeof message, "BOOT pressed: the pins show %u; expected 0 (reset)", io.nibble());
-  TEST_ASSERT_EQUAL_MESSAGE(0, io.nibble(), message);
+  io.level[0] = 0;  // BOOT pressed: n_rst = 0, the counter's asynchronous reset, between two edges
+  TEST_ASSERT_EQUAL_MESSAGE(KVFPGA_OK, r.poll(io, t += 10, &e), "a poll with BOOT pressed");
+  snprintf(message, sizeof message, "BOOT pressed between edges: the pins show %u and %u cycles; expected 0 (the asynchronous "
+           "reset acts without an edge) and still 5", io.nibble(), unsigned(r.cycles()));
+  TEST_ASSERT_TRUE_MESSAGE(io.nibble() == 0 && r.cycles() == 5, message);
+}
+
+void test_free_mode_follows_the_inputs() {
+  kvfpga* f = open_counter();
+  FpgaPin pins[kFpgaMaxPins];
+  size_t count = 0;
+  FpgaProblemRecord p;
+  plan_pins(f, any_pin, pins, count, p);
+  FakePins io;
+  io.level[0] = 0;  // in reset
+  FpgaRun run;
+  run.mode = kFpgaFree;
+  run.clock_port = kFpgaNoClock;
+  FpgaRunner r;
+  kvfpga_error e = {};
+  TEST_ASSERT_EQUAL_MESSAGE(KVFPGA_OK, r.start(f, pins, count, run, io, 0, 0, &e), "the free run starts");
+  for (int i = 0; i < 3; i++) r.poll(io, 0, &e);
+  io.level[0] = 1;
+  for (int i = 0; i < 3; i++) r.poll(io, 0, &e);
+  snprintf(message, sizeof message, "free mode: %u cycles after one change of BOOT in six polls; expected 1, and the pins at 0 "
+           "(no clock: the counter holds), got %u", unsigned(r.cycles()), io.nibble());
+  TEST_ASSERT_TRUE_MESSAGE(r.cycles() == 1 && io.nibble() == 0, message);
 }
 
 void test_runner_debounces_inputs_when_asked() {
@@ -394,6 +423,7 @@ int main() {
   RUN_TEST(test_pins_come_from_the_kbit);
   RUN_TEST(test_runner_counts_on_the_pins_and_touches_only_its_own);
   RUN_TEST(test_runner_debounces_inputs_when_asked);
+  RUN_TEST(test_free_mode_follows_the_inputs);
   RUN_TEST(test_watch_reply_reads_the_signals);
   RUN_TEST(test_status_bodies_match_the_vectors);
   RUN_TEST(test_autorun_record_round_trips);

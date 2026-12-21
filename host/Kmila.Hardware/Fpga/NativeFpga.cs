@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
+using Kmila.Hardware.Protocol;
 
 namespace Kmila.Hardware.Fpga;
 
@@ -38,6 +39,9 @@ public sealed class NativeFpga : IDisposable
     public IReadOnlyList<FpgaSignal> Ports { get; }
 
     public IReadOnlyList<FpgaSignal> Watches { get; }
+
+    /// <summary>The board pins of the image (a .kbit built for a board with <c>fpga build --map</c>; 0 otherwise).</summary>
+    public int PinCount => (int)Native.kvfpga_pin_count(Live());
 
     /// <summary>Opens <paramref name="image"/> (<paramref name="origin"/> names it in errors), at its initial state.</summary>
     public static NativeFpga Open(byte[] image, string origin)
@@ -160,9 +164,21 @@ public sealed class NativeFpga : IDisposable
     private static void Check(int status, Native.Error error, string origin)
     {
         if (status == 0) return;
+        throw new KvfpgaException($"{origin}: {Describe(error)}.");
+    }
+
+    /// <summary>
+    /// The core's sentence for an error (kvfpga_describe): also for one a board reports in FPGA_STATUS_REPLY, which runs
+    /// the same core.
+    /// </summary>
+    public static string Describe(FpgaCoreError e) =>
+        Describe(new Native.Error { Code = e.Code, Kind = e.Kind, Index = e.Index, Field = e.Field, Op = e.Op, Expected = e.Expected, Got = e.Got });
+
+    private static string Describe(Native.Error error)
+    {
         var text = new byte[512];
         uint length = Native.kvfpga_describe(ref error, text, (uint)text.Length);
-        throw new KvfpgaException($"{origin}: {Encoding.UTF8.GetString(text, 0, (int)Math.Min(length, (uint)text.Length - 1))}.");
+        return Encoding.UTF8.GetString(text, 0, (int)Math.Min(length, (uint)text.Length - 1));
     }
 
     /// <summary>
@@ -205,6 +221,7 @@ public sealed class NativeFpga : IDisposable
         [DllImport(Library)] public static extern int kvfpga_port(IntPtr f, uint index, out SignalInfo info);
         [DllImport(Library)] public static extern uint kvfpga_watch_count(IntPtr f);
         [DllImport(Library)] public static extern int kvfpga_watch(IntPtr f, uint index, out SignalInfo info);
+        [DllImport(Library)] public static extern uint kvfpga_pin_count(IntPtr f);
         [DllImport(Library)] public static extern int kvfpga_set_input(IntPtr f, uint port, uint[] words, uint wordCount, ref Error error);
         [DllImport(Library)] public static extern int kvfpga_settle(IntPtr f, ref Error error);
         [DllImport(Library)] public static extern int kvfpga_power_up(IntPtr f, ref Error error);

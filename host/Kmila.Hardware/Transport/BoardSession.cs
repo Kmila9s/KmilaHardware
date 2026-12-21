@@ -23,7 +23,7 @@ public sealed record BaudOutcome(int Baud, bool Negotiated, string? Reason);
 /// announcements; logs, stats and display traces of the debug variant). Sends are serialized, so several tasks may
 /// send at once; each frame is encoded inside that lock, so a signed session's counters follow the order on the wire.
 /// </summary>
-public sealed class BoardSession : IAsyncDisposable
+public sealed partial class BoardSession : IAsyncDisposable
 {
     private readonly Stream _stream;
     private readonly string _where;
@@ -391,8 +391,10 @@ public sealed class BoardSession : IAsyncDisposable
     private Task CommandAsync(Frame order, TimeSpan timeout, string what, CancellationToken ct) =>
         RequestAsync(order, timeout, what, ct, acknowledged: true);
 
-    // Sends an order and waits for its answer: an ACK (refused unless OK) or a reply carrying the order's seq.
-    private async Task<Frame> RequestAsync(Frame order, TimeSpan timeout, string what, CancellationToken ct, bool acknowledged = false)
+    // Sends an order and waits for its answer: an ACK (refused unless OK) or a reply carrying the order's seq. A refusal
+    // says the status and, with `explain`, what the board adds about it (the FPGA orders' problem, from FPGA_STATUS).
+    private async Task<Frame> RequestAsync(Frame order, TimeSpan timeout, string what, CancellationToken ct, bool acknowledged = false,
+                                           Func<CancellationToken, Task<string>>? explain = null)
     {
         StartReader();
         ThrowIfFaulted();
@@ -411,7 +413,10 @@ public sealed class BoardSession : IAsyncDisposable
             }
             var answer = await tcs.Task.ConfigureAwait(false);
             if (answer.Type == MessageType.Ack && Messages.ParseAck(answer).Status is var status && status != AckStatus.Ok)
-                throw new BoardException($"{_where}: the board refused to {what}: {Messages.Describe(status)}.{SilenceBefore(status, silence)}");
+            {
+                string more = explain is null ? "" : await explain(ct).ConfigureAwait(false);
+                throw new BoardException($"{_where}: the board refused to {what}: {Messages.Describe(status)}{more}.{SilenceBefore(status, silence)}");
+            }
             return answer;
         }
         finally
@@ -548,7 +553,7 @@ public sealed class BoardSession : IAsyncDisposable
                 case MessageType.AuthOk:
                     OnAuthOk(frame);
                     break;
-                case MessageType.WifiScanReply or MessageType.WifiStatusReply:
+                case MessageType.WifiScanReply or MessageType.WifiStatusReply or MessageType.FpgaStatusReply or MessageType.FpgaWatchReply:
                     if (_pending.TryGetValue(frame.Seq, out var reply))
                         reply.TrySetResult(frame);
                     else

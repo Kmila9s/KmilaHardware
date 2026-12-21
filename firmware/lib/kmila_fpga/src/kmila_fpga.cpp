@@ -110,16 +110,20 @@ AckStatus plan_pins(const kvfpga* f, FpgaPinAllowed allowed, FpgaPin* out, size_
     kvfpga_signal_info port;
     kvfpga_pin(f, i, &pin);
     kvfpga_port(f, pin.port, &port);  // the core checked the port and the bit when it opened the image
-    const bool output = port.direction == 1;
-    if (i >= kFpgaMaxPins || pin.gpio > 0xFF || !allowed(uint8_t(pin.gpio), output)) {
+    const uint8_t mode = port.direction == 1                      ? uint8_t(kModeOutput)
+                         : (pin.flags & KVFPGA_PIN_PULL_UP) != 0   ? uint8_t(kModeInputPullUp)
+                         : (pin.flags & KVFPGA_PIN_PULL_DOWN) != 0 ? uint8_t(kModeInputPullDown)
+                                                                   : uint8_t(kModeInput);
+    bool twice = false;
+    for (size_t k = 0; k < count; k++) twice = twice || out[k].gpio == pin.gpio;
+    if (i >= kFpgaMaxPins || pin.gpio > 0xFF || twice || !allowed(uint8_t(pin.gpio), mode)) {
       p.set(kProblemPinNotAllowed, i, pin.gpio);
-      return kBitstreamBad;
+      return kPinNotAllowed;
     }
     FpgaPin& o = out[count++];
     o.gpio = uint8_t(pin.gpio);
-    o.output = output;
+    o.mode = mode;
     o.active_low = (pin.flags & KVFPGA_PIN_ACTIVE_LOW) != 0;
-    o.pull = output ? 0 : (pin.flags & KVFPGA_PIN_PULL_UP) ? 1 : (pin.flags & KVFPGA_PIN_PULL_DOWN) ? 2 : 0;
     o.port = pin.port;
     o.vector = port.vector;
     o.bit = pin.bit;
@@ -129,6 +133,7 @@ AckStatus plan_pins(const kvfpga* f, FpgaPinAllowed allowed, FpgaPin* out, size_
 
 int32_t FpgaRunner::start(kvfpga* f, const FpgaPin* pins, size_t count, const FpgaRun& run, FpgaPinIo& io, uint32_t now_us,
                           uint32_t debounce_us, kvfpga_error* error) {
+  if (kvfpga_reset(f, error) != KVFPGA_OK) return error->code;  // a new run starts from the design's power-up
   f_ = f;
   pins_ = pins;
   count_ = count;
@@ -138,7 +143,7 @@ int32_t FpgaRunner::start(kvfpga* f, const FpgaPin* pins, size_t count, const Fp
   input_ports_ = 0;
   for (size_t i = 0; i < count; i++) {
     out_level_[i] = 0xFF;  // not written yet: the first write_outputs writes every output
-    if (pins[i].output) continue;
+    if (pins[i].output()) continue;
     debounce_[i].reset(io.read(pins[i].gpio), now_us, debounce_us);
     size_t slot = 0;
     while (slot < input_ports_ && inputs_[slot].port != pins[i].port) slot++;
@@ -156,24 +161,28 @@ int32_t FpgaRunner::start(kvfpga* f, const FpgaPin* pins, size_t count, const Fp
     const uint32_t low = 0;
     if (kvfpga_set_input(f_, run_.clock_port, &low, 1, error) != KVFPGA_OK) return error->code;
   }
-  if (int32_t s = read_inputs(io, now_us, error)) return s;
+  bool changed = false;
+  if (int32_t s = read_inputs(io, now_us, changed, error)) return s;
   if (int32_t s = kvfpga_power_up(f_, error)) return s;
   write_outputs(io, true);
   return KVFPGA_OK;
 }
 
-int32_t FpgaRunner::read_inputs(FpgaPinIo& io, uint32_t now_us, kvfpga_error* error) {
+int32_t FpgaRunner::read_inputs(FpgaPinIo& io, uint32_t now_us, bool& changed, kvfpga_error* error) {
+  changed = false;
   for (size_t i = 0; i < count_; i++) {
     const FpgaPin& pin = pins_[i];
-    if (pin.output) continue;
+    if (pin.output()) continue;
     debounce_[i].feed(io.read(pin.gpio), now_us);
     const uint32_t word = pin.bit / 32, mask = 1u << (pin.bit % 32);
     InputPort& in = inputs_[input_slot_[i]];
     if (word >= in.word_count) continue;  // a bit past 256 in a wide port: plan_pins' ports are narrower in practice
+    const uint32_t before = in.words[word];
     if (debounce_[i].level() ^ uint8_t(pin.active_low))
       in.words[word] |= mask;
     else
       in.words[word] &= ~mask;
+    changed = changed || in.words[word] != before;
   }
   for (size_t s = 0; s < input_ports_; s++)
     if (kvfpga_set_input(f_, inputs_[s].port, inputs_[s].words, inputs_[s].word_count, error) != KVFPGA_OK) return error->code;
@@ -183,7 +192,7 @@ int32_t FpgaRunner::read_inputs(FpgaPinIo& io, uint32_t now_us, kvfpga_error* er
 void FpgaRunner::write_outputs(FpgaPinIo& io, bool force) {
   for (size_t i = 0; i < count_; i++) {
     const FpgaPin& pin = pins_[i];
-    if (!pin.output) continue;
+    if (!pin.output()) continue;
     uint32_t words[kMaxPortWords] = {};
     const uint32_t word = pin.bit / 32;
     kvfpga_read(f_, pin.vector, words, word + 1 < kMaxPortWords ? word + 1 : kMaxPortWords);
@@ -196,7 +205,8 @@ void FpgaRunner::write_outputs(FpgaPinIo& io, bool force) {
 }
 
 int32_t FpgaRunner::edge(bool rising, FpgaPinIo& io, uint32_t now_us, kvfpga_error* error) {
-  if (int32_t s = read_inputs(io, now_us, error)) return s;
+  bool changed = false;
+  if (int32_t s = read_inputs(io, now_us, changed, error)) return s;
   const uint32_t level = rising ? 1u : 0u;
   if (kvfpga_set_input(f_, run_.clock_port, &level, 1, error) != KVFPGA_OK) return error->code;
   if (int32_t s = kvfpga_settle(f_, error)) return s;
@@ -206,10 +216,12 @@ int32_t FpgaRunner::edge(bool rising, FpgaPinIo& io, uint32_t now_us, kvfpga_err
   return KVFPGA_OK;
 }
 
-int32_t FpgaRunner::evaluate(FpgaPinIo& io, uint32_t now_us, kvfpga_error* error) {
-  if (int32_t s = read_inputs(io, now_us, error)) return s;
+int32_t FpgaRunner::poll(FpgaPinIo& io, uint32_t now_us, kvfpga_error* error) {
+  bool changed = false;
+  if (int32_t s = read_inputs(io, now_us, changed, error)) return s;
+  if (!changed) return KVFPGA_OK;
   if (int32_t s = kvfpga_settle(f_, error)) return s;
-  cycles_++;
+  if (!run_.clocked()) cycles_++;
   write_outputs(io, false);
   return KVFPGA_OK;
 }
