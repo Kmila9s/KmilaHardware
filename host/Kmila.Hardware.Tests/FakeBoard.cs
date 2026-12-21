@@ -866,5 +866,5 @@ internal sealed class FakeFpga
     /// <summary>The ACK of FPGA_RUN.</summary>
     public AckStatus RunAnswer { get; set; } = AckStatus.Ok;
     /// <summary>The body of FPGA_STATUS_REPLY (85 bytes; all zeros: empty, no problem).</summary>
-    public byte[] Status { get; set; } = new byte[Messages.FpgaStatusBody];
+    public byte[] Status { get; } = new byte[Messages.FpgaStatusBody];
 }
