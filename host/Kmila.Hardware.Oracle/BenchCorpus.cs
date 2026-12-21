@@ -8,8 +8,9 @@ using Kmila.TestKit.Reference;
 namespace Kmila.Hardware.Oracle;
 
 /// <summary>One bench case's design under test, as the author wrote it (principle rector: never rewritten).</summary>
-public sealed partial record BenchDesign(string CaseId, CaseSpec Spec, CaseVariant Vhdl)
+public sealed partial record BenchDesign(CaseSpec Spec, CaseVariant Vhdl)
 {
+    public string CaseId => Spec.Id;
 
     /// <summary>
     /// Whether a source maps generics in an instantiation (<c>generic map</c>). The census only counts these: GHDL
@@ -38,7 +39,7 @@ public static partial class BenchCorpus
             if (only is not null && !c.Spec.Id.Contains(only, StringComparison.OrdinalIgnoreCase)) continue;
             if (c.Spec.SkipReason is { } skip) { yield return (c.Spec.Id, null, $"skip: {skip}"); continue; }
             var vhdl = c.Variants.For(HdlLanguages.Vhdl);
-            yield return vhdl is null ? (c.Spec.Id, null, "no VHDL variant") : (c.Spec.Id, new BenchDesign(c.Spec.Id, c.Spec, vhdl), null);
+            yield return vhdl is null ? (c.Spec.Id, null, "no VHDL variant") : (c.Spec.Id, new BenchDesign(c.Spec, vhdl), null);
         }
     }
 
@@ -85,9 +86,9 @@ public static partial class BenchCorpus
     }
 
     /// <summary>GHDL's synthesis of the design under test to Verilog, then yosys with the fixed script.</summary>
-    public static async Task<BenchNetlist> SynthesizeAsync(BenchDesign d, GhdlReferenceSimulator ghdl, YosysRunner yosys, TimeSpan timeout, CancellationToken ct)
+    public static async Task<BenchNetlist> SynthesizeAsync(BenchDesign d, GhdlReferenceSimulator ghdl, YosysRunner yosys, TimeSpan timeout)
     {
-        var (verilog, ghdlLog) = await ghdl.SynthVerilogAsync(d.Vhdl.SourcePaths, d.Vhdl.Entity, ct);
+        var (verilog, ghdlLog) = await ghdl.SynthVerilogAsync(d.Vhdl.SourcePaths, d.Vhdl.Entity, CancellationToken.None);
         if (verilog is null)
             return new BenchNetlist(d, null, null, "n/a:ghdl", OneLine(ghdlLog), 0);
         // GHDL names the module after the entity as the source writes it (DFF, Contador): VHDL ignores case, yosys does not.
@@ -95,8 +96,8 @@ public static partial class BenchCorpus
             .FirstOrDefault(m => string.Equals(m, d.Vhdl.Entity, StringComparison.OrdinalIgnoreCase));
         if (top is null)
             return new BenchNetlist(d, null, null, "n/a:yosys", $"GHDL's Verilog has no module named like the entity {d.Vhdl.Entity}", 0);
-        var (adjusted, _, left) = GhdlVerilog.InitialValuesOnRegisters(verilog);
-        var (json, log) = await yosys.NetlistAsync(adjusted, top, timeout, ct);
+        var (adjusted, left) = GhdlVerilog.InitialValuesOnRegisters(verilog);
+        var (json, log) = await yosys.NetlistAsync(adjusted, top, timeout);
         if (json is null)
             return new BenchNetlist(d, null, null, "n/a:yosys", OneLine(log), 0);
         // An initial value GHDL wrote on a signal whose driver is not a plain name is lost in yosys: said, not hidden.
@@ -104,7 +105,7 @@ public static partial class BenchCorpus
         try
         {
             var netlist = new YosysJsonSource(json, $"{d.CaseId} ({d.Vhdl.Entity})").Read(top);
-            return new BenchNetlist(d, json, netlist, "ok", note, YosysRunner.CheckProblems(log).Count);
+            return new BenchNetlist(d, json, netlist, "ok", note, YosysRunner.CheckProblems(log));
         }
         catch (FormatException ex)
         {

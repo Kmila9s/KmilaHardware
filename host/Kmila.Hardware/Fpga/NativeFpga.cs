@@ -18,6 +18,7 @@ public sealed class NativeFpga : IDisposable
     private readonly string _origin;
     private IntPtr _image, _arena;
     private readonly IntPtr _handle;
+    private readonly Dictionary<int, int> _widths = [];  // by vector, for the ports and watches
 
     static NativeFpga() => NativeLibrary.SetDllImportResolver(typeof(NativeFpga).Assembly, Resolve);
 
@@ -37,9 +38,6 @@ public sealed class NativeFpga : IDisposable
     public IReadOnlyList<FpgaSignal> Ports { get; }
 
     public IReadOnlyList<FpgaSignal> Watches { get; }
-
-    /// <summary>Flip-flop captures and memory writes since the bitstream was opened or reset.</summary>
-    public ulong Edges => Native.kvfpga_edges(Live());
 
     /// <summary>Opens <paramref name="image"/> (<paramref name="origin"/> names it in errors), at its initial state.</summary>
     public static NativeFpga Open(byte[] image, string origin)
@@ -66,18 +64,23 @@ public sealed class NativeFpga : IDisposable
         }
     }
 
-    public FpgaSignal Port(string name) =>
-        Ports.FirstOrDefault(p => p.Name == name)
-        ?? throw new KvfpgaException($"{_origin}: the design has no port {name}; it has {string.Join(", ", Ports.Select(p => p.Name))}.");
+    /// <summary>The port named <paramref name="name"/>, case ignored as in VHDL; null when there is none.</summary>
+    public FpgaSignal? FindPort(string name) =>
+        Ports.FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
 
-    public int Width(FpgaSignal signal) => (int)Native.kvfpga_read(Live(), (uint)signal.Vector, null, 0);
+    public FpgaSignal Port(string name) =>
+        FindPort(name) ?? throw new KvfpgaException($"{_origin}: the design has no port {name}; it has {string.Join(", ", Ports.Select(p => p.Name))}.");
+
+    public int Width(FpgaSignal signal) =>
+        _widths.TryGetValue(signal.Vector, out int width) ? width : (int)Native.kvfpga_read(Live(), (uint)signal.Vector, null, 0);
 
     /// <summary>Sets an input (bit 0 in bit 0 of <c>words[0]</c>); it takes effect at the next <see cref="Settle"/>.</summary>
     public void Set(FpgaSignal input, uint[] words)
     {
         int index = IndexOf(input);
         var error = default(Native.Error);
-        Check(Native.kvfpga_set_input(Live(), (uint)index, words, (uint)words.Length, ref error), error, $"{_origin}, input {input.Name}");
+        int status = Native.kvfpga_set_input(Live(), (uint)index, words, (uint)words.Length, ref error);
+        if (status != 0) Check(status, error, $"{_origin}, input {input.Name}");
     }
 
     /// <summary>Evaluates until stable: logic, resets, latches and every clock edge since the last settle.</summary>
@@ -100,9 +103,13 @@ public sealed class NativeFpga : IDisposable
     public uint[] Read(FpgaSignal signal)
     {
         var words = new uint[Bitstream.WordsOf(Width(signal))];
-        Native.kvfpga_read(Live(), (uint)signal.Vector, words, (uint)words.Length);
+        Read(signal, words);
         return words;
     }
+
+    /// <summary>Reads into <paramref name="words"/> (as many words as it holds): no allocation, for a loop.</summary>
+    public void Read(FpgaSignal signal, uint[] words) =>
+        Native.kvfpga_read(Live(), (uint)signal.Vector, words, (uint)words.Length);
 
     /// <summary>Back to the initial state (power-up), inputs included.</summary>
     public void Reset()
@@ -130,7 +137,7 @@ public sealed class NativeFpga : IDisposable
     private int IndexOf(FpgaSignal port)
     {
         for (int i = 0; i < Ports.Count; i++)
-            if (ReferenceEquals(Ports[i], port) || Ports[i] == port) return i;
+            if (Ports[i] == port) return i;
         throw new KvfpgaException($"{_origin}: {port.Name} is not one of this design's ports.");
     }
 
@@ -145,6 +152,7 @@ public sealed class NativeFpga : IDisposable
             var name = new byte[info.NameLen];
             if (info.NameLen > 0) Marshal.Copy(info.Name, name, 0, (int)info.NameLen);
             list.Add(new FpgaSignal(Encoding.UTF8.GetString(name), (int)info.Vector, (int)info.Direction));
+            _widths[(int)info.Vector] = (int)info.Width;
         }
         return list;
     }
@@ -201,7 +209,6 @@ public sealed class NativeFpga : IDisposable
         [DllImport(Library)] public static extern int kvfpga_settle(IntPtr f, ref Error error);
         [DllImport(Library)] public static extern int kvfpga_power_up(IntPtr f, ref Error error);
         [DllImport(Library)] public static extern uint kvfpga_read(IntPtr f, uint vector, uint[]? words, uint wordCount);
-        [DllImport(Library)] public static extern ulong kvfpga_edges(IntPtr f);
         [DllImport(Library)] public static extern uint kvfpga_describe(ref Error error, byte[] text, uint size);
     }
 }

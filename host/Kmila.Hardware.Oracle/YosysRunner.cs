@@ -8,24 +8,26 @@ namespace Kmila.Hardware.Oracle;
 /// <c>$dff</c> cells: <c>-nordff</c>), <c>$pmux</c> turned into <c>$mux</c> trees, enables and synchronous resets of
 /// flip-flops as plain logic (<c>dffunmap</c>) and every undefined bit set to 0 (D-HW24). Development and CI only (D-HW6).
 /// </summary>
-public sealed class YosysRunner(string yosys = "yosys")
+public sealed class YosysRunner
 {
     /// <summary>The script, before <c>write_json</c>; <c>{top}</c> is the design's module.</summary>
+    private const string Tool = "yosys";
+
     public const string Script =
         "hierarchy -check -top {top}; proc; flatten; opt; memory -nomap -nordff; opt -full; wreduce; pmuxtree; dffunmap; " +
         "setundef -undriven -zero; opt_clean -purge; check";
 
     /// <summary>yosys's version line, or why it cannot run.</summary>
-    public async Task<(bool Installed, string Version)> VersionAsync(CancellationToken ct = default)
+    public async Task<(bool Installed, string Version)> VersionAsync()
     {
         try
         {
-            var (rc, output) = await ToolRun.RunAsync(yosys, ["-V"], Path.GetTempPath(), TimeSpan.FromSeconds(30), ct);
+            var (rc, output) = await ToolRun.RunAsync(Tool, ["-V"], Path.GetTempPath(), TimeSpan.FromSeconds(30));
             return (rc == 0, output.Trim());
         }
         catch (Win32Exception ex)
         {
-            return (false, $"{yosys} could not run ({ex.Message})");
+            return (false, $"{Tool} could not run ({ex.Message})");
         }
     }
 
@@ -33,11 +35,11 @@ public sealed class YosysRunner(string yosys = "yosys")
     /// The JSON netlist of module <paramref name="top"/> in <paramref name="verilog"/>, or null with the log when yosys
     /// fails or takes longer than <paramref name="timeout"/>. The log also holds <c>check</c>'s warnings.
     /// </summary>
-    public async Task<(string? Json, string Log)> NetlistAsync(string verilog, string top, TimeSpan timeout, CancellationToken ct = default)
+    public async Task<(string? Json, string Log)> NetlistAsync(string verilog, string top, TimeSpan timeout)
     {
         string script = $"read_verilog design.v; {Script.Replace("{top}", top, StringComparison.Ordinal)}; write_json design.json";
-        var (rc, log, outputs) = await ScriptAsync(new Dictionary<string, string> { ["design.v"] = verilog }, script, ["design.json"], timeout, ct);
-        return rc == 0 && outputs["design.json"] is { } json ? (json, log) : (null, $"yosys exit {rc}: {Tail(log)}");
+        var (rc, log, outputs) = await ScriptAsync(new Dictionary<string, string> { ["design.v"] = verilog }, script, ["design.json"], timeout);
+        return rc == 0 && outputs["design.json"] is { } json ? (json, log) : (null, $"yosys exit {rc}: {BenchCorpus.OneLine(log)}");
     }
 
     /// <summary>
@@ -46,7 +48,7 @@ public sealed class YosysRunner(string yosys = "yosys")
     /// script wrote (null when it did not).
     /// </summary>
     public async Task<(int ExitCode, string Log, IReadOnlyDictionary<string, string?> Outputs)> ScriptAsync(
-        IReadOnlyDictionary<string, string> files, string script, IReadOnlyList<string> outputs, TimeSpan timeout, CancellationToken ct = default)
+        IReadOnlyDictionary<string, string> files, string script, IReadOnlyList<string> outputs, TimeSpan timeout)
     {
         string work = ToolRun.NewFolder();
         try
@@ -54,7 +56,7 @@ public sealed class YosysRunner(string yosys = "yosys")
             foreach (var (name, text) in files)
                 File.WriteAllText(Path.Combine(work, name), text);
             File.WriteAllText(Path.Combine(work, "script.ys"), script);
-            var (rc, log) = await ToolRun.RunAsync(yosys, ["-s", "script.ys"], work, timeout, ct);
+            var (rc, log) = await ToolRun.RunAsync(Tool, ["-s", "script.ys"], work, timeout);
             var texts = outputs.ToDictionary(o => o, o => File.Exists(Path.Combine(work, o)) ? File.ReadAllText(Path.Combine(work, o)) : null);
             return (rc, log, texts);
         }
@@ -64,12 +66,7 @@ public sealed class YosysRunner(string yosys = "yosys")
         }
     }
 
-    /// <summary>The number of problems <c>check</c> reported in a log, and their lines.</summary>
-    public static (int Count, IReadOnlyList<string> Lines) CheckProblems(string log)
-    {
-        var lines = log.Split('\n').Select(l => l.Trim()).Where(l => l.StartsWith("Warning:", StringComparison.Ordinal)).ToList();
-        return (lines.Count, lines);
-    }
-
-    private static string Tail(string log) => log.Length <= 600 ? log.Trim() : "…" + log[^600..].Trim();
+    /// <summary>The number of problems <c>check</c> reported in a log.</summary>
+    public static int CheckProblems(string log) =>
+        log.Split('\n').Count(l => l.TrimStart().StartsWith("Warning:", StringComparison.Ordinal));
 }

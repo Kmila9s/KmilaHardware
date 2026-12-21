@@ -19,21 +19,19 @@ namespace Kmila.Hardware.Oracle;
 /// </summary>
 public static partial class GhdlVerilog
 {
-    /// <summary>The Verilog with each isignal's initial value also on its driver, and how many were moved and left (a driver that is not a plain name).</summary>
-    public static (string Verilog, int Moved, int Left) InitialValuesOnRegisters(string verilog)
+    /// <summary>The Verilog with each isignal's initial value also on its driver, and how many stay off a register (a driver that is not a plain name).</summary>
+    public static (string Verilog, int Left) InitialValuesOnRegisters(string verilog)
     {
-        int moved = 0;
         // Module by module: GHDL's net names (n5, n63) repeat in every module.
         string result = Module().Replace(verilog, module => IsignalInit().Replace(module.Value, m =>
         {
             string driver = m.Groups["driver"].Value;
             if (!Regex.IsMatch(module.Value, $@"(?m)^\s*{Regex.Escape(driver)}\s*<=")) return m.Value;
-            moved++;
             string indent = m.Groups["indent"].Value;
             return $"{m.Value}{indent}initial\n{indent}  {driver} = {m.Groups["value"].Value};\n";
         }));
         int left = IsignalWithInit().Count(verilog) - IsignalInit().Count(verilog);
-        return (result, moved, left);
+        return (result, left);
     }
 
     [GeneratedRegex(@"^module\b.*?^endmodule\b", RegexOptions.Multiline | RegexOptions.Singleline)]

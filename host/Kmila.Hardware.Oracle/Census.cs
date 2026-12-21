@@ -14,7 +14,7 @@ public static class Census
         var cases = BenchCorpus.Load(casesDir, only).ToList();
         var designs = cases.Where(c => c.Design is not null).Select(c => c.Design!).ToList();
         var results = await BenchCorpus.ForEachAsync(designs, parallel, "census",
-            d => BenchCorpus.SynthesizeAsync(d, ghdl, yosys, timeout, CancellationToken.None), r => r.Status);
+            d => BenchCorpus.SynthesizeAsync(d, ghdl, yosys, timeout), r => r.Status);
         var byCase = results.ToDictionary(r => r.Design.CaseId, StringComparer.Ordinal);
         File.WriteAllLines(output, ["case\tentity\tstatus\tcells\tports\tgenerics\tcheck\tdetail",
             .. cases.Select(c => byCase.TryGetValue(c.CaseId, out var r) ? Row(r) : $"{c.CaseId}\t\t{c.Skip}\t\t\t\t\t")]);

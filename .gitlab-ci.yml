@@ -20,17 +20,24 @@ stages:
 variables:
     GIT_DEPTH: "20"
 
+# Siblings at the layout the ProjectReferences expect (../App/Kmila, ../<engine repo>), read only. $SIBLINGS lists the
+# engine repos a job needs besides the App.
+.clone-siblings:
+    script:
+        - for r in $SIBLINGS App; do rm -rf ../$r; done
+        - for r in $SIBLINGS; do git clone --depth 20 "http://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}:8083/${CI_PROJECT_NAMESPACE}/$r.git" ../$r; done
+        - mkdir -p ../App && git clone --depth 20 "http://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}:8083/${CI_PROJECT_NAMESPACE}/Kmila.git" ../App/Kmila
+
 host:
     stage: test
     image: mcr.microsoft.com/dotnet/sdk:10.0-noble
+    variables:
+        SIBLINGS: "Parser LibraryCompiler Interpreter TimeMachine Debugger"
     before_script:
         # cmake and g++ build the virtual FPGA's native core (core/, libkvfpga.so) for the cosimulation tests.
         - apt-get update -qq && apt-get install -y -qq --no-install-recommends cmake g++ make > /dev/null
     script:
-        # Siblings at the layout the ProjectReferences expect (../App/Kmila, ../<engine repo>), read only.
-        - rm -rf ../Parser ../LibraryCompiler ../Interpreter ../TimeMachine ../Debugger ../App
-        - for r in Parser LibraryCompiler Interpreter TimeMachine Debugger; do git clone --depth 20 "http://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}:8083/${CI_PROJECT_NAMESPACE}/$r.git" ../$r; done
-        - mkdir -p ../App && git clone --depth 20 "http://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}:8083/${CI_PROJECT_NAMESPACE}/Kmila.git" ../App/Kmila
+        - !reference [.clone-siblings, script]
         - cd host
         - dotnet build -c Release -p:TargetFrameworks=net10.0
         # Each assertion says what was expected, what came and in which case (regla 25).
@@ -67,10 +74,10 @@ kvfpga-oracle:
     stage: test
     extends: .yosys
     timeout: 1h
+    variables:
+        SIBLINGS: "Parser LibraryCompiler Interpreter TimeMachine Debugger SimulatorBench"
     script:
-        - rm -rf ../Parser ../LibraryCompiler ../Interpreter ../TimeMachine ../Debugger ../App ../SimulatorBench
-        - for r in Parser LibraryCompiler Interpreter TimeMachine Debugger SimulatorBench; do git clone --depth 20 "http://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}:8083/${CI_PROJECT_NAMESPACE}/$r.git" ../$r; done
-        - mkdir -p ../App && git clone --depth 20 "http://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}:8083/${CI_PROJECT_NAMESPACE}/Kmila.git" ../App/Kmila
+        - !reference [.clone-siblings, script]
         # The oracle only compiles netlists (managed code): the native core is not needed here.
         - dotnet build host/Kmila.Hardware.Oracle -c Release -p:TargetFrameworks=net10.0 -p:KvfpgaSkip=true
         - dotnet run --project host/Kmila.Hardware.Oracle -c Release -p:TargetFrameworks=net10.0 --no-build -- cells --check

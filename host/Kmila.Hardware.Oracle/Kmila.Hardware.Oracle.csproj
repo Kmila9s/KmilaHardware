@@ -9,7 +9,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Kmila.Hardware/Kmila.Hardware.csproj" />
-    <!-- Bench cases, the GHDL reference runner and Kmila.Shared's VCD reader, read as they are (rule 37). -->
+    <!-- Bench cases and the GHDL reference runner (TestKit), and through it Kmila's front-end and synthesizer (hw6), read as they are (rule 37). -->
     <ProjectReference Include="$(KmilaAppDir)Kmila.TestKit/Kmila.TestKit.csproj" />
   </ItemGroup>
 </Project>

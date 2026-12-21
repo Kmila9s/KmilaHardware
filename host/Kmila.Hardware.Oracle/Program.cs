@@ -8,6 +8,7 @@ namespace Kmila.Hardware.Oracle;
 ///   census --cases DIR [--only TEXT] [--out FILE] [--timeout S] [--parallel N]
 ///   cells [--out FILE] [--seed N] [--per-type N] [--check]
 ///   regen --cases DIR [--only TEXT] [--out DIR] [--timeout S] [--parallel N] [--check]
+///   hw6 --cases DIR [--only TEXT] [--out FILE] [--parallel N]   (Kmila's own netlist: what it lacks to run exactly; no GHDL or yosys)
 /// </summary>
 public static class Program
 {
@@ -26,8 +27,10 @@ public static class Program
                 "regen" => await Regen.RunAsync(Require(options, "--cases"), options.GetValueOrDefault("--only"),
                     options.GetValueOrDefault("--out") ?? "conformance/kvfpga/bench", TimeSpan.FromSeconds(Int(options, "--timeout") ?? 300),
                     Int(options, "--parallel") ?? 2, options.ContainsKey("--check")),
-                null => Fail("a command is needed: census, cells or regen."),
-                _ => Fail($"unknown command '{command}' (census, cells, regen)."),
+                "hw6" => await Hw6Readiness.RunAsync(Require(options, "--cases"), options.GetValueOrDefault("--only"),
+                    options.GetValueOrDefault("--out") ?? "hw6.tsv", Int(options, "--parallel") ?? 2),
+                null => Fail("a command is needed: census, cells, regen or hw6."),
+                _ => Fail($"unknown command '{command}' (census, cells, regen, hw6)."),
             };
         }
         catch (Exception ex) when (ex is ArgumentException or FormatException or IOException or InvalidDataException or FpgaCompileException)

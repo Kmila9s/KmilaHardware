@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
+using Interpreter.Vhdl.Models;
 using Kmila.Hardware.Fpga;
 using Kmila.TestKit.Cases;
 using Kmila.TestKit.Reference;
@@ -17,7 +18,7 @@ namespace Kmila.Hardware.Oracle;
 public static partial class GhdlTrace
 {
     /// <summary>The trace, or why there is none: the run failed (<c>n/a:reference</c>) or the ports are not found as the netlist has them (<c>n/a:ports</c>).</summary>
-    public static async Task<(FpgaTrace? Trace, string Status, string Problem)> RunAsync(BenchDesign d, Netlist netlist, IReadOnlyList<string> comments, TimeSpan timeout, CancellationToken ct)
+    public static async Task<(FpgaTrace? Trace, string Status, string Problem)> RunAsync(BenchDesign d, Netlist netlist, IReadOnlyList<string> comments, TimeSpan timeout)
     {
         var request = CaseSimulation.Reference(d.Spec, d.Vhdl);
         string work = ToolRun.NewFolder();
@@ -29,20 +30,21 @@ public static partial class GhdlTrace
             foreach (var source in request.Sources)
             {
                 // The copy GhdlReferenceSimulator analyzes for the bench: time literals spaced, nothing else.
-                string name = Path.GetFileName(source), text = await File.ReadAllTextAsync(source, ct);
-                await File.WriteAllTextAsync(Path.Combine(work, name), GhdlReferenceSimulator.SpaceTimeUnits(text), ct);
+                string name = Path.GetFileName(source), text = await File.ReadAllTextAsync(source);
+                await File.WriteAllTextAsync(Path.Combine(work, name), GhdlReferenceSimulator.SpaceTimeUnits(text));
                 copies.Add(name);
                 architecture = LastArchitecture(text, netlist.Top) ?? architecture;
             }
-            var (rc, log) = await ToolRun.RunAsync("ghdl", ["-a", .. common, .. copies], work, timeout, ct);
+            var (rc, log) = await ToolRun.RunAsync("ghdl", ["-a", .. common, .. copies], work, timeout);
             if (rc != 0) return (null, "n/a:reference", $"ghdl -a failed (exit {rc}): {BenchCorpus.OneLine(log)}");
 
             var reader = new Reader(netlist, architecture);
             (rc, log) = await ToolRun.RunAsync("ghdl", ["--elab-run", .. common, request.Top, "--trace-signals", $"--stop-time={request.DurationNs}ns"],
-                work, timeout, ct, reader.Line);
-            // As the bench judges its golden (CaseSimulation.Golden): a clean run, or the failure the case expects.
-            if (d.Spec.ExpectedFailure is { } failure ? rc == 0 || !log.Contains(failure, StringComparison.Ordinal) : rc != 0)
-                return (null, "n/a:reference", $"ghdl --elab-run exit {rc}{(d.Spec.ExpectedFailure is { } f ? $", the case expects \"{f}\"" : "")}: {BenchCorpus.OneLine(log)}");
+                work, timeout, reader.Line);
+            // Judged as the bench judges its golden: a clean run, or the failure the case expects. The trace stands for
+            // the dump this run does not write ("").
+            if (CaseSimulation.Golden(d.Spec, new ReferenceRun(rc == 0, "", log, rc)).Problem is { } problem)
+                return (null, "n/a:reference", $"ghdl --elab-run: {problem}");
             return (reader.Trace(comments), "ok", "");
         }
         catch (FormatException ex)
@@ -56,11 +58,6 @@ public static partial class GhdlTrace
     }
 
     /// <summary>
-    /// Reads <c>--trace-signals</c> line by line: a block of every signal's element at elaboration, then one block per
-    /// cycle after <c>Now is &lt;time&gt; +&lt;delta&gt;</c>. An element line is
-    /// <c>.tb(arch).uut@entity(arch).port(3) &lt;address&gt; … val='1'; drv='1'</c>.
-    /// </summary>
-    /// <summary>
     /// The architecture of <paramref name="entity"/> that <paramref name="vhdl"/> analyzes last, or null: the one an
     /// instance without a configuration gets, and the one <c>ghdl synth</c> synthesizes (the most recently analyzed).
     /// </summary>
@@ -69,6 +66,11 @@ public static partial class GhdlTrace
             .Where(m => string.Equals(m.Groups["entity"].Value, entity, StringComparison.OrdinalIgnoreCase))
             .Select(m => m.Groups["name"].Value.ToLowerInvariant()).LastOrDefault();
 
+    /// <summary>
+    /// Reads <c>--trace-signals</c> line by line: a block of every signal's element at elaboration, then one block per
+    /// cycle after <c>Now is &lt;time&gt; +&lt;delta&gt;</c>. An element line is
+    /// <c>.tb(arch).uut@entity(arch).port(3) &lt;address&gt; … val='1'; drv='1'</c>.
+    /// </summary>
     /// <param name="architecture">The architecture the netlist comes from: among instances with the same ports, the one compared.</param>
     internal sealed class Reader(Netlist netlist, string? architecture)
     {
@@ -224,12 +226,8 @@ public static partial class GhdlTrace
 
         private static long Femtoseconds(string number, string unit, string line)
         {
-            long scale = unit switch
-            {
-                "fs" => 1, "ps" => 1_000, "ns" => 1_000_000, "us" => 1_000_000_000, "ms" => 1_000_000_000_000,
-                "sec" => 1_000_000_000_000_000, "min" => 60_000_000_000_000_000, "hr" => 3_600_000_000_000_000_000,
-                _ => throw new FormatException($"GHDL's trace has the time unit \"{unit}\" in \"{line}\"."),
-            };
+            if (!PhysicalTime.UnitFs.TryGetValue(unit, out long scale))
+                throw new FormatException($"GHDL's trace has the time unit \"{unit}\" in \"{line}\".");
             return checked(long.Parse(number, NumberStyles.None, CultureInfo.InvariantCulture) * scale);
         }
     }

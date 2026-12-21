@@ -146,58 +146,86 @@ public sealed record TraceReport(int Intervals, int Compared, int Unknown, int U
 /// between instants with input changes (docs/KVFPGA.md «Comparación con GHDL»): the values within an instant, and an
 /// 'after' shorter than the interval, do not count. The inputs of each delta cycle are applied in order, each settled
 /// before the next: a data change one delta after a clock edge comes after the edge, as in the reference. The FPGA
-/// powers up with the inputs at elaboration, so a change at time 0 from a known value is an edge; a bit that is not
-/// 0/1 then (U) powers up at its first value at time 0, since rising_edge needs a known value before. A trace without
-/// elaboration values powers up with its first inputs (no edge).
+/// powers up with the inputs at elaboration. A bit that leaves a value other than 0/1 (U, X) is never an edge, since
+/// rising_edge needs a known value before: such bits take their new value first, without edges, and the rest after.
 /// </summary>
 public static class TraceReplay
 {
     public static TraceReport Run(NativeFpga fpga, FpgaTrace trace, string origin)
     {
-        var map = trace.Ports.Select(p => fpga.Ports.FirstOrDefault(q => string.Equals(q.Name, p.Name, StringComparison.OrdinalIgnoreCase))
+        var map = trace.Ports.Select(p => fpga.FindPort(p.Name)
             ?? throw new KvfpgaException($"{origin}: the trace has port {p.Name}, the design does not (it has {string.Join(", ", fpga.Ports.Select(q => q.Name))}).")).ToList();
         var outputs = Enumerable.Range(0, trace.Ports.Count).Where(i => trace.Ports[i].Direction == PortDirection.Output).ToList();
-        var expected = new string?[trace.Ports.Count];
+        // Per output: the reference as words, or null when it is not 0/1 (or not known yet); and a buffer to read into.
+        var expected = new uint[]?[trace.Ports.Count];
+        var notBinary = new bool[trace.Ports.Count];
+        var got = trace.Ports.Select(p => new uint[Bitstream.WordsOf(p.Width)]).ToArray();
+        var last = new string?[trace.Ports.Count];  // each input's last value in the trace (null: none yet, as U)
         var mismatches = new List<TraceMismatch>();
         int intervals = 0, compared = 0, unknown = 0, unknownInputs = 0;
         bool started = false;
-        bool poweredUp = trace.Initial.Count > 0;
-        if (poweredUp) PowerUp(fpga, trace, map, ref unknownInputs);
-        foreach (var c in trace.Initial.Where(c => trace.Ports[c.Port].Direction == PortDirection.Output))
-            expected[c.Port] = c.Bits;
-        long instant = -1;
+
+        void Expect(int port, string bits)
+        {
+            expected[port] = FpgaBits.FromText(bits, trace.Ports[port].Width, out notBinary[port]);
+        }
 
         void Compare(long time)
         {
             foreach (int o in outputs)
             {
                 if (expected[o] is not { } want) continue;
-                int width = trace.Ports[o].Width;
-                string reference = FpgaBits.ToText(FpgaBits.FromText(want, width, out bool notBinary), width);
-                if (notBinary) { unknown++; continue; }
+                if (notBinary[o]) { unknown++; continue; }
                 compared++;
-                string got = FpgaBits.ToText(fpga.Read(map[o]), width);
-                if (got != reference) mismatches.Add(new TraceMismatch(trace.Ports[o].Name, time, intervals, reference, got));
+                fpga.Read(map[o], got[o]);
+                if (!want.AsSpan().SequenceEqual(got[o]))
+                {
+                    int width = trace.Ports[o].Width;
+                    mismatches.Add(new TraceMismatch(trace.Ports[o].Name, time, intervals, FpgaBits.ToText(want, width), FpgaBits.ToText(got[o], width)));
+                }
             }
         }
 
+        if (trace.Initial.Count > 0)
+        {
+            foreach (var c in trace.Initial)
+            {
+                if (trace.Ports[c.Port].Direction == PortDirection.Output) { Expect(c.Port, c.Bits); continue; }
+                fpga.Set(map[c.Port], FpgaBits.FromText(c.Bits, trace.Ports[c.Port].Width, out _));
+                last[c.Port] = c.Bits;
+            }
+            fpga.PowerUp();
+        }
+        long instant = -1;
         foreach (var step in trace.Steps)
         {
-            bool inputs = step.Changes.Any(c => trace.Ports[c.Port].Direction == PortDirection.Input);
+            bool inputs = false;
+            foreach (var c in step.Changes) inputs |= trace.Ports[c.Port].Direction == PortDirection.Input;
             bool next = inputs && step.TimeFs != instant;
             if (next && started) Compare(step.TimeFs);  // the end of the interval before this instant
+            bool waking = false;
             foreach (var c in step.Changes)
             {
                 var port = trace.Ports[c.Port];
-                if (port.Direction == PortDirection.Output) { expected[c.Port] = c.Bits; continue; }
+                if (port.Direction == PortDirection.Output) { Expect(c.Port, c.Bits); continue; }
+                if (Waking(last[c.Port], c.Bits) is { } woken)
+                {
+                    fpga.Set(map[c.Port], FpgaBits.FromText(woken, port.Width, out _));
+                    waking = true;
+                }
+            }
+            if (waking) fpga.PowerUp();
+            foreach (var c in step.Changes)
+            {
+                var port = trace.Ports[c.Port];
+                if (port.Direction == PortDirection.Output) continue;
                 fpga.Set(map[c.Port], FpgaBits.FromText(c.Bits, port.Width, out bool unknownInput));
                 if (unknownInput) unknownInputs++;
+                last[c.Port] = c.Bits;
             }
             if (inputs)
             {
-                if (!poweredUp) fpga.PowerUp();
-                else fpga.Settle();
-                poweredUp = true;
+                fpga.Settle();
                 started = true;
                 if (next) intervals++;
                 instant = step.TimeFs;
@@ -207,19 +235,22 @@ public static class TraceReplay
         return new TraceReport(intervals, compared, unknown, unknownInputs, mismatches);
     }
 
-    private static void PowerUp(NativeFpga fpga, FpgaTrace trace, IReadOnlyList<FpgaSignal> map, ref int unknownInputs)
+    /// <summary>
+    /// The value an input takes without edges before <paramref name="now"/>: its bits that were not 0/1 (or not known)
+    /// get their new value and the others keep the old one; null when no such bit changes.
+    /// </summary>
+    private static string? Waking(string? before, string now)
     {
-        // Each input's first value at time 0, in whichever delta it comes.
-        var atZero = new Dictionary<int, string>();
-        foreach (var c in trace.Steps.TakeWhile(s => s.TimeFs == 0).SelectMany(s => s.Changes))
-            atZero.TryAdd(c.Port, c.Bits);
-        foreach (var c in trace.Initial.Where(c => trace.Ports[c.Port].Direction == PortDirection.Input))
+        var bits = now.ToCharArray();
+        bool any = false;
+        for (int i = 0; i < bits.Length; i++)
         {
-            string after = atZero.GetValueOrDefault(c.Port) ?? c.Bits;
-            var bits = c.Bits.Select((b, i) => b is '0' or '1' or 'L' or 'H' or 'l' or 'h' || i >= after.Length ? b : after[i]).ToArray();
-            fpga.Set(map[c.Port], FpgaBits.FromText(new string(bits), trace.Ports[c.Port].Width, out bool unknownInput));
-            if (unknownInput) unknownInputs++;
+            // Aligned from the right (least significant bit last), as FpgaBits reads them.
+            int j = before is null ? -1 : before.Length - (bits.Length - i);
+            char old = j >= 0 ? before![j] : 'U';
+            if (FpgaBits.IsBinary(old)) bits[i] = old;
+            else any |= old != bits[i];
         }
-        fpga.PowerUp();
+        return any ? new string(bits) : null;
     }
 }

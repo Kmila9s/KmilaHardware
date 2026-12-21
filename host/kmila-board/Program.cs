@@ -39,8 +39,8 @@ public static class Program
           kmila-board fpga sim (--kbit F.kbit | --netlist F.json[.gz] [--top T]) --trace T.trace[.gz]
                                                                 la FPGA virtual con las entradas del testbench, contra GHDL
           kmila-board fpga sim (--kbit F.kbit | --netlist F.json[.gz] [--top T]) [--cycles N] [--clock C]
-                          [--set PUERTO=VALOR …] [--every K]   la FPGA virtual con el reloj C (sin la opción: la entrada
-                                                                de un bit que se llama como un reloj) N ciclos; las
+                          [--set PUERTO=VALOR …] [--every K]   la FPGA virtual con el reloj C (sin la opción: la primera
+                                                                entrada de un bit con nombre de reloj, como en bench) N ciclos; las
                                                                 salidas tras cada K flancos (0: solo la velocidad)
 
         --board: dónde está la placa. Un puerto serie (/dev/ttyUSB0, COM3), su nombre (kmila-a1b2c3 o

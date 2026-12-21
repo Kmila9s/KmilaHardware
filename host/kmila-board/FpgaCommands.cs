@@ -1,9 +1,8 @@
 using System.Diagnostics;
 using System.Globalization;
-using System.IO.Compression;
-using System.Text;
 using Kmila.Hardware.Fpga;
 using Kmila.Hardware.Fpga.Yosys;
+using Kmila.Shared.Services;
 
 namespace Kmila.Hardware.Cli;
 
@@ -42,7 +41,7 @@ internal static class FpgaCommands
         {
             if (o.Get("--cycles") is not null || o.Get("--set") is not null)
                 throw new UsageException("--trace replays the testbench's inputs: it does not go with --cycles or --set.");
-            var report = TraceReplay.Run(fpga, FpgaTrace.Parse(ReadText(tracePath), tracePath), tracePath);
+            var report = TraceReplay.Run(fpga, FpgaTrace.Parse(FpgaFiles.ReadText(tracePath), tracePath), tracePath);
             Console.WriteLine($"{tracePath}: {report.Describe()}");
             return report.Matches ? 0 : 1;
         }
@@ -63,25 +62,39 @@ internal static class FpgaCommands
             var port = Input(fpga, set[..eq], "--set");
             fpga.Set(port, Value(set[(eq + 1)..], fpga.Width(port), set));
         }
-        fpga.Set(clock, [0]);
+        uint[] low = [0], high = [1];
+        fpga.Set(clock, low);
         fpga.PowerUp();
 
         var outputs = fpga.Ports.Where(p => p.Direction == 1).ToList();
-        if (every > 0) Console.WriteLine("cycle\t" + string.Join('\t', outputs.Select(p => p.Name)));
+        var words = outputs.Select(p => new uint[Bitstream.WordsOf(fpga.Width(p))]).ToArray();
+        using var output = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = false };
+        if (every > 0) output.WriteLine("cycle\t" + string.Join('\t', outputs.Select(p => p.Name)));
         var watch = Stopwatch.StartNew();
         for (long c = 1; c <= cycles; c++)
         {
-            fpga.Set(clock, [1]);
+            fpga.Set(clock, high);
             fpga.Settle();
             if (every > 0 && c % every == 0)
-                Console.WriteLine(c.ToString(CultureInfo.InvariantCulture) + "\t" + string.Join('\t', outputs.Select(p => FpgaBits.ToText(fpga.Read(p), fpga.Width(p)))));
-            fpga.Set(clock, [0]);
+            {
+                output.Write(c.ToString(CultureInfo.InvariantCulture));
+                for (int i = 0; i < outputs.Count; i++)
+                {
+                    fpga.Read(outputs[i], words[i]);
+                    output.Write('\t');
+                    output.Write(FpgaBits.ToText(words[i], fpga.Width(outputs[i])));
+                }
+                output.WriteLine();
+            }
+            fpga.Set(clock, low);
             fpga.Settle();
         }
         watch.Stop();
+        output.Flush();
         double seconds = Math.Max(watch.Elapsed.TotalSeconds, 1e-9);
+        string what = every > 0 ? $"with the outputs printed every {every}" : "in the native core";
         Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture,
-            $"{cycles} cycles of {clock.Name} in {watch.Elapsed.TotalMilliseconds:0.###} ms: {cycles / seconds:0} cycles/s in the native core"));
+            $"{cycles} cycles of {clock.Name} in {watch.Elapsed.TotalMilliseconds:0.###} ms: {cycles / seconds:0} cycles/s {what}"));
         return 0;
     }
 
@@ -98,39 +111,26 @@ internal static class FpgaCommands
 
     private static (Netlist Netlist, FpgaCompileResult Compiled) Compile(string path, string? top, bool watches)
     {
-        var netlist = new YosysJsonSource(ReadText(path), path).Read(top);
+        var netlist = new YosysJsonSource(FpgaFiles.ReadText(path), path).Read(top);
         var compiled = BitstreamCompiler.Compile(netlist, new FpgaCompileOptions(Watches: watches));
         foreach (var w in compiled.Warnings) Console.Error.WriteLine($"kmila-board: warning: {w}");
         return (netlist, compiled);
     }
 
-    // A file as text; .gz files (the bench's data) unpacked.
-    private static string ReadText(string path)
-    {
-        if (!path.EndsWith(".gz", StringComparison.OrdinalIgnoreCase)) return File.ReadAllText(path);
-        using var gz = new GZipStream(File.OpenRead(path), CompressionMode.Decompress);
-        using var reader = new StreamReader(gz, Encoding.UTF8);
-        return reader.ReadToEnd();
-    }
-
     private static FpgaSignal Input(NativeFpga fpga, string name, string option)
     {
-        var port = fpga.Ports.FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
-        return port is { Direction: 0 }
+        return fpga.FindPort(name) is { Direction: 0 } port
             ? port
             : throw new UsageException($"{option}: the design has no input '{name}'; its inputs are {string.Join(", ", fpga.Ports.Where(p => p.Direction == 0).Select(p => p.Name))}.");
     }
 
-    // The input that clocks the design: the only one-bit input named like a clock (clk, clock, …).
+    // The input that clocks the design: the first one-bit input named like a clock, by the rule the editor and
+    // 'kmila-board bench' use (ClockPortPolicy: clk, clock, sys_clk, clk_i, aclk…), so both clock the same port.
     private static FpgaSignal DefaultClock(NativeFpga fpga)
     {
         var inputs = fpga.Ports.Where(p => p.Direction == 0 && fpga.Width(p) == 1).ToList();
-        var clocks = inputs.Where(p => p.Name.Contains("clk", StringComparison.OrdinalIgnoreCase) || p.Name.Contains("clock", StringComparison.OrdinalIgnoreCase)).ToList();
-        return clocks.Count == 1
-            ? clocks[0]
-            : throw new UsageException(clocks.Count == 0
-                ? $"the design has no one-bit input named like a clock (clk, clock); say which with --clock (inputs: {string.Join(", ", inputs.Select(p => p.Name))})."
-                : $"the inputs {string.Join(" and ", clocks.Select(p => p.Name))} are named like a clock: say which with --clock.");
+        return inputs.FirstOrDefault(p => ClockPortPolicy.IsClockPortName(p.Name))
+            ?? throw new UsageException($"the design has no one-bit input named like a clock (clk, clock, sys_clk, clk_i…); say which with --clock (inputs: {string.Join(", ", inputs.Select(p => p.Name))}).");
     }
 
     // Bits, most significant first (shorter than the port: zero-extended), or 0x and hex digits.

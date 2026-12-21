@@ -16,28 +16,40 @@ BENCH="$HERE/conformance/kvfpga/bench"
 . "$HERE/tools/idle.sh"
 [ -d "$CASES" ] || { echo "fpga-bench: no bench cases at $CASES (set CASES)." >&2; exit 2; }
 
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
 printf 'case\tentity\tclock\tinterpreter_hz\tcore_cycles_per_s\tcore_over_interpreter\tload1\tstate\n' > "$OUT"
 awk -F'\t' 'NR > 2 && $3 == "ok" { print $1 }' "$BENCH/index.tsv" |
 while read -r c; do
   variant="$CASES/$c/variants/vhdl"
-  entity=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["entity"])' "$variant/variant.json")
-  designs=()
-  while read -r s; do designs+=(--design "$variant/reference/$s"); done < <(python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["sources"]))' "$variant/variant.json")
+  # One read of the variant: the entity on the first line, then its sources (a loop, not mapfile: macOS has bash 3).
+  entity="" designs=()
+  while read -r line; do
+    if [ -z "$entity" ]; then entity=$line; else designs+=(--design "$variant/reference/$line"); fi
+  done < <(python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); print(v["entity"]); print("\n".join(v["sources"]))' "$variant/variant.json")
+  # Compiled once; a design without an input named like a clock (combinational, or a clock under another name) has
+  # no cycles to compare, and kmila-board says so before running, so this needs no idle machine.
+  kbit="$WORK/$c.kbit"
+  build=$($KB fpga build --netlist "$BENCH/$c.json.gz" --out "$kbit" 2>&1) || {
+    printf '%s\t%s\tERROR\t%s\t\t\t-\t-\n' "$c" "$entity" "$(head -1 <<<"$build" | tr '\t' ' ')" >> "$OUT"; continue; }
+  probe=$($KB fpga sim --kbit "$kbit" --cycles 1 --every 0 2>&1 >/dev/null)
+  case "$probe" in
+    *"named like a clock"*) echo "fpga-bench: $c: no input named like a clock, left out" >&2; continue ;;
+    *"cycles/s"*) ;;
+    *) printf '%s\t%s\tERROR\t%s\t\t\t-\t-\n' "$c" "$entity" "$(head -1 <<<"$probe" | tr '\t' ' ')" >> "$OUT"; continue ;;
+  esac
   state=$(wait_idle)
   load=$(load1)
-  core=$($KB fpga sim --netlist "$BENCH/$c.json.gz" --cycles "$CYCLES" --every 0 2>&1 >/dev/null | tail -1)
-  case "$core" in
-    *"cycles/s"*) ;;
-    *"named like a clock"*) continue ;;  # combinational, or a clock under another name: no cycles to compare
-    *) printf '%s\t%s\tERROR\t%s\t\t\t%s\t%s\n' "$c" "$entity" "$(tr '\t\n' '  ' <<<"$core")" "$load" "$state" >> "$OUT"; continue ;;
-  esac
+  core=$($KB fpga sim --kbit "$kbit" --cycles "$CYCLES" --every 0 2>&1 >/dev/null | grep "cycles/s" | tail -1)
   clock=$(sed -E 's/^[0-9]+ cycles of ([^ ]+) .*/\1/' <<<"$core")
   per_s=$(sed -E 's/.*: ([0-9]+) cycles\/s.*/\1/' <<<"$core")
-  engine=$($KB bench "${designs[@]}" --entity "$entity" --seconds "$SECS" 2>&1 | tail -1)
-  case "$engine" in
-    *" Hz"*) hz=$(awk -F'\t' '{ for (i = 1; i <= NF; i++) if ($i ~ / Hz$/) { sub(/ Hz$/, "", $i); print $i } }' <<<"$engine") ;;
-    *) printf '%s\t%s\t%s\tERROR %s\t%s\t\t%s\t%s\n' "$c" "$entity" "$clock" "$(tr '\t\n' '  ' <<<"$engine")" "$per_s" "$load" "$state" >> "$OUT"; continue ;;
-  esac
+  run=$($KB bench "${designs[@]}" --entity "$entity" --seconds "$SECS" 2>&1)
+  engine=$(grep " Hz" <<<"$run" | tail -1)
+  if [ -z "$engine" ]; then
+    printf '%s\t%s\t%s\tERROR %s\t%s\t\t%s\t%s\n' "$c" "$entity" "$clock" "$(head -1 <<<"$run" | tr '\t' ' ')" "$per_s" "$load" "$state" >> "$OUT"
+    continue
+  fi
+  hz=$(awk -F'\t' '{ for (i = 1; i <= NF; i++) if ($i ~ / Hz$/) { sub(/ Hz$/, "", $i); print $i } }' <<<"$engine")
   ratio=$(awk -v a="$per_s" -v b="$hz" 'BEGIN { if (b > 0) printf "%.0f", a / b; else print "-" }')
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$c" "$entity" "$clock" "$hz" "$per_s" "$ratio" "$load" "$state" >> "$OUT"
 done

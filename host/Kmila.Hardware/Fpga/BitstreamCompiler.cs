@@ -63,6 +63,8 @@ internal sealed class Compilation(Netlist n, FpgaCompileOptions options)
     private readonly List<string> _warnings = [];
     private readonly List<FpgaInstruction> _comb = [];
     private readonly Dictionary<int, string> _netName = NetNames(n);
+    private readonly Dictionary<string, string> _wholeName = WholeNames(n);
+    private readonly HashSet<int> _fixed = [];  // vectors no instruction writes: they keep their initial words
 
     public FpgaCompileResult Run()
     {
@@ -153,10 +155,11 @@ internal sealed class Compilation(Netlist n, FpgaCompileOptions options)
     {
         if (bits.Count == 0)
             throw new FpgaCompileException($"{n.Origin}: {what}: a connection of no bits.");
-        string key = string.Join(',', bits.Select(b => b.Value.ToString(CultureInfo.InvariantCulture)));
+        string key = BitsKey(bits);
         if (_operands.TryGetValue(key, out int known)) return known;
         if (WholeVector(bits) is int whole) return _operands[key] = whole;
         int t = New(bits.Count, $"{Label(bits)} (assembled for {what})");
+        int copies = _comb.Count;
         for (int i = 0; i < bits.Count;)
         {
             var b = bits[i];
@@ -168,6 +171,7 @@ internal sealed class Compilation(Netlist n, FpgaCompileOptions options)
             _comb.Add(new FpgaInstruction(FpgaOp.Copy, FpgaOpFlags.None, t, d.Vector, P0: (uint)i, P1: (uint)d.Bit, P2: (uint)(j - i)));
             i = j;
         }
+        if (_comb.Count == copies) _fixed.Add(t);  // constants (and undriven bits, 0) only
         return _operands[key] = t;
     }
 
@@ -184,7 +188,7 @@ internal sealed class Compilation(Netlist n, FpgaCompileOptions options)
     /// <summary>One bit as (vector, bit): a clock, an enable or a reset.</summary>
     private (int Vector, int Bit) BitOf(NetBit b, string what)
     {
-        if (b.IsConstant) return (Constant(b == NetBit.One ? CellParam.FromBits("1") : CellParam.FromBits("0"), 1), 0);
+        if (b.IsConstant) return (Constant(CellParam.FromBits(b == NetBit.One ? "1" : "0"), 1), 0);
         if (_driver.TryGetValue(b.Value, out var d)) return d;
         Undriven(b.Value, what);
         return (Constant(CellParam.FromBits("0"), 1), 0);
@@ -196,6 +200,7 @@ internal sealed class Compilation(Netlist n, FpgaCompileOptions options)
         if (_constants.TryGetValue(key, out int v)) return v;
         _origin.Add($"the constant {value}");
         v = _k.AddVector(width, value.Words);
+        _fixed.Add(v);
         return _constants[key] = v;
     }
 
@@ -203,6 +208,19 @@ internal sealed class Compilation(Netlist n, FpgaCompileOptions options)
     {
         if (_k.Width(v) == width) return v;
         if (_extended.TryGetValue((v, width, signed), out int t)) return t;
+        if (_fixed.Contains(v))
+        {
+            // A constant is extended here, once, rather than by an EXT on every pass.
+            int from = _k.Width(v);
+            var words = new uint[Bitstream.WordsOf(width)];
+            Array.Copy(_k.InitialWords(v), words, Math.Min(words.Length, Bitstream.WordsOf(from)));
+            if (signed && from < width && (words[(from - 1) / 32] >> ((from - 1) % 32) & 1) != 0)
+                for (int i = from; i < width; i++) words[i / 32] |= 1u << (i % 32);
+            _origin.Add($"{_origin[v]} extended to {width} bits for {what}");
+            t = _k.AddVector(width, words);
+            _fixed.Add(t);
+            return _extended[(v, width, signed)] = t;
+        }
         t = New(width, $"{_origin[v]} extended to {width} bits for {what}");
         _comb.Add(new FpgaInstruction(FpgaOp.Ext, signed ? FpgaOpFlags.Signed : FpgaOpFlags.None, t, v));
         return _extended[(v, width, signed)] = t;
@@ -392,14 +410,13 @@ internal sealed class Compilation(Netlist n, FpgaCompileOptions options)
             case "$dlatch" or "$adlatch":
                 trigger = One("EN");
                 flags |= RegisterFlags.Latch | (c.Flag("EN_POLARITY") ? RegisterFlags.Rising : 0);
-                d = D("D");
                 break;
             default:
                 trigger = One("CLK");
                 flags |= c.Flag("CLK_POLARITY") ? RegisterFlags.Rising : 0;
-                d = D("D");
                 break;
         }
+        d = D("D");
         switch (c.Type)
         {
             case "$adff" or "$adlatch":
@@ -546,13 +563,8 @@ internal sealed class Compilation(Netlist n, FpgaCompileOptions options)
     private static IEnumerable<int> Reads(FpgaInstruction i)
     {
         yield return i.A;
-        if (i.Op is FpgaOp.And or FpgaOp.Or or FpgaOp.Xor or FpgaOp.Xnor or FpgaOp.Add or FpgaOp.Sub or FpgaOp.Mul
-            or FpgaOp.DivU or FpgaOp.DivS or FpgaOp.ModU or FpgaOp.ModS or FpgaOp.DivFloor or FpgaOp.ModFloor
-            or FpgaOp.Eq or FpgaOp.Ne or FpgaOp.LtU or FpgaOp.LtS or FpgaOp.LeU or FpgaOp.LeS
-            or FpgaOp.Shl or FpgaOp.ShrU or FpgaOp.ShrS or FpgaOp.Shift or FpgaOp.Sel or FpgaOp.Mux)
-            yield return i.B;
-        if (i.Op == FpgaOp.Mux)
-            yield return i.C;
+        if (i.Op.ReadsB()) yield return i.B;
+        if (i.Op.ReadsC()) yield return i.C;
     }
 
     // ---- Names ----
@@ -569,11 +581,22 @@ internal sealed class Compilation(Netlist n, FpgaCompileOptions options)
 
     private string Name(int net) => _netName.GetValueOrDefault(net) ?? $"n{net.ToString(CultureInfo.InvariantCulture)}";
 
+    /// <summary>Each visible name by its bits (<see cref="BitsKey"/>); the first name wins, as in the netlist.</summary>
+    private static Dictionary<string, string> WholeNames(Netlist n)
+    {
+        var names = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var w in n.Names.Where(w => !w.Hidden))
+            names.TryAdd(BitsKey(w.Bits), w.Name);
+        return names;
+    }
+
+    private static string BitsKey(IReadOnlyList<NetBit> bits) =>
+        string.Join(',', bits.Select(b => b.Value.ToString(CultureInfo.InvariantCulture)));
+
     private string Label(IReadOnlyList<NetBit> bits)
     {
         var first = bits.FirstOrDefault(b => !b.IsConstant);
         if (first == default) return "constant";
-        var whole = n.Names.Where(w => !w.Hidden).FirstOrDefault(w => w.Bits.SequenceEqual(bits));
-        return whole?.Name ?? (bits.Count == 1 ? Name(first.Value) : $"{Name(first.Value)}… ({bits.Count} bits)");
+        return _wholeName.GetValueOrDefault(BitsKey(bits)) ?? (bits.Count == 1 ? Name(first.Value) : $"{Name(first.Value)}… ({bits.Count} bits)");
     }
 }

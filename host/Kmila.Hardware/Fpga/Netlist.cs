@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text;
 
 namespace Kmila.Hardware.Fpga;
 
@@ -62,13 +61,7 @@ public sealed record CellParam(string? Text, int Width, uint[] Words)
 
     public bool AsBool(string where) => AsInt(where) != 0;
 
-    public override string ToString()
-    {
-        if (Text is not null) return '"' + Text + '"';
-        var s = new StringBuilder(Width);
-        for (int i = Width - 1; i >= 0; i--) s.Append(Bit(i) ? '1' : '0');
-        return s.ToString();
-    }
+    public override string ToString() => Text is not null ? '"' + Text + '"' : FpgaBits.ToText(Words, Width);
 }
 
 public enum PortDirection { Input, Output }

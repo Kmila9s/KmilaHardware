@@ -56,7 +56,9 @@ El estado son palabras de 32 bits. Cada **vector** (un puerto, la salida de una 
 valen siempre 0.
 
 Un **asentamiento** (`settle`), después de cambiar entradas:
-1. Evalúa el programa combinacional completo, en el orden por niveles que fijó el compilador.
+1. Evalúa el programa combinacional completo, en el orden por niveles que fijó el compilador. En la primera vuelta
+   lo hace solo si cambió una entrada que lee alguna instrucción (al abrir se marca qué puertos lee el programa): un
+   reloj que solo llega a los FF no cambia nada de lo combinacional, y el ciclo cuesta una evaluación en vez de tres.
 2. Aplica lo que actúa por nivel: reset asíncrono de los FF y latches transparentes. Si algo cambió, vuelve a 1.
 3. Busca flancos: para cada FF y puerto de escritura de memoria, compara su bit de reloj con el del asentamiento
    anterior, según su polaridad.
@@ -186,8 +188,10 @@ revisa al abrir: un `.kbit` que abre no puede hacer que el núcleo lea o escriba
 - **Traza (`FpgaTrace`):** los puertos al elaborar (líneas `i`) y, por cada ciclo delta en que cambia alguno, sus
   valores nuevos (`t <fs> [+<delta>]`).
 - **Encendido:** la FPGA enciende con las entradas de la elaboración (`kvfpga_power_up`, sin flancos), así que un
-  cambio en el instante 0 desde un valor conocido es un flanco, como en GHDL. Un bit que no es 0/1 al elaborar (`U`)
-  enciende con su primer valor del instante 0: `U → 1` no es `rising_edge`.
+  cambio en el instante 0 desde un valor conocido es un flanco, como en GHDL.
+- **Bits que salen de `U` o `X`:** en cualquier instante, un bit que deja un valor que no es 0/1 nunca es un flanco,
+  porque `rising_edge` pide un valor conocido antes (`U → 1` no sube). Esos bits toman su valor nuevo primero, sin
+  flancos (`kvfpga_power_up`), y el resto de las entradas del delta después, con flancos.
 - **Deltas:** las entradas de cada ciclo delta se aplican en orden, y el núcleo se asienta tras cada uno. Un dato que
   cambia en el mismo delta que el flanco (`wait for` alineado con el reloj) entra con el flanco; uno que cambia un
   delta después (`wait until rising_edge(clk); d <= …`) llega después del flanco, como en GHDL.
@@ -238,3 +242,34 @@ en GHDL que de bits en la red, o con elementos de otro tipo (un entero), deja el
   `$shiftx` 1/1, `$mul` 1/1. Todas están en el conjunto de arriba; el resto del conjunto cubre lo que yosys produce
   para el VHDL de los alumnos y de las prácticas.
 - 19 testbenches asignan genéricos; 3 diseños tienen avisos de `check` (bits sin fuente, que `setundef` pone en 0).
+
+## HW6: la red del sintetizador de Kmila (E4.7, 2026-12-20)
+La FPGA virtual ejecutará la red que da el sintetizador de Kmila (`KmilaSynthSource`, D-HW28) cuando esa red diga
+todo lo que hace falta para ejecutarla igual que GHDL. Adivinar lo que no dice (el signo de una comparación, la
+codificación de un estado, dónde cae un bit de un rango declarado `downto`) escondería errores (regla 33), así que el
+traductor no se escribe todavía. `kvfpga-oracle hw6 --cases DIR [--parallel N]` lee la red pública del motor
+(`DesignHierarchy.NetlistOf`, solo lectura) por cada caso de la bench y cuenta, por tipo, lo que le falta, con la
+primera celda o valor de cada tipo para encontrarlo. No necesita GHDL ni yosys. Todo tipo de celda que el informe no
+conoce cuenta como falta propia, así que «nada falta» nunca esconde una celda sin revisar; es una cota superior:
+falta además comprobar que esos casos sean iguales al oráculo.
+
+Resultado con el motor de `main` al 2026-12-20 (`docs/mediciones/2026-12-20-hw6-kmila.tsv`): Kmila sintetiza los
+149 casos y **41 no dejan nada sin decir**. Lo que falta (casos, lugares):
+
+| Falta | Casos | Lugares |
+|---|---|---|
+| rebanada en índices VHDL (la posición del bit depende del rango declarado) | 48 | 548 |
+| valor inicial del registro (`Init="true"` sin el valor) | 25 | 44 |
+| signo de una operación, comparación o extensión | 20 | 32 |
+| control asíncrono plegado en D (`AsyncControls`) | 17 | 26 |
+| literal de enumeración sin su codificación (nombres de estado) | 17 | 73 |
+| asignación parcial (cómo se combina la parte) | 15 | 112 |
+| operandos de anchos distintos (extensión no dicha) | 10 | 19 |
+| índice en ejecución o memoria (orden de elementos y tiempo) | 8 | 11 |
+| instancia sin aplanar (no hay red aplanada pública) | 7 | 12 |
+| diagnósticos del sintetizador | 7 | 7 |
+| proceso como caja negra | 3 | 3 |
+| pin sobre una red que la red no declara (`144`–`146`, procedimientos con `wait`) | 3 | 3 |
+| atributo de señal o flanco fuera de un `if` con reloj | 2 | 2 |
+
+El pedido va a la cola del motor (`PENDIENTES_MOTOR_desde_la_UI.md`, «Origen: vertiente hardware»).

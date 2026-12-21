@@ -14,6 +14,9 @@ public static class FpgaBits
             }
         });
 
+    /// <summary>Whether a value character reads as a known bit: 0, 1, L or H (the others are U, X, Z, W or -).</summary>
+    public static bool IsBinary(char c) => c is '0' or '1' or 'L' or 'H' or 'l' or 'h';
+
     /// <summary>
     /// The last <paramref name="width"/> characters of <paramref name="msbFirst"/> as words (missing ones on the left are
     /// 0): 1 and H are 1, 0 and L are 0, and any other value (U, X, Z, -) is 0 and sets <paramref name="unknown"/>, as a

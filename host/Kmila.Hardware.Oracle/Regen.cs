@@ -38,7 +38,7 @@ public static class Regen
 
     private static async Task<BenchEntry> EntryAsync(BenchDesign d, GhdlReferenceSimulator ghdl, YosysRunner yosys, TimeSpan timeout)
     {
-        var r = await BenchCorpus.SynthesizeAsync(d, ghdl, yosys, timeout, CancellationToken.None);
+        var r = await BenchCorpus.SynthesizeAsync(d, ghdl, yosys, timeout);
         if (r.Netlist is not { } netlist) return new BenchEntry(d.CaseId, "", r.Status, r.Detail, null, null);
         try
         {
@@ -53,7 +53,7 @@ public static class Regen
             $"{d.CaseId}: ports of {d.Vhdl.Entity} under the testbench {d.Vhdl.Top}, {d.Spec.DurationNs} ns in GHDL (--trace-signals)",
             .. d.TestbenchMapsGenerics ? ["the testbench maps generics: the netlist has the entity's defaults (docs/KVFPGA.md «Genéricos»)"] : Array.Empty<string>(),
         ];
-        var (trace, status, problem) = await GhdlTrace.RunAsync(d, netlist, comments, timeout, CancellationToken.None);
+        var (trace, status, problem) = await GhdlTrace.RunAsync(d, netlist, comments, timeout);
         return trace is null
             ? new BenchEntry(d.CaseId, netlist.Top, status, BenchCorpus.OneLine(problem), null, null)
             : new BenchEntry(d.CaseId, netlist.Top, "ok", r.Detail, r.Json, trace.ToText());
@@ -160,11 +160,5 @@ public static class Regen
         gz.Write(Encoding.UTF8.GetBytes(text));
     }
 
-    private static string? ReadGz(string path)
-    {
-        if (!File.Exists(path)) return null;
-        using var gz = new GZipStream(File.OpenRead(path), CompressionMode.Decompress);
-        using var reader = new StreamReader(gz, Encoding.UTF8);
-        return reader.ReadToEnd();
-    }
+    private static string? ReadGz(string path) => File.Exists(path) ? FpgaFiles.ReadText(path) : null;
 }

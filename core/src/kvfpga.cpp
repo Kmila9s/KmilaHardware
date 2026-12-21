@@ -141,16 +141,13 @@ void extract(uint32_t* y, uint32_t wy, const uint32_t* a, uint32_t wa, int64_t o
   for (uint32_t i = 0; i < wy; i += 32) {
     uint32_t n = wy - i < 32 ? wy - i : 32;
     int64_t s = off + i;
-    uint32_t value = 0;
-    if (s >= 0 && s + n <= (int64_t)wa) {
-      value = get_bits(a, (uint32_t)s, n);
-    } else {
-      for (uint32_t k = 0; k < n; k++) {
-        int64_t p = s + k;
-        uint32_t b = p < 0 ? 0u : p >= (int64_t)wa ? fill : bit_of(a, (uint32_t)p);
-        value |= b << k;
-      }
-    }
+    // Bits k0..k1-1 of this word come from a; below k0 they are 0, from k1 up they are `fill`.
+    int64_t k0 = s < 0 ? -s : 0, k1 = (int64_t)wa - s;
+    if (k0 > n) k0 = n;
+    if (k1 > n) k1 = n;
+    if (k1 < k0) k1 = k0;
+    uint32_t value = k1 > k0 ? get_bits(a, (uint32_t)(s + k0), (uint32_t)(k1 - k0)) << k0 : 0u;
+    if (fill && k1 < n) value |= (n == 32 ? 0xFFFFFFFFu : (1u << n) - 1u) & ~((1u << k1) - 1u);
     y[i >> 5] = value;
   }
 }
@@ -242,34 +239,9 @@ void divide(uint32_t* q, uint32_t* r, const uint32_t* a, const uint32_t* b, uint
 
 // ---- The handle ----
 
-struct kvfpga {
-  const Header* h;
-  const Vector* vec;
-  const uint32_t* init_state;
-  const Instr* code;
-  const Register* regs;
-  const Memory* mems;
-  const WritePort* wps;
-  const uint32_t* init_mem;
-  const Port* ports;
-  const Watch* watches;
-  const char* names;
-  const Pin* pins;
-  uint32_t* state;    // words + 1 (a zero word after the last vector)
-  uint32_t* mem;      // memory_words
-  uint32_t* capture;  // what the flip-flops and write ports that fired take, before any of them commits
-  uint32_t* scratch;  // 4 buffers of `scratch_words`, for division
-  uint32_t scratch_words;
-  uint8_t* last;      // registers + write ports: the clock bit at the last settle
-  uint8_t* fired;
-  uint64_t edges;
-  uint32_t last_changed_kind, last_changed;
-};
-
 namespace {
 
-// ---- Checking an image ----
-
+// Where each section of a checked image is, and how much arena it needs.
 struct Layout {
   const Header* h;
   const Vector* vec;
@@ -286,6 +258,27 @@ struct Layout {
   uint32_t capture_words, scratch_words;
   uint64_t arena_bytes;
 };
+
+}  // namespace
+
+struct kvfpga {
+  Layout l;           // the image, read in place
+  uint32_t* state;    // words + 1 (a zero word after the last vector)
+  uint32_t* mem;      // memory_words
+  uint32_t* capture;  // what the flip-flops and write ports that fired take, before any of them commits
+  uint32_t* scratch;  // 4 buffers of `l.scratch_words`, for division
+  uint8_t* last;      // registers + write ports: the clock bit at the last settle
+  uint8_t* fired;
+  uint8_t* feeds;     // per port: 1 when an instruction reads its words (an input no instruction reads, such as a
+                      // clock, changes nothing the instructions compute)
+  bool stale;         // an input an instruction reads changed since the instructions last ran
+  uint64_t edges;
+  uint32_t last_changed_kind, last_changed;
+};
+
+namespace {
+
+// ---- Checking an image ----
 
 int32_t fail(kvfpga_error* e, int32_t code, uint32_t kind, uint32_t index, uint32_t field, uint32_t expected,
              uint32_t got, uint32_t op = 0) {
@@ -311,7 +304,7 @@ struct Checker {
 
   uint32_t width(uint32_t v) const { return l.vec[v].width; }
 
-  // A vector index of field `field`; on success *width holds its width.
+  // A vector index of field `field`.
   int32_t vector(uint32_t field, uint32_t v) const {
     return v < l.h->vectors ? KVFPGA_OK : fail(e, KVFPGA_E_OPERAND, kind, index, field, l.h->vectors, v, op);
   }
@@ -338,6 +331,8 @@ struct Checker {
   }
 };
 
+inline bool uses_b(Shape s) { return s == S_BINARY || s == S_COMPARE || s == S_SHIFT || s == S_SEL || s == S_MUX; }
+
 #define KV_TRY(x)               \
   do {                          \
     int32_t s_ = (x);           \
@@ -353,8 +348,7 @@ int32_t check_instruction(const Layout& l, uint32_t i, kvfpga_error* e) {
   KV_TRY(c.vector(KVFPGA_FIELD_A, in.a));
   KV_TRY(c.apart(in.y, KVFPGA_FIELD_A, in.a));
   uint32_t wy = c.width(in.y), wa = c.width(in.a);
-  bool uses_b = s == S_BINARY || s == S_COMPARE || s == S_SHIFT || s == S_SEL || s == S_MUX;
-  if (uses_b) {
+  if (uses_b(s)) {
     KV_TRY(c.vector(KVFPGA_FIELD_B, in.b));
     KV_TRY(c.apart(in.y, KVFPGA_FIELD_B, in.b));
   }
@@ -498,21 +492,37 @@ int32_t parse(const uint8_t* image, uint32_t length, Layout* l, kvfpga_error* e)
   l->capture_words = clamp32(capture);
   l->scratch_words = words_of(widest);
   uint64_t words = (uint64_t)h->words + 1 + h->memory_words + capture + 4 * (uint64_t)l->scratch_words;
-  l->arena_bytes = align(sizeof(kvfpga), 8) + align(words * 4 + 2 * ((uint64_t)h->registers + h->write_ports), 8);
+  l->arena_bytes =
+      align(sizeof(kvfpga), 8) + align(words * 4 + 2 * ((uint64_t)h->registers + h->write_ports) + h->ports, 8);
   return KVFPGA_OK;
+}
+
+// Whether an instruction reads a word of vector v (instructions read their operands a, b and c by words).
+bool read_by_code(const Layout& l, uint32_t v) {
+  uint32_t v0 = l.vec[v].word, v1 = v0 + words_of(l.vec[v].width);
+  for (uint32_t i = 0; i < l.h->instructions; i++) {
+    const Instr& in = l.code[i];
+    Shape s = shape_of(in.op);
+    const uint32_t operands[3] = {in.a, uses_b(s) ? in.b : in.a, s == S_MUX ? in.c : in.a};
+    for (uint32_t k = 0; k < 3; k++) {
+      uint32_t o0 = l.vec[operands[k]].word, o1 = o0 + words_of(l.vec[operands[k]].width);
+      if (o0 < v1 && v0 < o1) return true;
+    }
+  }
+  return false;
 }
 
 // ---- Evaluation ----
 
-inline uint32_t* at(kvfpga* f, uint32_t v) { return f->state + f->vec[v].word; }
-inline const uint32_t* at(const kvfpga* f, uint32_t v) { return f->state + f->vec[v].word; }
-inline uint32_t width(const kvfpga* f, uint32_t v) { return f->vec[v].width; }
+inline uint32_t* at(kvfpga* f, uint32_t v) { return f->state + f->l.vec[v].word; }
+inline const uint32_t* at(const kvfpga* f, uint32_t v) { return f->state + f->l.vec[v].word; }
+inline uint32_t width(const kvfpga* f, uint32_t v) { return f->l.vec[v].width; }
 
 void run(kvfpga* f, const Instr& in) {
   uint32_t* y = at(f, in.y);
   const uint32_t* a = at(f, in.a);
   // b is only checked for the operations that read it: the others may hold anything there.
-  const uint32_t* b = f->state + (in.b < f->h->vectors ? f->vec[in.b].word : 0);
+  const uint32_t* b = f->state + (in.b < f->l.h->vectors ? f->l.vec[in.b].word : 0);
   uint32_t wy = width(f, in.y), ny = words_of(wy);
   uint32_t wa = width(f, in.a), na = words_of(wa);
   switch (in.op) {
@@ -547,7 +557,7 @@ void run(kvfpga* f, const Instr& in) {
       }
       break;
     case OP_DIVU: case OP_MODU: case OP_DIVS: case OP_MODS: case OP_DIVFLOOR: case OP_MODFLOOR: {
-      uint32_t n = f->scratch_words;
+      uint32_t n = f->l.scratch_words;
       uint32_t *ma = f->scratch, *mb = ma + n, *q = mb + n, *r = q + n;
       bool is_signed = in.op != OP_DIVU && in.op != OP_MODU;
       bool sa = is_signed && bit_of(a, wy - 1), sb = is_signed && bit_of(b, wy - 1);
@@ -623,7 +633,7 @@ void run(kvfpga* f, const Instr& in) {
       return;
     }
     case OP_MEMRD: {
-      const Memory& m = f->mems[in.p0];
+      const Memory& m = f->l.mems[in.p0];
       bool far = false;
       for (uint32_t i = 1; i < na; i++) far = far || a[i] != 0;
       uint32_t row = a[0] - m.offset;
@@ -649,8 +659,8 @@ inline bool arst_active(const kvfpga* f, const Register& r) {
 // Asynchronous resets and latches; true when some Q changed.
 bool levels(kvfpga* f) {
   bool changed = false;
-  for (uint32_t i = 0; i < f->h->registers; i++) {
-    const Register& r = f->regs[i];
+  for (uint32_t i = 0; i < f->l.h->registers; i++) {
+    const Register& r = f->l.regs[i];
     const uint32_t* src = nullptr;
     if (arst_active(f, r))
       src = at(f, r.arst_value);
@@ -668,24 +678,24 @@ bool levels(kvfpga* f) {
 // Compares each clock with the last settle's; marks what fired when `take`. True when something fired.
 bool edges(kvfpga* f, bool take) {
   bool any = false;
-  uint32_t nr = f->h->registers;
-  for (uint32_t i = 0; i < nr + f->h->write_ports; i++) {
+  uint32_t nr = f->l.h->registers;
+  for (uint32_t i = 0; i < nr + f->l.h->write_ports; i++) {
     uint32_t clock, bit, flags;
     if (i < nr) {
-      const Register& r = f->regs[i];
+      const Register& r = f->l.regs[i];
       if (r.flags & kLatch) {
         f->fired[i] = 0;
         continue;
       }
       clock = r.trigger, bit = r.trigger_bit, flags = r.flags;
     } else {
-      const WritePort& w = f->wps[i - nr];
+      const WritePort& w = f->l.wps[i - nr];
       clock = w.clock, bit = w.clock_bit, flags = w.flags;
     }
     uint8_t now = (uint8_t)bit_of(at(f, clock), bit), before = f->last[i];
     f->last[i] = now;
     bool edge = (flags & kRising) ? (!before && now) : (before && !now);
-    if (edge && i < nr && arst_active(f, f->regs[i])) edge = false;  // the reset wins over the clock
+    if (edge && i < nr && arst_active(f, f->l.regs[i])) edge = false;  // the reset wins over the clock
     f->fired[i] = take && edge ? 1 : 0;
     any = any || f->fired[i];
   }
@@ -695,17 +705,17 @@ bool edges(kvfpga* f, bool take) {
 // Every flip-flop and write port that fired takes its inputs as they are now, then all commit together (an FPGA's
 // registers sample on the same edge: a shift register moves one place).
 void commit(kvfpga* f) {
-  uint32_t nr = f->h->registers, nw = f->h->write_ports;
+  uint32_t nr = f->l.h->registers, nw = f->l.h->write_ports;
   uint32_t* cap = f->capture;
   for (uint32_t i = 0; i < nr; i++) {
     if (!f->fired[i]) continue;
-    uint32_t n = words_of(width(f, f->regs[i].q));
-    memcpy(cap, at(f, f->regs[i].d), n * 4u);
+    uint32_t n = words_of(width(f, f->l.regs[i].q));
+    memcpy(cap, at(f, f->l.regs[i].d), n * 4u);
     cap += n;
   }
   for (uint32_t j = 0; j < nw; j++) {
     if (!f->fired[nr + j]) continue;
-    const WritePort& w = f->wps[j];
+    const WritePort& w = f->l.wps[j];
     uint32_t n = words_of(width(f, w.data)), na = words_of(width(f, w.addr));
     memcpy(cap, at(f, w.en), n * 4u);
     memcpy(cap + n, at(f, w.data), n * 4u);
@@ -715,8 +725,8 @@ void commit(kvfpga* f) {
   cap = f->capture;
   for (uint32_t i = 0; i < nr; i++) {
     if (!f->fired[i]) continue;
-    uint32_t n = words_of(width(f, f->regs[i].q));
-    memcpy(at(f, f->regs[i].q), cap, n * 4u);
+    uint32_t n = words_of(width(f, f->l.regs[i].q));
+    memcpy(at(f, f->l.regs[i].q), cap, n * 4u);
     cap += n;
     f->edges++;
     f->last_changed_kind = KVFPGA_KIND_REGISTER;
@@ -724,8 +734,8 @@ void commit(kvfpga* f) {
   }
   for (uint32_t j = 0; j < nw; j++) {
     if (!f->fired[nr + j]) continue;
-    const WritePort& w = f->wps[j];
-    const Memory& m = f->mems[w.memory];
+    const WritePort& w = f->l.wps[j];
+    const Memory& m = f->l.mems[w.memory];
     uint32_t n = words_of(width(f, w.data)), na = words_of(width(f, w.addr));
     const uint32_t *en = cap, *data = cap + n, *addr = cap + 2 * n;
     cap += 2 * n + na;
@@ -741,9 +751,13 @@ void commit(kvfpga* f) {
   }
 }
 
+// The first pass runs the instructions only when an input they read changed (`stale`); every later pass follows a
+// latch or a flip-flop that changed, so it runs them.
 int32_t settle(kvfpga* f, bool take, kvfpga_error* e) {
   for (uint32_t pass = 0; pass < KVFPGA_MAX_PASSES; pass++) {
-    for (uint32_t i = 0; i < f->h->instructions; i++) run(f, f->code[i]);
+    if (pass > 0 || f->stale)
+      for (uint32_t i = 0; i < f->l.h->instructions; i++) run(f, f->l.code[i]);
+    f->stale = false;
     if (levels(f)) continue;
     if (!edges(f, take)) return KVFPGA_OK;
     commit(f);
@@ -756,8 +770,8 @@ int32_t fill_info(const kvfpga* f, uint32_t vector, uint32_t direction, uint32_t
   if (info) {
     info->vector = vector;
     info->direction = direction;
-    info->width = f->vec[vector].width;
-    info->name = f->names + name_off;
+    info->width = f->l.vec[vector].width;
+    info->name = f->l.names + name_off;
     info->name_len = name_len;
   }
   return KVFPGA_OK;
@@ -804,65 +818,62 @@ kvfpga* kvfpga_open(const uint8_t* image, uint32_t length, void* arena, uint32_t
   }
   kvfpga* f = (kvfpga*)arena;
   memset(f, 0, sizeof(kvfpga));
-  f->h = l.h;
-  f->vec = l.vec;
-  f->init_state = l.init_state;
-  f->code = l.code;
-  f->regs = l.regs;
-  f->mems = l.mems;
-  f->wps = l.wps;
-  f->init_mem = l.init_mem;
-  f->ports = l.ports;
-  f->watches = l.watches;
-  f->names = l.names;
-  f->pins = l.pins;
-  f->scratch_words = l.scratch_words;
+  f->l = l;
   f->state = (uint32_t*)((uint8_t*)arena + align(sizeof(kvfpga), 8));
   f->mem = f->state + l.h->words + 1;
   f->capture = f->mem + l.h->memory_words;
   f->scratch = f->capture + l.capture_words;
   f->last = (uint8_t*)(f->scratch + 4 * l.scratch_words);
   f->fired = f->last + l.h->registers + l.h->write_ports;
+  f->feeds = f->fired + l.h->registers + l.h->write_ports;
+  for (uint32_t i = 0; i < l.h->ports; i++) f->feeds[i] = l.ports[i].direction == 0 && read_by_code(l, l.ports[i].vector);
   return kvfpga_reset(f, error) == KVFPGA_OK ? f : nullptr;
 }
 
 int32_t kvfpga_reset(kvfpga* f, kvfpga_error* error) {
-  const Header* h = f->h;
-  memcpy(f->state, f->init_state, (size_t)h->words * 4u);
+  const Header* h = f->l.h;
+  memcpy(f->state, f->l.init_state, (size_t)h->words * 4u);
   f->state[h->words] = 0;
-  memcpy(f->mem, f->init_mem, (size_t)h->memory_words * 4u);
+  memcpy(f->mem, f->l.init_mem, (size_t)h->memory_words * 4u);
   memset(f->last, 0, (size_t)(h->registers + h->write_ports) * 2u);  // last and fired
   f->edges = 0;
   f->last_changed_kind = KVFPGA_KIND_NONE;
   f->last_changed = 0;
+  f->stale = true;
   KV_TRY(settle(f, false, error));
   return KVFPGA_OK;
 }
 
-uint32_t kvfpga_port_count(const kvfpga* f) { return f->h->ports; }
-uint32_t kvfpga_watch_count(const kvfpga* f) { return f->h->watches; }
+uint32_t kvfpga_port_count(const kvfpga* f) { return f->l.h->ports; }
+uint32_t kvfpga_watch_count(const kvfpga* f) { return f->l.h->watches; }
 
 int32_t kvfpga_port(const kvfpga* f, uint32_t index, kvfpga_signal_info* info) {
-  if (index >= f->h->ports) return KVFPGA_E_PORT;
-  const Port& p = f->ports[index];
+  if (index >= f->l.h->ports) return KVFPGA_E_PORT;
+  const Port& p = f->l.ports[index];
   return fill_info(f, p.vector, p.direction, p.name_off, p.name_len, info);
 }
 
 int32_t kvfpga_watch(const kvfpga* f, uint32_t index, kvfpga_signal_info* info) {
-  if (index >= f->h->watches) return KVFPGA_E_OPERAND;
-  const Watch& w = f->watches[index];
+  if (index >= f->l.h->watches) return KVFPGA_E_OPERAND;
+  const Watch& w = f->l.watches[index];
   return fill_info(f, w.vector, 2, w.name_off, w.name_len, info);
 }
 
 int32_t kvfpga_set_input(kvfpga* f, uint32_t port, const uint32_t* words, uint32_t word_count, kvfpga_error* error) {
-  if (port >= f->h->ports)
-    return fail(error, KVFPGA_E_PORT, KVFPGA_KIND_PORT, port, KVFPGA_FIELD_NONE, f->h->ports, port);
-  const Port& p = f->ports[port];
+  if (port >= f->l.h->ports)
+    return fail(error, KVFPGA_E_PORT, KVFPGA_KIND_PORT, port, KVFPGA_FIELD_NONE, f->l.h->ports, port);
+  const Port& p = f->l.ports[port];
   if (p.direction != 0) return fail(error, KVFPGA_E_DIRECTION, KVFPGA_KIND_PORT, port, KVFPGA_FIELD_NONE, 0, p.direction);
   uint32_t w = width(f, p.vector), n = words_of(w);
   uint32_t* v = at(f, p.vector);
-  for (uint32_t i = 0; i < n; i++) v[i] = words && i < word_count ? words[i] : 0u;
-  v[n - 1] &= top_mask(w);
+  bool changed = false;
+  for (uint32_t i = 0; i < n; i++) {
+    uint32_t x = words && i < word_count ? words[i] : 0u;
+    if (i == n - 1) x &= top_mask(w);
+    changed = changed || x != v[i];
+    v[i] = x;
+  }
+  f->stale = f->stale || (changed && f->feeds[port]);
   return KVFPGA_OK;
 }
 
@@ -871,7 +882,7 @@ int32_t kvfpga_settle(kvfpga* f, kvfpga_error* error) { return settle(f, true, e
 int32_t kvfpga_power_up(kvfpga* f, kvfpga_error* error) { return settle(f, false, error); }
 
 uint32_t kvfpga_read(const kvfpga* f, uint32_t vector, uint32_t* words, uint32_t word_count) {
-  if (vector >= f->h->vectors) return 0;
+  if (vector >= f->l.h->vectors) return 0;
   uint32_t w = width(f, vector), n = words_of(w);
   if (words) memcpy(words, at(f, vector), (size_t)(n < word_count ? n : word_count) * 4u);
   return w;

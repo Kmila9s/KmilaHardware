@@ -17,6 +17,17 @@ public enum FpgaOp : byte
     MemRead = 0x70,
 }
 
+/// <summary>Which operands an operation reads besides a (core/src/kvfpga.cpp, <c>shape_of</c>, keeps the same table).</summary>
+public static class FpgaOps
+{
+    public static bool ReadsB(this FpgaOp op) => op is FpgaOp.And or FpgaOp.Or or FpgaOp.Xor or FpgaOp.Xnor
+        or FpgaOp.Add or FpgaOp.Sub or FpgaOp.Mul or FpgaOp.DivU or FpgaOp.DivS or FpgaOp.ModU or FpgaOp.ModS
+        or FpgaOp.DivFloor or FpgaOp.ModFloor or FpgaOp.Eq or FpgaOp.Ne or FpgaOp.LtU or FpgaOp.LtS or FpgaOp.LeU
+        or FpgaOp.LeS or FpgaOp.Shl or FpgaOp.ShrU or FpgaOp.ShrS or FpgaOp.Shift or FpgaOp.Sel or FpgaOp.Mux;
+
+    public static bool ReadsC(this FpgaOp op) => op == FpgaOp.Mux;
+}
+
 /// <summary>Instruction flags: bit 0 a signed operand (EXT's a, SHIFT's and SEL's b); bit 1 SHIFT fills with a's sign.</summary>
 [Flags]
 public enum FpgaOpFlags : byte { None = 0, Signed = 1, FillSign = 2 }
@@ -61,9 +72,14 @@ public sealed class Bitstream
     public List<FpgaSignal> Watches { get; } = [];
     public List<FpgaPin> Pins { get; } = [];
 
-    public int VectorCount => _vectors.Count;
-    public int StateWords => _state.Count;
     public int Width(int vector) => _vectors[vector].Width;
+
+    /// <summary>The vector's initial words (what it holds at power-up).</summary>
+    public uint[] InitialWords(int vector)
+    {
+        var (word, width) = _vectors[vector];
+        return _state.GetRange(word, WordsOf(width)).ToArray();
+    }
 
     /// <summary>A new vector of <paramref name="width"/> bits whose words start as <paramref name="initial"/> (0 beyond).</summary>
     public int AddVector(int width, ReadOnlySpan<uint> initial = default)
@@ -90,17 +106,16 @@ public sealed class Bitstream
     }
 
     /// <summary>A memory of <paramref name="rows"/> × <paramref name="width"/> bits, row 0 at address <paramref name="offset"/>.</summary>
-    public int AddMemory(int width, int rows, uint offset, Func<int, int, bool>? initialBit = null)
+    public int AddMemory(int width, int rows, uint offset, Func<int, int, bool> initialBit)
     {
         int words = WordsOf(width), first = _memoryWords.Count;
         for (int r = 0; r < rows; r++)
             for (int w = 0; w < words; w++)
             {
                 uint v = 0;
-                if (initialBit is not null)
-                    for (int b = 0; b < 32 && w * 32 + b < width; b++)
-                        if (initialBit(r, w * 32 + b))
-                            v |= 1u << b;
+                for (int b = 0; b < 32 && w * 32 + b < width; b++)
+                    if (initialBit(r, w * 32 + b))
+                        v |= 1u << b;
                 _memoryWords.Add(v);
             }
         Memories.Add(new FpgaMemory(width, rows, offset, first));
@@ -113,11 +128,13 @@ public sealed class Bitstream
     public byte[] ToBytes()
     {
         var names = new StringBuilder();
+        uint nameEnd = 0;
         (uint Off, uint Len) Name(string n)
         {
-            uint off = (uint)Encoding.UTF8.GetByteCount(names.ToString());
+            uint off = nameEnd, len = (uint)Encoding.UTF8.GetByteCount(n);
             names.Append(n);
-            return (off, (uint)Encoding.UTF8.GetByteCount(n));
+            nameEnd += len;
+            return (off, len);
         }
         var body = new List<uint>();
         foreach (var (word, width) in _vectors)

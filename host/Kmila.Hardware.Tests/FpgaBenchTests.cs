@@ -1,5 +1,3 @@
-using System.IO.Compression;
-using System.Text;
 using Kmila.Hardware.Fpga;
 using Kmila.Hardware.Fpga.Yosys;
 using Xunit;
@@ -94,8 +92,6 @@ public class FpgaBenchTests(ITestOutputHelper output)
     {
         string path = Path.Combine(Bench, name);
         Assert.True(File.Exists(path), $"{path} is missing although index.tsv says the case has data: run 'tools/oracle.sh regen'.");
-        using var gz = new GZipStream(File.OpenRead(path), CompressionMode.Decompress);
-        using var reader = new StreamReader(gz, Encoding.UTF8);
-        return reader.ReadToEnd();
+        return FpgaFiles.ReadText(path);
     }
 }

@@ -39,8 +39,9 @@ public static partial class CellVectors
     public static async Task<int> RunAsync(string output, int seed, int perType, bool check)
     {
         var yosys = new YosysRunner();
-        if (await yosys.VersionAsync() is (false, var why))
-            return Program.Fail($"yosys cannot run ({why}): cells runs where yosys is (tools/oracle.sh or the CI's kvfpga-oracle job).");
+        var (installed, version) = await yosys.VersionAsync();
+        if (!installed)
+            return Program.Fail($"yosys cannot run ({version}): cells runs where yosys is (tools/oracle.sh or the CI's kvfpga-oracle job).");
         var missing = BitstreamCompiler.CombinationalCells.Except(Types.Select(t => t.Type)).ToList();
         if (missing.Count > 0)
             return Program.Fail($"the compiler runs {string.Join(", ", missing)} but cells has no generator for them: add them to CellVectors.Types.");
@@ -50,7 +51,6 @@ public static partial class CellVectors
         var lines = new List<string>();
         foreach (var batch in cases.Chunk(300))
             lines.AddRange(await EvaluateAsync(yosys, batch));
-        string version = (await yosys.VersionAsync()).Version;
         var text = new StringBuilder()
             .Append(CultureInfo.InvariantCulture, $"# kvfpga cell vectors (host/Kmila.Hardware.Oracle cells --seed {seed} --per-type {perType}), evaluated by {version}.\n")
             .Append("# $type parameters | inputs | Y; bits most significant first; an x in Y is 0 in the virtual FPGA (D-HW24).\n");

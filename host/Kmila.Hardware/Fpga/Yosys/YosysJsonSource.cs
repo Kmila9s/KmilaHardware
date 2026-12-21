@@ -28,17 +28,25 @@ public sealed class YosysJsonSource(string json, string origin) : INetlistSource
             var modules = Object(doc.RootElement, "modules", origin);
             var names = modules.EnumerateObject().Select(m => m.Name).ToList();
             if (top is null)
-                top = names.Count == 1
-                    ? names[0]
-                    : throw new FormatException($"{origin}: it has {(names.Count == 0 ? "no modules" : $"the modules {string.Join(", ", names)}")}: say which is the top.");
+            {
+                // The only module, else the one yosys marks as top (hierarchy -top writes attributes.top = 1).
+                var marked = modules.EnumerateObject().Where(m => IsTop(m.Value)).Select(m => m.Name).ToList();
+                top = names.Count == 1 ? names[0]
+                    : marked.Count == 1 ? marked[0]
+                    : throw new FormatException($"{origin}: it has {(names.Count == 0 ? "no modules" : $"the modules {string.Join(", ", names)}, none marked as top by yosys")}: say which is the top.");
+            }
             if (!modules.TryGetProperty(top, out var module))
             {
                 throw new FormatException($"{origin}: no module {top}; it has {(names.Count == 0 ? "none" : string.Join(", ", names))}. " +
-                                          "The top is the entity's name in lower case (GHDL writes it so).");
+                                          "The top is named as the entity is written in the source (GHDL keeps its case).");
             }
             return Module(top, module, $"{origin}: modules.{top}");
         }
     }
+
+    private static bool IsTop(JsonElement module) =>
+        module.TryGetProperty("attributes", out var a) && a.ValueKind == JsonValueKind.Object &&
+        a.TryGetProperty("top", out var t) && t.ValueKind == JsonValueKind.String && t.GetString()!.Contains('1');
 
     private Netlist Module(string name, JsonElement e, string where)
     {
