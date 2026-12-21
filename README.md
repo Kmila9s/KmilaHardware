@@ -12,8 +12,8 @@ later, a virtual FPGA running on the board or inside Kmila.
 | Modo | Qué hace | Estado |
 |---|---|---|
 | **M-Puente** | Kmila simula el HDL; la placa solo mueve pines (LEDs, botones, switches). Sin diseño cargado: apagada, no guarda nada. | E1 (este repo) |
-| **M-FPGA-placa** | Kmila carga su propio bitstream a la placa; persiste al apagarla y corre sin Kmila. | Futuro (HW4–HW6) |
-| **M-FPGA-Kmila** | El mismo núcleo de FPGA virtual, emulado dentro de Kmila, sin hardware. | Futuro |
+| **M-FPGA-placa** | Kmila carga su propio bitstream a la placa; persiste al apagarla y corre sin Kmila. | HW-E5 (HW5) |
+| **M-FPGA-Kmila** | El mismo núcleo de FPGA virtual, emulado dentro de Kmila, sin hardware. | HW-E4 (HW4, [`docs/KVFPGA.md`](docs/KVFPGA.md)) |
 
 Cada firmware tiene dos variantes: **debug** (bus de depuración propio: logs y contadores) y **raw** (sin watchers,
 toda la placa para el diseño). Ver [`docs/ARQUITECTURA.md`](docs/ARQUITECTURA.md) y
@@ -25,15 +25,17 @@ toda la placa para el diseño). Ver [`docs/ARQUITECTURA.md`](docs/ARQUITECTURA.m
 | `boards/` | Modelo de tarjeta: `schema.json` y una ficha por placa |
 | `maps/` | Mapas puerto del diseño → pin de la placa |
 | `designs/` | Diseños de demostración |
-| `conformance/` | Vectores del protocolo, los mismos para C++ y .NET |
+| `conformance/` | Vectores del protocolo, los mismos para C++ y .NET; `kvfpga/`: semántica de cada celda (`cells.txt`, de `yosys eval`) y la bench contra GHDL (`bench/`, `known-diffs.tsv`) |
 | `firmware/` | PlatformIO: firmware de puente (ESP32) y sus bibliotecas de lógica pura (`kmila_proto`, `kmila_clock`, `kmila_inputs`, `kmila_display`, `kmila_pins`, `kmila_link`, `kmila_auth`, `kmila_wifi_cfg`), probadas en la PC |
-| `host/` | .NET 10: `Kmila.Hardware` (protocolo, tarjetas, transporte USB y Wi-Fi, descubrimiento, secretos), `Kmila.Hardware.Bridge` (puente con el motor), `kmila-board` (herramienta), pruebas |
-| `tools/` | `bench-all.sh` (la medición HW0 sobre todas las prácticas), `baud-soak.sh` y `wifi-soak.sh` (el enlace bajo carga), `firmware-tests.sh` e `install-cli.sh` ([`docs/MEDICIONES.md`](docs/MEDICIONES.md)) |
-| `core/` | Reservado: núcleo C/C++ de la FPGA virtual |
+| `host/` | .NET 10: `Kmila.Hardware` (protocolo, tarjetas, transporte USB y Wi-Fi, descubrimiento, secretos; `Fpga/`: red, compilador del `.kbit` y carga del núcleo nativo), `Kmila.Hardware.Bridge` (puente con el motor), `kmila-board` (herramienta), `Kmila.Hardware.Oracle` (solo desarrollo y CI: GHDL y yosys), pruebas |
+| `tools/` | `bench-all.sh` (la medición HW0 sobre todas las prácticas), `baud-soak.sh` y `wifi-soak.sh` (el enlace bajo carga), `firmware-tests.sh`, `oracle.sh` (el oráculo de la FPGA virtual en un contenedor con GHDL 6 y yosys) e `install-cli.sh` ([`docs/MEDICIONES.md`](docs/MEDICIONES.md)) |
+| `core/` | Núcleo C++11 de la FPGA virtual (`kvfpga`): sin memoria dinámica ni dependencias, el mismo código en la PC (librería nativa, CMake) y en la ESP32 |
 
 ## Dependencias
 El producto no lleva dependencias de terceros: firmware y protocolo propios; en la PC solo `System.IO.Ports`
-(Microsoft). GHDL y yosys solo en CI/desarrollo, nunca en el producto.
+(Microsoft). GHDL y yosys solo en CI/desarrollo, nunca en el producto. El núcleo nativo del host se compila con CMake y
+un compilador de C++; si faltan, la compilación sigue con un aviso que dice qué instalar, y la FPGA virtual y sus
+pruebas dicen que falta el núcleo.
 
 ## Compilar y probar
 Los proyectos de `host/` referencian `Kmila.Shared` y el motor como hermanos (`../App/Kmila`, `../Interpreter`, …),

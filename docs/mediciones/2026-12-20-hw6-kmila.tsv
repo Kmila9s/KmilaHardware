@@ -1,0 +1,151 @@
+# kvfpga-oracle hw6: what Kmila's synthesizer netlist (Interpreter.Synthesis.Netlist) does not say for the virtual FPGA to run it exactly (docs/KVFPGA.md «HW6»)
+case	entity	status	cells	gaps	detail
+000-smoke-and	and_gate	ok	2	0	nothing missing
+001-and-gate	and_gate	ok	2	0	nothing missing
+002-decoder-3to8	dec3x8_concurrent	ok	76	40	slice in VHDL indices (bit positions depend on the declared range) ×32 (first: BUF c0 at output ( 0 ) <= ( not input ( 2 ) ) and ( not input ( 1 ) ) and ( not input ( 0 ) )); partial assignment (how the part merges is not described) ×8 (first: BUF c8 at output ( 0 ) <= ( not input ( 2 ) ) and ( not input ( 1 ) ) and ( not input ( 0 ) ))
+003-counter-8bit	counter	ok	5	2	signedness of arithmetic, comparison or extension not in the netlist ×1 (first: ADD c1 at process: rising_edge(clk)); asynchronous control folded into D ×1 (first: DFF c3 at process: rising_edge(clk))
+004-dff	DFF	ok	2	0	nothing missing
+005-encoder-8to3	enc8x3_sel	ok	17	0	nothing missing
+006-demux-1to8	Demux1x8	ok	40	16	partial assignment (how the part merges is not described) ×8 (first: BUF c2 at with sel select y <= transport x after 20 ns when "000", '0' when others); slice in VHDL indices (bit positions depend on the declared range) ×8 (first: BUF c3 at with sel select y <= transport x after 20 ns when "000", '0' when others)
+007-boolfn-4bit	problem_5_2_1	ok	9	0	nothing missing
+008-seqdet-fsm	fsm	ok	36	8	enumeration literal without its encoding ×6 (first: const_A = A, 3 bits); asynchronous control folded into D ×2 (first: DFF c34 at process: rising_edge(clk))
+009-boolfn-minset	problem_5_2_3	ok	25	6	operand widths differ (extension not in the netlist) ×6 (first: EQ c2 at process(abcd))
+010-mux-8to1	mux8x1_concurrent	ok	76	32	slice in VHDL indices (bit positions depend on the declared range) ×32 (first: BUF c0 at y <= ( x ( 0 ) AND ( NOT sel ( 0 ) ) AND ( NOT sel ( 1 ) ) AND ( NOT sel ( 2 ) ) ) OR ( x ( 1 ) AND ( NOT sel ( 0 ) ) AND ( NOT sel ( 1 ) ) AND sel ( 2 ) ) OR ( x ( 2 ) AND ( NOT sel ( 0 ) ) AND sel ( 1 ) AND ( NOT sel ( 2 ) ) ) OR ( x ( 3 ) AND ( NOT sel ( 0 ) ) AND sel ( 1 ) AND sel ( 2 ) ) OR ( x ( 4 ) AND sel ( 0 ) AND ( NOT sel ( 1 ) ) AND ( NOT sel ( 2 ) ) ) OR ( x ( 5 ) AND sel ( 0 ) AND ( NOT sel ( 1 ) ) AND sel ( 2 ) ) OR ( x ( 6 ) AND sel ( 0 ) AND sel ( 1 ) AND ( NOT sel ( 2 ) ) ) OR ( x ( 7 ) AND sel ( 0 ) AND sel ( 1 ) AND sel ( 2 ) ))
+011-decoder-cond	dec3x8_conditional	ok	16	0	nothing missing
+012-decoder-sel	dec3x8_sel	ok	17	0	nothing missing
+013-mux-cond	mux8x1_conditional	ok	24	8	slice in VHDL indices (bit positions depend on the declared range) ×8 (first: BUF c1 at y <= x ( 0 ) when ( sel = "000" ) else x ( 1 ) when ( sel = "001" ) else x ( 2 ) when ( sel = "010" ) else x ( 3 ) when ( sel = "011" ) else x ( 4 ) when ( sel = "100" ) else x ( 5 ) when ( sel = "101" ) else x ( 6 ) when ( sel = "110" ) else x ( 7 ) when ( sel = "111" ) else 'X')
+014-mux-sel	mux8x1_sel	ok	24	8	slice in VHDL indices (bit positions depend on the declared range) ×8 (first: BUF c1 at with sel select y <= TRANSPORT x ( 0 ) AFTER 50 ns when "000", x ( 1 ) AFTER 50 ns when "001", x ( 2 ) when "010", x ( 3 ) when "011", x ( 4 ) when "100", x ( 5 ) when "101", x ( 6 ) when "110", x ( 7 ) when "111", 'X' when others)
+015-encoder-16to4	enc16x4	ok	33	0	nothing missing
+016-demux-1to32	Demux1x32	ok	160	64	partial assignment (how the part merges is not described) ×32 (first: BUF c2 at y <= x when ( sel = "00000" ) else '0'); slice in VHDL indices (bit positions depend on the declared range) ×32 (first: BUF c3 at y <= x when ( sel = "00000" ) else '0')
+017-fsm-2state	problem_9_2_3	ok	36	6	enumeration literal without its encoding ×4 (first: const_S0 = S0, 2 bits); asynchronous control folded into D ×2 (first: DFF c34 at process: rising_edge(clock))
+018-or-gate	or_gate	ok	2	0	nothing missing
+019-not-gate	not_gate	ok	2	0	nothing missing
+020-xor-gate	xor_gate	ok	2	0	nothing missing
+021-adder	adder	ok	15	6	signedness of arithmetic, comparison or extension not in the netlist ×3 (first: RESIZE c1 at internal_sum <= resize ( unsigned ( a ) , 9 ) + resize ( unsigned ( b ) , 9 ) + resize ( unsigned ( cin ) , 9 )); operand widths differ (extension not in the netlist) ×1 (first: BUF c8 at internal_sum <= resize ( unsigned ( a ) , 9 ) + resize ( unsigned ( b ) , 9 ) + resize ( unsigned ( cin ) , 9 )); slice in VHDL indices (bit positions depend on the declared range) ×2 (first: BUF c9 at o <= std_logic_vector ( internal_sum ( 7 downto 0 ) ))
+022-mux4x1	mux4x1	ok	8	0	nothing missing
+023-flipflop-d	flip_flop	ok	5	0	nothing missing
+024-flipflop-jk	jk_flip_flop	ok	19	4	partial assignment (how the part merges is not described) ×2 (first: BUF c0 at j_k ( 0 ) <= k); slice in VHDL indices (bit positions depend on the declared range) ×2 (first: BUF c1 at j_k ( 0 ) <= k)
+025-counter-pmas	counter	ok	9	1	signedness of arithmetic, comparison or extension not in the netlist ×1 (first: ADD c4 at process: rising_edge(clk))
+026-shift-register	shift_register	ok	5	2	slice in VHDL indices (bit positions depend on the declared range) ×2 (first: BUF c0 at q <= internal_state ( 4 ))
+027-add-sub	adder_subtractor	ok	24	9	signedness of arithmetic, comparison or extension not in the netlist ×6 (first: RESIZE c1 at internal_sum <= resize ( unsigned ( a ) , 9 ) + resize ( unsigned ( b ) , 9 ) + resize ( unsigned ( cin ) , 9 ) when add = '1' else resize ( unsigned ( a ) , 9 ) - resize ( unsigned ( b ) , 9 ) - resize ( unsigned ( cin ) , 9 )); operand widths differ (extension not in the netlist) ×1 (first: BUF c17 at internal_sum <= resize ( unsigned ( a ) , 9 ) + resize ( unsigned ( b ) , 9 ) + resize ( unsigned ( cin ) , 9 ) when add = '1' else resize ( unsigned ( a ) , 9 ) - resize ( unsigned ( b ) , 9 ) - resize ( unsigned ( cin ) , 9 )); slice in VHDL indices (bit positions depend on the declared range) ×2 (first: BUF c18 at o <= std_logic_vector ( internal_sum ( 7 downto 0 ) ))
+028-state-machine	state_machine	ok	28	5	enumeration literal without its encoding ×4 (first: const_S0 = S0, 2 bits); asynchronous control folded into D ×1 (first: DFF c2 at process: rising_edge(clk))
+029-lfsr	lsfr	ok	14	5	slice in VHDL indices (bit positions depend on the declared range) ×5 (first: BUF c1 at lsfr_input <= internal_state ( 7 ) xor internal_state ( 5 ) xor internal_state ( 4 ) xor internal_state ( 3 ))
+030-half-adder	half_adder	ok	4	0	nothing missing
+031-full-adder	full_adder	ok	4	2	instance not inlined (no public flattened netlist) ×2 (first: BLACKBOX_COMPONENT c0 at component: h0 : half_adder)
+032-parity	parity	ok	18	8	slice in VHDL indices (bit positions depend on the declared range) ×8 (first: BUF c0 at process(a,t))
+033-priority	priority	ok	129	34	slice in VHDL indices (bit positions depend on the declared range) ×32 (first: BUF c0 at process(a)); operand widths differ (extension not in the netlist) ×2 (first: MUX c3 at process(a))
+034-hamming	hamming	ok	101	33	slice in VHDL indices (bit positions depend on the declared range) ×32 (first: BUF c2 at o_dist <= std_logic_vector ( to_unsigned ( sum_bits ( diff ) , 8 ) )); operand widths differ (extension not in the netlist) ×1 (first: BUF c100 at o_dist <= std_logic_vector ( to_unsigned ( sum_bits ( diff ) , 8 ) ))
+035-fsm-fcayci	fsm	ok	17	3	enumeration literal without its encoding ×3 (first: const_s2 = s2, 2 bits)
+036-fsm-counter	fsm_counter	ok	23	5	enumeration literal without its encoding ×2 (first: const_s2 = s2, 1 bits); register initial value not in the netlist ×3 (first: DFF c20 at process: rising_edge(clk))
+037-adder4	adder4	ok	45	34	slice in VHDL indices (bit positions depend on the declared range) ×22 (first: BUF c0 at component: f0 : full_adder); partial assignment (how the part merges is not described) ×8 (first: BUF c2 at component: f0 : full_adder); instance not inlined (no public flattened netlist) ×4 (first: BLACKBOX_COMPONENT c8 at component: f0 : full_adder)
+042-prio4	priority_encoder_4in	ok	1	1	instance not inlined (no public flattened netlist) ×1 (first: BLACKBOX_COMPONENT c0 at component: UUT : priority_encoder_4in)
+045-compar	compar	ok	100	32	slice in VHDL indices (bit positions depend on the declared range) ×32 (first: BUF c2 at a_b1 <= ( a ( 0 ) and ( not b ( 0 ) ) ) or ( a_b and a ( 0 ) ) or ( ( a_b and ( not ( b ( 0 ) ) ) ) ))
+046-dff-lemur	dff	ok	2	1	asynchronous control folded into D ×1 (first: DFF c1 at process: rising_edge(clk))
+047-counter-lemur	counter	ok	12	5	slice in VHDL indices (bit positions depend on the declared range) ×2 (first: BUF c0 at process: rising_edge(clk)); signedness of arithmetic, comparison or extension not in the netlist ×2 (first: ADD c4 at process: rising_edge(clk)); asynchronous control folded into D ×1 (first: DFF c10 at process: rising_edge(clk))
+048-ring-counter	ring_counter	ok	35	32	slice in VHDL indices (bit positions depend on the declared range) ×16 (first: BUF c0 at process: rising_edge(clk)); partial assignment (how the part merges is not described) ×8 (first: BUF c1 at process: rising_edge(clk)); register initial value not in the netlist ×8 (first: DFF c18 at process: rising_edge(clk))
+049-grey	grey	ok	62	27	slice in VHDL indices (bit positions depend on the declared range) ×24 (first: BUF c2 at n1 <= nsi ( 2 ) and nsi ( 1 ) and si ( 0 )); partial assignment (how the part merges is not described) ×3 (first: BUF c47 at so ( 0 ) <= n1 or n2 or n5 or n6)
+050-one-hot	one_hot	ok	31	18	slice in VHDL indices (bit positions depend on the declared range) ×15 (first: BUF c1 at so ( 0 ) <= si_1 ( 0 ) or si_1 ( 2 ) or si_1 ( 4 ) or si_1 ( 6 )); partial assignment (how the part merges is not described) ×3 (first: BUF c8 at so ( 0 ) <= si_1 ( 0 ) or si_1 ( 2 ) or si_1 ( 4 ) or si_1 ( 6 ))
+051-mux1-lemur	multiplex_1	ok	86	49	slice in VHDL indices (bit positions depend on the declared range) ×42 (first: BUF c2 at smo_1 ( 0 ) <= ( smi ( 0 ) and cp ( 0 ) and cp ( 1 ) and cp ( 2 ) )); partial assignment (how the part merges is not described) ×7 (first: BUF c9 at smo_1 ( 0 ) <= ( smi ( 0 ) and cp ( 0 ) and cp ( 1 ) and cp ( 2 ) ))
+052-piso	piso	ok	8	5	slice in VHDL indices (bit positions depend on the declared range) ×3 (first: BUF c0 at process: rising_edge(clk)); partial assignment (how the part merges is not described) ×1 (first: BUF c5 at process: rising_edge(clk)); register initial value not in the netlist ×1 (first: DFF c7 at process: rising_edge(clk))
+053-sipo	sipo	ok	11	5	slice in VHDL indices (bit positions depend on the declared range) ×4 (first: BUF c0 at process: rising_edge(clk)); register initial value not in the netlist ×1 (first: DFF c9 at process: rising_edge(clk))
+054-abs1	abs_1	ok	139	86	slice in VHDL indices (bit positions depend on the declared range) ×66 (first: BUF c4 at sum ( 0 ) <= si ( 0 ) xor s ( 0 )); partial assignment (how the part merges is not described) ×20 (first: BUF c7 at sum ( 0 ) <= si ( 0 ) xor s ( 0 ))
+055-seqdet-lemur	seq_det	ok	25	6	enumeration literal without its encoding ×4 (first: const_A = A, 2 bits); asynchronous control folded into D ×2 (first: DFF c23 at process: rising_edge(clk))
+056-code-det	code_det	ok	20	8	enumeration literal without its encoding ×4 (first: const_B = B, 2 bits); operand widths differ (extension not in the netlist) ×3 (first: EQ c3 at process: rising_edge(clk)); register initial value not in the netlist ×1 (first: DFF c19 at process: rising_edge(clk))
+057-barrel	barrel	ok	37	17	synthesizer diagnostics ×1 (first: aggregate at line 33 with values read while running is drawn as an opaque 4-bit net); slice in VHDL indices (bit positions depend on the declared range) ×14 (first: BUF c0 at process: rising_edge(clk)); register initial value not in the netlist ×2 (first: DFF c33 at process: rising_edge(clk))
+059-reg-adder	reg_adder	ok	25	12	slice in VHDL indices (bit positions depend on the declared range) ×7 (first: BUF c0 at process: rising_edge(clk)); register initial value not in the netlist ×5 (first: DFF c18 at process: rising_edge(clk))
+060-trans	trans	ok	16	8	slice in VHDL indices (bit positions depend on the declared range) ×4 (first: BUF c0 at process: rising_edge(clk)); signedness of arithmetic, comparison or extension not in the netlist ×1 (first: ADD c1 at process: rising_edge(clk)); register initial value not in the netlist ×3 (first: DFF c11 at process: rising_edge(clk))
+061-compar-fsm	compar_fsm	ok	37	13	enumeration literal without its encoding ×3 (first: const_C = C, 2 bits); slice in VHDL indices (bit positions depend on the declared range) ×8 (first: BUF c0 at process: rising_edge(clk)); asynchronous control folded into D ×2 (first: DFF c35 at process: rising_edge(clk))
+062-cod4a2	Cod4a2	ok	15	7	slice in VHDL indices (bit positions depend on the declared range) ×7 (first: BUF c0 at y_o <= "11" when i_i ( 3 ) = '1' else "10" when i_i ( 2 ) = '1' else "01" when i_i ( 1 ) = '1' else "00")
+063-comp-n	CompEntN	ok	15	2	signedness of arithmetic, comparison or extension not in the netlist ×2 (first: GT c2 at may_o <= '1' when signed ( a_i ) > signed ( b_i ) else '0')
+065-mux4-suc	Mux4	ok	11	4	slice in VHDL indices (bit positions depend on the declared range) ×4 (first: BUF c0 at with sel_i select y_o <= i_i ( 0 ) when "00", i_i ( 1 ) when "01", i_i ( 2 ) when "10", i_i ( 3 ) when others)
+066-gray2bin	Gray2BinN	ok	11	7	slice in VHDL indices (bit positions depend on the declared range) ×5 (first: BUF c0 at baux ( N - 1 ) <= g_i ( N - 1 )); partial assignment (how the part merges is not described) ×2 (first: BUF c1 at baux ( N - 1 ) <= g_i ( N - 1 ))
+067-paridad	ParidadN	ok	14	6	slice in VHDL indices (bit positions depend on the declared range) ×6 (first: BUF c0 at process(a_i))
+068-summag	SumMagN	ok	12	4	signedness of arithmetic, comparison or extension not in the netlist ×2 (first: ADD c3 at auxSum <= '0' & unsigned ( a_i ) + unsigned ( b_i ) + unsigned ( ci_i )); slice in VHDL indices (bit positions depend on the declared range) ×2 (first: BUF c7 at sum_o <= std_logic_vector ( auxSum ( N - 1 downto 0 ) ))
+071-nat2aik	Nat2Aik	ok	7	2	signedness of arithmetic, comparison or extension not in the netlist ×2 (first: ADD c1 at a_o <= n_i when unsigned ( n_i ) < 5 else std_logic_vector ( unsigned ( n_i ) + 6 ))
+072-ffd-susi	FFD	ok	1	0	nothing missing
+073-ffd-clen	FFD_cl_en	ok	3	1	asynchronous control folded into D ×1 (first: DFF c2 at process: rising_edge(clk_i))
+074-contm	ContM	ok	11	3	signedness of arithmetic, comparison or extension not in the netlist ×1 (first: ADD c0 at process: rising_edge(clk_i)); operand widths differ (extension not in the netlist) ×2 (first: EQ c1 at process: rising_edge(clk_i))
+075-cont-anillo	ContAnillo	ok	15	6	partial assignment (how the part merges is not described) ×2 (first: BUF c0 at process: rising_edge(clk_i)); slice in VHDL indices (bit positions depend on the declared range) ×4 (first: BUF c2 at process: rising_edge(clk_i))
+076-johnson8	Johnson	ok	12	4	slice in VHDL indices (bit positions depend on the declared range) ×4 (first: BUF c0 at process: rising_edge(clk_i))
+077-contsec	ContadorSec	ok	12	0	nothing missing
+079-ffjk	FFJK_cl_ps	ok	9	1	asynchronous control folded into D ×1 (first: DFF c7 at process: rising_edge(clk_i))
+080-contmpot2	ContMpot2Q_rs	ok	5	1	signedness of arithmetic, comparison or extension not in the netlist ×1 (first: ADD c0 at process: rising_edge(clk_i))
+081-latch-d	LatchD	ok	2	0	nothing missing
+082-latch-sr	LatchSR_rstPr	ok	3	0	nothing missing
+084-and2ecu	AND2ecu	ok	2	0	nothing missing
+085-compnandn	CompNANDn	ok	13	4	slice in VHDL indices (bit positions depend on the declared range) ×4 (first: BUF c0 at process(entrada_i))
+086-sec-moore	Sec1011MooreCS	ok	26	5	enumeration literal without its encoding ×5 (first: const_A = A, 3 bits)
+087-deco3a8	Deco3a8	ok	19	0	nothing missing
+088-decon	DecoN	ok	4	1	run-time index or memory (element order and timing not described) ×1 (first: RAM_WRITE c2 at process(a_i,ena_i))
+089-muxn	MuxN	ok	5	1	run-time index or memory (element order and timing not described) ×1 (first: RAM_READ c2 at y_o <= i_i ( to_integer ( unsigned ( sel_i ) ) ) and ena_i)
+091-compnorn	CompNORn	ok	9	4	slice in VHDL indices (bit positions depend on the declared range) ×4 (first: BUF c0 at process(entrada_i))
+092-sec-mealy	Sec1011MealyCS	ok	22	4	enumeration literal without its encoding ×4 (first: const_A = A, 2 bits)
+093-sec-mooress	Sec1011MooreSS	ok	25	5	enumeration literal without its encoding ×5 (first: const_A = A, 3 bits)
+095-regsinc	RegSinc	ok	2	0	nothing missing
+097-bidir	contmpot2bidir	ok	8	2	operand widths differ (extension not in the netlist) ×1 (first: MUX c0 at dir <= 1 when up_i = '1' else - 1); signedness of arithmetic, comparison or extension not in the netlist ×1 (first: ADD c2 at process: rising_edge(clk_i))
+098-tcqrs	ContMpot2TcQ_rs_en	ok	9	2	signedness of arithmetic, comparison or extension not in the netlist ×1 (first: ADD c0 at process: rising_edge(clk_i)); operand widths differ (extension not in the netlist) ×1 (first: EQ c6 at tc_o <= '1' when auxQ = M - 1 else '0')
+099-sec-mealyss	Sec1011MealySS	ok	20	4	enumeration literal without its encoding ×4 (first: const_A = A, 2 bits)
+100-traffic	traffic_light_system_moore	ok	26	4	enumeration literal without its encoding ×3 (first: const_red_state = red_state, 2 bits); asynchronous control folded into D ×1 (first: DFF c1 at process: rising_edge(clk))
+101-johnson7	Johnson	ok	13	5	slice in VHDL indices (bit positions depend on the declared range) ×5 (first: BUF c0 at process: rising_edge(clk_i))
+102-counter-arst	counter	ok	5	2	signedness of arithmetic, comparison or extension not in the netlist ×1 (first: ADD c1 at process: rising_edge(clk_i)); asynchronous control folded into D ×1 (first: DFF c4 at process: rising_edge(clk_i))
+103-dff-qbar	d_ff	ok	5	0	nothing missing
+105-ha-marq	Exercici_2	ok	15	0	nothing missing
+106-comb-marq	Exercici_3	ok	4	0	nothing missing
+107-deco-marq	Exercici_4	ok	9	0	nothing missing
+108-demux-marq	Exercici_5	ok	20	8	partial assignment (how the part merges is not described) ×4 (first: BUF c2 at Y <= D when sel = "00" else '0'); slice in VHDL indices (bit positions depend on the declared range) ×4 (first: BUF c3 at Y <= D when sel = "00" else '0')
+109-cnt9-marq	Exercici_6	ok	5	2	signedness of arithmetic, comparison or extension not in the netlist ×1 (first: ADD c0 at process: rising_edge(clk)); register initial value not in the netlist ×1 (first: DFF c2 at process: rising_edge(clk))
+112-ser-fsm	Serializador	ok	65	18	enumeration literal without its encoding ×10 (first: const_sIDLE = sIDLE, 4 bits); slice in VHDL indices (bit positions depend on the declared range) ×8 (first: BUF c3 at process(state,data_reg))
+113-edges-det	edges_detection	ok	8	2	asynchronous control folded into D ×2 (first: DFF c6 at process: rising_edge(clk))
+114-seven-seg	Seven_Segment	ok	34	0	nothing missing
+115-ud-cnt8	experiment_2_3	ok	6	3	signedness of arithmetic, comparison or extension not in the netlist ×2 (first: ADD c0 at process: rising_edge(CLK)); register initial value not in the netlist ×1 (first: DFF c4 at process: rising_edge(CLK))
+116-7seg-mux	experiment_2_2	ok	44	3	slice in VHDL indices (bit positions depend on the declared range) ×2 (first: BUF c0 at digit_ones <= DATA_IN ( 3 downto 0 )); register initial value not in the netlist ×1 (first: DFF c10 at process: rising_edge(CLK))
+117-buffer	Exercici_1	ok	1	0	nothing missing
+118-comparator2	comparator	ok	26	9	signedness of arithmetic, comparison or extension not in the netlist ×1 (first: LT c3 at a_gt <= '1' when ( b < a ) else '0'); slice in VHDL indices (bit positions depend on the declared range) ×8 (first: BUF c6 at b_gt <= ( b ( 1 ) and not ( a ( 1 ) ) ) or ( b ( 0 ) and not ( a ( 1 ) ) and not ( a ( 0 ) ) ) or ( b ( 1 ) and b ( 0 ) and not ( a ( 0 ) ) ))
+119-demorgan	demorgan	ok	21	0	nothing missing
+120-multi-hop-pure	multi_hop_pure	ok	9	2	signedness of arithmetic, comparison or extension not in the netlist ×1 (first: ADD c1 at process: rising_edge(clk)); asynchronous control folded into D ×1 (first: DFF c3 at process: rising_edge(clk))
+121-multi-hop-synced-rom	multi_hop_synced_rom	ok	38	10	enumeration literal without its encoding ×4 (first: const_S_FETCH_ADDR = S_FETCH_ADDR, 2 bits); run-time index or memory (element order and timing not described) ×1 (first: ROM_LOOKUP c2 at process: rising_edge(clk)); asynchronous control folded into D ×5 (first: DFF c5 at process: rising_edge(clk))
+122-rom-array-lookup	rom_array_lookup	ok	5	2	run-time index or memory (element order and timing not described) ×1 (first: ROM_LOOKUP c2 at process: rising_edge(clk)); register initial value not in the netlist ×1 (first: DFF c3 at process: rising_edge(clk))
+123-rom-literal-lookup	rom_literal_lookup	ok	3	2	slice in VHDL indices (bit positions depend on the declared range) ×1 (first: BUF c0 at process: rising_edge(clk)); register initial value not in the netlist ×1 (first: DFF c1 at process: rising_edge(clk))
+124-named-aggregate-funcs	named_aggregate_funcs	ok	5	2	run-time index or memory (element order and timing not described) ×1 (first: ROM_LOOKUP c2 at process: rising_edge(clk)); register initial value not in the netlist ×1 (first: DFF c3 at process: rising_edge(clk))
+125-case-ident-match	case_ident_match	ok	10	1	register initial value not in the netlist ×1 (first: DFF c8 at process: rising_edge(clk))
+126-case-ident-hex	case_ident_hex	ok	10	1	register initial value not in the netlist ×1 (first: DFF c8 at process: rising_edge(clk))
+127-case-slice-selector	case_slice_selector	ok	11	2	slice in VHDL indices (bit positions depend on the declared range) ×1 (first: BUF c0 at process: rising_edge(clk)); register initial value not in the netlist ×1 (first: DFF c9 at process: rising_edge(clk))
+128-unsigned-slice-assign	unsigned_slice_assign	ok	29	11	enumeration literal without its encoding ×5 (first: const_S_FETCH = S_FETCH, 3 bits); run-time index or memory (element order and timing not described) ×1 (first: ROM_LOOKUP c2 at process: rising_edge(clk)); register initial value not in the netlist ×4 (first: DFF c3 at process: rising_edge(clk)); slice in VHDL indices (bit positions depend on the declared range) ×1 (first: BUF c6 at process: rising_edge(clk))
+129-enum-eq-conditional	enum_eq_conditional	ok	11	4	enumeration literal without its encoding ×3 (first: const_S_RUN = S_RUN, 2 bits); register initial value not in the netlist ×1 (first: DFF c7 at process: rising_edge(clk))
+130-arith-in-vector-range	arith_range	ok	2	1	register initial value not in the netlist ×1 (first: DFF c0 at process: rising_edge(clk))
+131-indexed-lhs-write	indexed_lhs_write	ok	9	3	run-time index or memory (element order and timing not described) ×3 (first: RAM_WRITE c2 at process: rising_edge(clk))
+132-entity-work-inst	ent_inst_top	ok	2	1	instance not inlined (no public flattened netlist) ×1 (first: BLACKBOX_COMPONENT c0 at component: u_cnt : counter8)
+133-others-init-readback	others_init_readback	ok	3	1	register initial value not in the netlist ×1 (first: DFF c1 at process: rising_edge(clk))
+134-others-rhs-clocked-reset	others_rhs_clocked_reset	ok	3	1	asynchronous control folded into D ×1 (first: DFF c1 at process: rising_edge(clk))
+135-mul-width-tripwire	mul_width_tripwire	ok	7	2	signedness of arithmetic, comparison or extension not in the netlist ×1 (first: MUL c2 at prod <= unsigned ( a ) * unsigned ( b )); slice in VHDL indices (bit positions depend on the declared range) ×1 (first: BUF c4 at out9 <= std_logic_vector ( prod ( 8 downto 0 ) ))
+136-fn-multi-caller-scope	multi_caller_top	ok	2	2	instance not inlined (no public flattened netlist) ×2 (first: BLACKBOX_COMPONENT c0 at component: u1 : sub)
+137-entity-work-generic-map	gen_inst_top	ok	2	1	instance not inlined (no public flattened netlist) ×1 (first: BLACKBOX_COMPONENT c0 at component: u_cnt : counter_n)
+138-multi-level-elab	two_stage_top	ok	2	1	instance not inlined (no public flattened netlist) ×1 (first: BLACKBOX_COMPONENT c0 at component: u_mid : wrapper_mid)
+139-lfsr-through-fn	lfsr_fn	ok	13	6	slice in VHDL indices (bit positions depend on the declared range) ×5 (first: BUF c2 at process: rising_edge(clk)); register initial value not in the netlist ×1 (first: DFF c12 at process: rising_edge(clk))
+140-multiarg-userfn	multiarg_fn	ok	8	1	register initial value not in the netlist ×1 (first: DFF c7 at process: rising_edge(clk))
+141-wait-in-if-body	if_wait	ok	3	2	synthesizer diagnostics ×1 (first: process p15 (line 15) is drawn as a black box: 'wait for 20 ns' at line 19: a wait inside the body; only one clock-edge wait at the start or end of a process is a register); process kept as a black box ×1 (first: BLACKBOX_PROCESS c3 at process())
+142-wait-in-case-arm	case_wait	ok	2	2	synthesizer diagnostics ×1 (first: process p15 (line 15) is drawn as a black box: 'wait for 10 ns' at line 19: a wait inside the body; only one clock-edge wait at the start or end of a process is a register); process kept as a black box ×1 (first: BLACKBOX_PROCESS c1 at process())
+143-wait-in-nested-loop	nested_loop_wait	ok	3	2	synthesizer diagnostics ×1 (first: process p16 (line 16) is drawn as a black box: 'wait for 10 ns' at line 20: a wait inside the body; only one clock-edge wait at the start or end of a process is a register); process kept as a black box ×1 (first: BLACKBOX_PROCESS c2 at process())
+144-procedure-wait	procedure_wait	ok	3	2	synthesizer diagnostics ×1 (first: process p15 (line 15) is drawn as a black box: 'wait for 20 ns' at line 18: a wait inside the body; only one clock-edge wait at the start or end of a process is a register); pin on a net the netlist does not declare ×1 (first: BLACKBOX_PROCESS c2 at process())
+145-procedure-if-branch	procedure_if_branch	ok	3	2	synthesizer diagnostics ×1 (first: process p15 (line 15) is drawn as a black box: 'wait for 20 ns' at line 21: a wait inside the body; only one clock-edge wait at the start or end of a process is a register); pin on a net the netlist does not declare ×1 (first: BLACKBOX_PROCESS c3 at process())
+146-procedure-time-formal	procedure_time_formal	ok	3	2	synthesizer diagnostics ×1 (first: process p15 (line 15) is drawn as a black box: 'wait for …' at line 21: a wait inside the body; only one clock-edge wait at the start or end of a process is a register); pin on a net the netlist does not declare ×1 (first: BLACKBOX_PROCESS c2 at process())
+147-case-matching	case_matching	ok	10	1	register initial value not in the netlist ×1 (first: DFF c8 at process: rising_edge(clk))
+148-signal-event-in-wait	event_in_wait	ok	6	2	signedness of arithmetic, comparison or extension not in the netlist ×1 (first: ADD c1 at process: rising_edge(clk)); asynchronous control folded into D ×1 (first: DFF c3 at process: rising_edge(clk))
+149-signal-last-value	last_value_write	ok	4	2	signal attribute or edge outside a clocked if ×1 (first: LAST_VALUE c0 at process: rising_edge(clk)); register initial value not in the netlist ×1 (first: DFF c1 at process: rising_edge(clk))
+150-signal-stable-time-arg	stable_gate	ok	3	1	signal attribute or edge outside a clocked if ×1 (first: STABLE c0 at process: rising_edge(clk))
+151-fn-inline-and2	fn_inline_and2	ok	2	0	nothing missing
+152-fn-inline-mux2	fn_inline_mux2	ok	2	0	nothing missing
+153-proc-inline-signal-assign	proc_inline_signal_assign	ok	1	0	nothing missing
+154-fn-local-var	fn_local_var	ok	3	0	nothing missing
+155-fn-case-mux	fn_case_mux	ok	7	0	nothing missing
+156-proc-in-fn	proc_in_fn	ok	3	0	nothing missing
+157-fn-two-callsites	fn_two_callsites	ok	4	0	nothing missing
+158-process-local-ram	process_local_ram	ok	8	2	run-time index or memory (element order and timing not described) ×2 (first: RAM_WRITE c2 at process: rising_edge(clk))
+159-fn-early-return-simple	fn_early_return_simple	ok	4	0	nothing missing
+160-fn-early-return-chain	fn_early_return_chain	ok	10	1	operand widths differ (extension not in the netlist) ×1 (first: MUX c0 at y <= priority ( r0 , r1 , r2 ))
+161-fn-branch-local-var	fn_branch_local_var	ok	3	0	nothing missing
+162-fn-case-arm-local-var	fn_case_arm_local_var	ok	10	0	nothing missing
+163-fn-early-return-with-tail-ops	fn_early_return_tail_ops	ok	4	0	nothing missing
+164-fn-xor-literal-vector	fn_xor_literal_vector	ok	2	0	nothing missing
+165-fn-for-loop-count-ones	fn_for_loop_count_ones	ok	17	12	slice in VHDL indices (bit positions depend on the declared range) ×8 (first: BUF c0 at y <= bitwise_xor ( a , b )); partial assignment (how the part merges is not described) ×4 (first: BUF c3 at y <= bitwise_xor ( a , b ))
+166-case-expr-selector	case_expr_selector	ok	23	0	nothing missing

@@ -11,28 +11,12 @@ set -u
 KB=${1:?kmila-board command, e.g. "dotnet host/kmila-board/bin/Release/net10.0/kmila-board.dll"}
 SECS=${2:-2}
 OUT=${3:-bench.tsv}
-MAX_LOAD=${MAX_LOAD:-}
-IDLE_WAIT=${IDLE_WAIT:-1800}
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 PRACTICE="$HERE/../App/Kmila/Kmila.Shared/wwwroot/Practice"
 CLI_DESIGNS="${CLI_DESIGNS:-$HERE/../../Tests/baseline/cli-designs}"
 
-load1() { cut -d' ' -f1 /proc/loadavg 2>/dev/null || echo "-"; }
-
-# Prints "idle" once the load is below MAX_LOAD, or "busy" when IDLE_WAIT ran out first.
-wait_idle() {
-  [ -z "$MAX_LOAD" ] && { echo "-"; return; }
-  if [ ! -r /proc/loadavg ]; then
-    echo "bench-all: MAX_LOAD needs /proc/loadavg (Linux); measuring without waiting." >&2
-    echo "-"; return
-  fi
-  local waited=0
-  while awk -v l="$(load1)" -v m="$MAX_LOAD" 'BEGIN { exit !(l >= m) }'; do
-    if [ "$waited" -ge "$IDLE_WAIT" ]; then echo "busy"; return; fi
-    sleep 10; waited=$((waited + 10))
-  done
-  echo "idle"
-}
+# shellcheck source=tools/idle.sh
+. "$HERE/tools/idle.sh"
 
 printf 'file\tentity\tclock\tseconds\tticks\tticks_per_s\tedges\tclock_hz\tload1\tstate\n' > "$OUT"
 { find "$PRACTICE" -name solution.vhdl; [ -d "$CLI_DESIGNS" ] && find "$CLI_DESIGNS" -maxdepth 1 -name '*.vhd*'; } | sort |

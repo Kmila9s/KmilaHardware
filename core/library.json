@@ -1,0 +1,11 @@
+{
+  "name": "kvfpga",
+  "version": "0.1.0",
+  "description": "Kmila's virtual FPGA core: runs a .kbit bitstream (docs/KVFPGA.md); the same sources as the PC's library",
+  "frameworks": "*",
+  "platforms": "*",
+  "build": {
+    "srcDir": "src",
+    "includeDir": "include"
+  }
+}

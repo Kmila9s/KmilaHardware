@@ -1,0 +1,37 @@
+namespace Kmila.Hardware.Fpga;
+
+/// <summary>A vector's value as the core holds it (bit 0 in bit 0 of the first word) and as text, most significant bit first.</summary>
+public static class FpgaBits
+{
+    /// <summary><paramref name="width"/> bits of <paramref name="words"/> as 0/1 text, most significant first.</summary>
+    public static string ToText(uint[] words, int width) =>
+        string.Create(width, words, (s, w) =>
+        {
+            for (int i = 0; i < s.Length; i++)
+            {
+                int bit = s.Length - 1 - i;
+                s[i] = (w[bit / 32] >> (bit % 32) & 1) != 0 ? '1' : '0';
+            }
+        });
+
+    /// <summary>Whether a value character reads as a known bit: 0, 1, L or H (the others are U, X, Z, W or -).</summary>
+    public static bool IsBinary(char c) => c is '0' or '1' or 'L' or 'H' or 'l' or 'h';
+
+    /// <summary>
+    /// The last <paramref name="width"/> characters of <paramref name="msbFirst"/> as words (missing ones on the left are
+    /// 0): 1 and H are 1, 0 and L are 0, and any other value (U, X, Z, -) is 0 and sets <paramref name="unknown"/>, as a
+    /// pin reads only 0 or 1.
+    /// </summary>
+    public static uint[] FromText(string msbFirst, int width, out bool unknown)
+    {
+        var words = new uint[Bitstream.WordsOf(width)];
+        unknown = false;
+        for (int i = 0; i < width && i < msbFirst.Length; i++)
+        {
+            char c = msbFirst[msbFirst.Length - 1 - i];
+            if (c is '1' or 'H' or 'h') words[i / 32] |= 1u << (i % 32);
+            else if (c is not ('0' or 'L' or 'l')) unknown = true;
+        }
+        return words;
+    }
+}

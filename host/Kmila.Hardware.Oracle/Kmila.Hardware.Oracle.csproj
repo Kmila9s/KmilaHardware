@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The virtual FPGA's oracle (HW-E4): GHDL and yosys over the bench, for development and CI only (D-HW6). The
+       product side (Kmila.Hardware, kmila-board) never references this project nor Kmila.TestKit. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>kvfpga-oracle</AssemblyName>
+    <RootNamespace>Kmila.Hardware.Oracle</RootNamespace>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Kmila.Hardware/Kmila.Hardware.csproj" />
+    <!-- Bench cases and the GHDL reference runner (TestKit), and through it Kmila's front-end and synthesizer (hw6), read as they are (rule 37). -->
+    <ProjectReference Include="$(KmilaAppDir)Kmila.TestKit/Kmila.TestKit.csproj" />
+  </ItemGroup>
+</Project>

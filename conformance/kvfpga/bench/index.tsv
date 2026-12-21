@@ -1,0 +1,151 @@
+# kvfpga-oracle regen: GHDL 6.0.0 (tarball) [Dunoon edition]; Yosys 0.33 (git sha1 2584903a060); yosys script: hierarchy -check -top {top}; proc; flatten; opt; memory -nomap -nordff; opt -full; wreduce; pmuxtree; dffunmap; setundef -undriven -zero; opt_clean -purge; check
+case	top	status	detail
+000-smoke-and	and_gate	ok	
+001-and-gate	and_gate	ok	
+002-decoder-3to8	dec3x8_concurrent	ok	
+003-counter-8bit	counter	ok	
+004-dff	DFF	ok	
+005-encoder-8to3	enc8x3_sel	ok	
+006-demux-1to8	Demux1x8	ok	
+007-boolfn-4bit	problem_5_2_1	ok	
+008-seqdet-fsm	fsm	ok	
+009-boolfn-minset	problem_5_2_3	ok	
+010-mux-8to1	mux8x1_concurrent	ok	
+011-decoder-cond	dec3x8_conditional	ok	
+012-decoder-sel	dec3x8_sel	ok	
+013-mux-cond	mux8x1_conditional	ok	
+014-mux-sel	mux8x1_sel	ok	
+015-encoder-16to4		n/a:ghdl	$ ghdl -a --std=08 -fsynopsys -frelaxed enc16x4.vhd enc16x4_test.vhd enc16x4.vhd:9:9:error: latch infered for net "y" (use --latches) y : OUT STD_LOGIC_VECTOR(3 DOWNTO 0)); ^
+016-demux-1to32	Demux1x32	ok	
+017-fsm-2state	problem_9_2_3	ok	
+018-or-gate	or_gate	ok	
+019-not-gate	not_gate	ok	
+020-xor-gate	xor_gate	ok	
+021-adder	adder	ok	
+022-mux4x1	mux4x1	ok	
+023-flipflop-d	flip_flop	ok	
+024-flipflop-jk	jk_flip_flop	ok	
+025-counter-pmas	counter	ok	
+026-shift-register	shift_register	ok	
+027-add-sub	adder_subtractor	ok	
+028-state-machine	state_machine	ok	
+029-lfsr	lsfr	ok	
+030-half-adder	half_adder	ok	
+031-full-adder	full_adder	ok	
+032-parity	parity	ok	
+033-priority	priority	ok	
+034-hamming	hamming	n/a:ports	.tb_hamming(bhv).h0@hamming(rtl): i_a has 16 elements in GHDL and 32 bits in the netlist, i_b has 16 elements in GHDL and 32 bits in the netlist (generics the testbench maps, docs/KVFPGA.md «Genéricos»).
+035-fsm-fcayci	fsm	ok	
+036-fsm-counter	fsm_counter	ok	
+037-adder4	adder4	ok	
+042-prio4	priority_encoder_4in	ok	
+045-compar	compar	ok	
+046-dff-lemur	dff	ok	
+047-counter-lemur	counter	ok	
+048-ring-counter	ring_counter	ok	
+049-grey		n/a:yosys	…                                         | \----------------------------------------------------------------------------/ Yosys 0.33 (git sha1 2584903a060) -- Executing script file `script.ys' -- 1. Executing Verilog-2005 frontend: design.v design.v:1: ERROR: Incompatible re-declaration of wire \n1.
+050-one-hot	one_hot	ok	
+051-mux1-lemur	multiplex_1	ok	
+052-piso	piso	ok	
+053-sipo	sipo	ok	
+054-abs1	abs_1	ok	
+055-seqdet-lemur	seq_det	ok	
+056-code-det	code_det	ok	
+057-barrel	barrel	ok	
+059-reg-adder	reg_adder	ok	
+060-trans	trans	ok	
+061-compar-fsm	compar_fsm	ok	
+062-cod4a2	Cod4a2	ok	
+063-comp-n	CompEntN	ok	
+065-mux4-suc	Mux4	ok	
+066-gray2bin	Gray2BinN	ok	
+067-paridad	ParidadN	n/a:ports	.paridadn_tb(arq).dut@paridadn(arq): a_i has 4 elements in GHDL and 6 bits in the netlist (generics the testbench maps, docs/KVFPGA.md «Genéricos»).
+068-summag	SumMagN	ok	
+071-nat2aik	Nat2Aik	ok	
+072-ffd-susi	FFD	ok	
+073-ffd-clen	FFD_cl_en	ok	
+074-contm	ContM	ok	
+075-cont-anillo	ContAnillo	n/a:ports	.contanillo_tb(test).dut@contanillo(arq): q_o has 6 elements in GHDL and 4 bits in the netlist (generics the testbench maps, docs/KVFPGA.md «Genéricos»).
+076-johnson8	Johnson	ok	
+077-contsec	ContadorSec	ok	
+079-ffjk	FFJK_cl_ps	ok	
+080-contmpot2	ContMpot2Q_rs	ok	
+081-latch-d		n/a:ghdl	$ ghdl -a --std=08 -fsynopsys -frelaxed LatchD.vhdl LatchD_tb.vhdl LatchD.vhdl:10:9:error: latch infered for net "q_o" (use --latches) q_o   : out std_logic); ^
+082-latch-sr		n/a:ghdl	$ ghdl -a --std=08 -fsynopsys -frelaxed LatchSR_rstPr.vhdl LatchSR_rstPr_tb.vhdl LatchSR_rstPr.vhdl:10:9:error: latch infered for net "q_o" (use --latches) q_o : out std_logic); ^
+084-and2ecu	AND2ecu	ok	
+085-compnandn	CompNANDn	ok	
+086-sec-moore	Sec1011MooreCS	ok	
+087-deco3a8	Deco3a8	ok	
+088-decon	DecoN	n/a:ports	.decon_tb(test).dut@decon(proceso): a_i has 2 elements in GHDL and 3 bits in the netlist, y_o has 4 elements in GHDL and 8 bits in the netlist (generics the testbench maps, docs/KVFPGA.md «Genéricos»).
+089-muxn	MuxN	ok	
+091-compnorn	CompNORn	ok	
+092-sec-mealy	Sec1011MealyCS	ok	
+093-sec-mooress	Sec1011MooreSS	ok	
+095-regsinc	RegSinc	ok	
+097-bidir	contmpot2bidir	ok	
+098-tcqrs	ContMpot2TcQ_rs_en	ok	
+099-sec-mealyss	Sec1011MealySS	ok	
+100-traffic	traffic_light_system_moore	ok	
+101-johnson7	Johnson	ok	
+102-counter-arst	counter	ok	
+103-dff-qbar	d_ff	ok	
+105-ha-marq	Exercici_2	ok	
+106-comb-marq	Exercici_3	ok	
+107-deco-marq	Exercici_4	ok	
+108-demux-marq	Exercici_5	ok	
+109-cnt9-marq	Exercici_6	ok	
+112-ser-fsm		n/a:ghdl	$ ghdl -a --std=08 -fsynopsys -frelaxed ex09_serializer_fsm.vhd tb_ex09_serializer_fsm.vhd ex09_serializer_fsm.vhd:38:19:error: latch infered for net "next_state" (use --latches) signal state, next_state : state_type; ^
+113-edges-det	edges_detection	ok	
+114-seven-seg	Seven_Segment	ok	
+115-ud-cnt8	experiment_2_3	ok	
+116-7seg-mux	experiment_2_2	ok	
+117-buffer	Exercici_1	ok	
+118-comparator2	comparator	ok	
+119-demorgan	demorgan	ok	
+120-multi-hop-pure	multi_hop_pure	ok	
+121-multi-hop-synced-rom	multi_hop_synced_rom	ok	
+122-rom-array-lookup	rom_array_lookup	ok	
+123-rom-literal-lookup	rom_literal_lookup	ok	
+124-named-aggregate-funcs	named_aggregate_funcs	ok	
+125-case-ident-match	case_ident_match	ok	
+126-case-ident-hex	case_ident_hex	ok	
+127-case-slice-selector	case_slice_selector	ok	
+128-unsigned-slice-assign	unsigned_slice_assign	ok	
+129-enum-eq-conditional	enum_eq_conditional	ok	
+130-arith-in-vector-range	arith_range	ok	
+131-indexed-lhs-write	indexed_lhs_write	ok	
+132-entity-work-inst	ent_inst_top	ok	
+133-others-init-readback	others_init_readback	ok	
+134-others-rhs-clocked-reset	others_rhs_clocked_reset	ok	
+135-mul-width-tripwire	mul_width_tripwire	ok	
+136-fn-multi-caller-scope	multi_caller_top	ok	
+137-entity-work-generic-map	gen_inst_top	ok	
+138-multi-level-elab	two_stage_top	ok	
+139-lfsr-through-fn	lfsr_fn	ok	
+140-multiarg-userfn	multiarg_fn	ok	1 initial values of GHDL's isignals stay off their registers (docs/KVFPGA.md «Red de referencia»)
+141-wait-in-if-body		n/a:ghdl	… not allowed here state <= '1'; ^ if_wait.vhd:22:17:error: wait statement not allowed for synthesis wait for 10 ns; ^ if_wait.vhd:23:17:error: signal assignment not allowed here state <= '0'; ^ if_wait.vhd:11:12:warning: signal "state" is never assigned [-Wnowrite] signal state : std_logic := '0'; ^
+142-wait-in-case-arm		n/a:ghdl	…it for 40 ns; ^ case_wait.vhd:29:17:error: signal assignment not allowed here state <= "00"; ^ case_wait.vhd:15:5:error: missing wait statement at end of process process ^ case_wait.vhd:11:12:warning: signal "state" is never assigned [-Wnowrite] signal state : std_logic_vector(1 downto 0) := "00"; ^
+143-wait-in-nested-loop		n/a:ghdl	…d for synthesis wait for 10 ns; ^ nested_loop_wait.vhd:21:17:error: signal assignment not allowed here cnt <= cnt + 1; ^ nested_loop_wait.vhd:20:17:error: wait statement not allowed for synthesis wait for 10 ns; ^ nested_loop_wait.vhd:21:17:error: signal assignment not allowed here cnt <= cnt + 1; ^
+144-procedure-wait		n/a:ghdl	…8 -fsynopsys -frelaxed --out=verilog procedure_wait Exception ADA.ASSERTIONS.ASSERTION_ERROR raised Exception information: raised ADA.ASSERTIONS.ASSERTION_ERROR : synth-environment.adb:67 instantiated at synth-vhdl_environment.ads:56 ******************************************************************
+145-procedure-if-branch		n/a:ghdl	…ynopsys -frelaxed --out=verilog procedure_if_branch Exception ADA.ASSERTIONS.ASSERTION_ERROR raised Exception information: raised ADA.ASSERTIONS.ASSERTION_ERROR : synth-environment.adb:67 instantiated at synth-vhdl_environment.ads:56 ******************************************************************
+146-procedure-time-formal		n/a:ghdl	…opsys -frelaxed --out=verilog procedure_time_formal Exception ADA.ASSERTIONS.ASSERTION_ERROR raised Exception information: raised ADA.ASSERTIONS.ASSERTION_ERROR : synth-environment.adb:67 instantiated at synth-vhdl_environment.ads:56 ******************************************************************
+147-case-matching	case_matching	ok	1 initial values of GHDL's isignals stay off their registers (docs/KVFPGA.md «Red de referencia»)
+148-signal-event-in-wait	event_in_wait	ok	
+149-signal-last-value		n/a:ghdl	$ ghdl -a --std=08 -fsynopsys -frelaxed last_value_write.vhdl last_value_write.test.vhdl last_value_write.vhdl:21:29:error: last_value attribute not allowed q_prev <= d_reg'last_value; ^
+150-signal-stable-time-arg		n/a:ghdl	$ ghdl -a --std=08 -fsynopsys -frelaxed stable_gate.vhdl stable_gate.test.vhdl stable_gate.vhdl:17:21:error: signal attribute not supported if data'stable(20 ns) then ^ stable_gate.vhdl:8:9:warning: no assignment for port "stable_out" [-Wnowrite] stable_out : out std_logic ^
+151-fn-inline-and2	fn_inline_and2	ok	
+152-fn-inline-mux2	fn_inline_mux2	ok	
+153-proc-inline-signal-assign	proc_inline_signal_assign	ok	
+154-fn-local-var	fn_local_var	ok	
+155-fn-case-mux	fn_case_mux	ok	
+156-proc-in-fn	proc_in_fn	ok	
+157-fn-two-callsites	fn_two_callsites	ok	
+158-process-local-ram	process_local_ram	ok	
+159-fn-early-return-simple	fn_early_return_simple	ok	
+160-fn-early-return-chain	fn_early_return_chain	ok	
+161-fn-branch-local-var	fn_branch_local_var	ok	
+162-fn-case-arm-local-var	fn_case_arm_local_var	ok	
+163-fn-early-return-with-tail-ops	fn_early_return_tail_ops	ok	
+164-fn-xor-literal-vector	fn_xor_literal_vector	ok	
+165-fn-for-loop-count-ones	fn_for_loop_count_ones	ok	
+166-case-expr-selector	case_expr_selector	ok	

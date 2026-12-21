@@ -10,4 +10,26 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Kmila.Hardware.Tests" />
   </ItemGroup>
+
+  <!-- The virtual FPGA's native core (../../core, docs/KVFPGA.md): built with CMake into obj/kvfpga and copied next to
+       this assembly and every project that references it (Fpga/NativeFpga.cs loads it from there). Without CMake the
+       build goes on with a warning that says what to install; -p:KvfpgaSkip=true leaves it out on purpose. -->
+  <PropertyGroup>
+    <KvfpgaSource>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..', '..', 'core'))</KvfpgaSource>
+    <KvfpgaBuild>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(BaseIntermediateOutputPath)', 'kvfpga'))</KvfpgaBuild>
+    <KvfpgaFile Condition="$([MSBuild]::IsOSPlatform('Windows'))">kvfpga.dll</KvfpgaFile>
+    <KvfpgaFile Condition="$([MSBuild]::IsOSPlatform('OSX'))">libkvfpga.dylib</KvfpgaFile>
+    <KvfpgaFile Condition="'$(KvfpgaFile)' == ''">libkvfpga.so</KvfpgaFile>
+  </PropertyGroup>
+  <Target Name="KvfpgaNative" BeforeTargets="AssignTargetPaths" Condition="'$(KvfpgaSkip)' != 'true'">
+    <Exec Command="cmake --version" ContinueOnError="true" IgnoreExitCode="true" StandardOutputImportance="low" StandardErrorImportance="low">
+      <Output TaskParameter="ExitCode" PropertyName="KvfpgaCmake" />
+    </Exec>
+    <Warning Condition="'$(KvfpgaCmake)' != '0'" Text="CMake is not installed: the virtual FPGA's native core (core/) is not built, and 'kmila-board fpga sim' and the FPGA tests will say it is missing. Install CMake and a C++ compiler (macOS: brew install cmake; Debian/Ubuntu: apt install cmake g++) and build again." />
+    <Exec Condition="'$(KvfpgaCmake)' == '0' And !Exists('$(KvfpgaBuild)CMakeCache.txt')" Command="cmake -S &quot;$(KvfpgaSource).&quot; -B &quot;$(KvfpgaBuild).&quot; -DCMAKE_BUILD_TYPE=Release" StandardOutputImportance="low" />
+    <Exec Condition="'$(KvfpgaCmake)' == '0'" Command="cmake --build &quot;$(KvfpgaBuild).&quot; --config Release" StandardOutputImportance="low" />
+    <ItemGroup Condition="Exists('$(KvfpgaBuild)$(KvfpgaFile)')">
+      <None Include="$(KvfpgaBuild)$(KvfpgaFile)" Link="$(KvfpgaFile)" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    </ItemGroup>
+  </Target>
 </Project>
