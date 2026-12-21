@@ -18,9 +18,27 @@ char message[400];
 // ---- A .kbit written by hand (docs/KVFPGA.md «Formato .kbit v1») ----
 
 struct Kbit {
-  std::vector<uint32_t> vectors, init, code, regs, mems, wps, meminit, ports, watches;
+  std::vector<uint32_t> vectors, init, code, regs, mems, wps, meminit, ports, watches, blocks, params;
   std::string names;
   uint32_t vector_count = 0, port_count = 0;
+  uint32_t version = KVFPGA_FORMAT_VERSION;  // KVFPGA_FORMAT_BLOCKS writes the extension and the blocks' sections
+
+  uint32_t name(const char* text) {
+    uint32_t at = (uint32_t)names.size();
+    names += text;
+    return at;
+  }
+  // Format 2: a block over `count` ports from `first`, and its parameters (added with param()).
+  void block(const char* type, const char* instance, uint32_t first, uint32_t count) {
+    uint32_t t = name(type), n = name(instance);
+    blocks.insert(blocks.end(), {t, (uint32_t)strlen(type), n, (uint32_t)strlen(instance), first, count,
+                                 (uint32_t)params.size() / 4, 0});
+  }
+  void param(const char* key, uint32_t kind, uint32_t a, uint32_t b) {
+    uint32_t k = name(key);
+    params.insert(params.end(), {k, (uint32_t)strlen(key) | kind << 16, a, b});
+    blocks[blocks.size() - 1]++;  // the last block's param_count
+  }
 
   // A vector of `width` bits whose first words start as `value`.
   uint32_t vec(uint32_t width, std::vector<uint32_t> value = {}) {
@@ -55,7 +73,8 @@ struct Kbit {
   }
 
   std::vector<uint8_t> image() const {
-    std::vector<uint8_t> out(64, 0);
+    const bool v2 = version == KVFPGA_FORMAT_BLOCKS;
+    std::vector<uint8_t> out(v2 ? KVFPGA_HEADER_V2_BYTES : KVFPGA_HEADER_BYTES, 0);
     auto put = [&](const std::vector<uint32_t>& words) {
       size_t at = out.size();
       out.resize(at + words.size() * 4);
@@ -72,9 +91,15 @@ struct Kbit {
     put(watches);
     out.insert(out.end(), names.begin(), names.end());
     while (out.size() % 4) out.push_back(0);
+    if (v2) {
+      put(blocks);
+      put(params);
+      uint32_t extension[2] = {(uint32_t)blocks.size() / 8, (uint32_t)params.size() / 4};
+      memcpy(out.data() + 64, extension, 8);
+    }
     uint32_t header[16] = {0};
     memcpy(header, "KBIT", 4);
-    header[1] = KVFPGA_FORMAT_VERSION;
+    header[1] = version;
     header[2] = (uint32_t)out.size();
     header[4] = (uint32_t)init.size();
     header[5] = vector_count;
@@ -540,8 +565,8 @@ void test_damaged_or_foreign_images_are_refused_with_their_cause() {
   magic[0] = 'X';
   expect_refused(magic, KVFPGA_E_MAGIC, "not a Kmila bitstream", "wrong magic");
   std::vector<uint8_t> version = good;
-  version[4] = 2;
-  expect_refused(version, KVFPGA_E_VERSION, "format 2", "format 2");
+  version[4] = 3;  // HW-E6: format 2 (the board's blocks) is now run; 3 is the first one it does not know
+  expect_refused(version, KVFPGA_E_VERSION, "format 3", "format 3");
   std::vector<uint8_t> damaged = good;
   damaged[70] ^= 0x10;
   expect_refused(damaged, KVFPGA_E_CRC, "damaged", "one flipped bit");
@@ -606,6 +631,93 @@ void test_bad_elements_are_refused_naming_the_element_and_field() {
   }
 }
 
+// A UART-like block: what it drives (rx_valid, 1 bit) comes into the design, which answers tx_valid = not rx_valid.
+Kbit with_a_block() {
+  Kbit k;
+  k.version = KVFPGA_FORMAT_BLOCKS;
+  uint32_t rx = k.port(k.vec(1), KVFPGA_DIR_FROM_BLOCK, "rx_valid");
+  uint32_t tx = k.port(k.vec(1), KVFPGA_DIR_TO_BLOCK, "tx_valid");
+  k.op(0x10, 1, 0);  // NOT: vector 1 (tx_valid) = not vector 0 (rx_valid)
+  k.block("kmila_uart", "u_uart", rx, 2);
+  k.param("BAUD", KVFPGA_PARAM_NUMBER, 115200, 0);
+  uint32_t text = k.name("kmila");
+  k.param("NAME", KVFPGA_PARAM_TEXT, text, 5);
+  k.param("tx", KVFPGA_PARAM_PIN, 4, KVFPGA_PIN_PULL_UP);
+  return k;
+}
+
+void test_a_blocks_ports_are_written_and_read_by_the_host() {
+  Fpga fpga(with_a_block());
+  TEST_ASSERT_EQUAL_UINT32(1, kvfpga_block_count(fpga.f));
+  kvfpga_block_info b;
+  TEST_ASSERT_EQUAL_INT32(KVFPGA_OK, kvfpga_block(fpga.f, 0, &b));
+  snprintf(message, sizeof message, "block 0: %.*s %.*s, ports %u+%u, params %u+%u", (int)b.type_len, b.type,
+           (int)b.name_len, b.name, (unsigned)b.first_port, (unsigned)b.port_count, (unsigned)b.first_param,
+           (unsigned)b.param_count);
+  TEST_ASSERT_TRUE_MESSAGE(b.type_len == 10 && memcmp(b.type, "kmila_uart", 10) == 0 && b.name_len == 6 &&
+                               b.first_port == 0 && b.port_count == 2 && b.first_param == 0 && b.param_count == 3,
+                           message);
+  kvfpga_param_info p[3];
+  for (uint32_t i = 0; i < 3; i++) TEST_ASSERT_EQUAL_INT32(KVFPGA_OK, kvfpga_param(fpga.f, i, &p[i]));
+  snprintf(message, sizeof message, "params: %d=%lld, %d %.*s, %d gpio %lld flags %u", (int)p[0].kind,
+           (long long)p[0].value, (int)p[1].kind, (int)p[1].text_len, p[1].text, (int)p[2].kind, (long long)p[2].value,
+           (unsigned)p[2].flags);
+  TEST_ASSERT_TRUE_MESSAGE(p[0].kind == KVFPGA_PARAM_NUMBER && p[0].value == 115200 && p[1].kind == KVFPGA_PARAM_TEXT &&
+                               p[1].text_len == 5 && memcmp(p[1].text, "kmila", 5) == 0 &&
+                               p[2].kind == KVFPGA_PARAM_PIN && p[2].value == 4 && p[2].flags == KVFPGA_PIN_PULL_UP,
+                           message);
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(1, fpga.read32(1), "rx_valid 0 at power-up: tx_valid = 1");
+  fpga.set(0, {1});
+  fpga.settle();
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(0, fpga.read32(1), "the host wrote rx_valid = 1: tx_valid = 0");
+  uint32_t one = 1;
+  TEST_ASSERT_EQUAL_INT32(KVFPGA_E_DIRECTION, kvfpga_set_input(fpga.f, 1, &one, 1, &fpga.error));
+  TEST_ASSERT_NOT_NULL_MESSAGE(strstr(fpga.describe(), "port 1 is what the design drives into a block"), fpga.describe());
+}
+
+void test_bad_blocks_are_refused_naming_the_block_or_port() {
+  {
+    Kbit k = with_a_block();
+    k.blocks[5] = 1;  // the block lists only rx_valid: tx_valid has a block's direction and no block
+    expect_refused(k.image(), KVFPGA_E_BLOCK_PORT, "port 1 has a block's direction (4), but no block lists it",
+                   "a block port no block lists");
+  }
+  {
+    Kbit k = with_a_block();
+    k.port(k.vec(1), KVFPGA_DIR_INPUT, "plain");
+    k.blocks[5] = 3;  // the block also claims the plain input
+    expect_refused(k.image(), KVFPGA_E_BLOCK_PORT, "block 0 lists port 2, which is not one of a block's ports",
+                   "a block over a plain port");
+  }
+  {
+    Kbit k = with_a_block();
+    k.blocks[7] = 5;  // five parameters; there are three
+    expect_refused(k.image(), KVFPGA_E_OPERAND, "block 0: its parameters end at number 5, but there are 3",
+                   "parameters past the section");
+  }
+  {
+    Kbit k = with_a_block();
+    k.params[6] = 500;  // the text parameter's offset
+    expect_refused(k.image(), KVFPGA_E_NAME, "block parameter 1: its text ends at byte 505", "text past the names");
+  }
+  {
+    Kbit k = with_a_block();
+    k.version = KVFPGA_FORMAT_VERSION;  // format 1 has no blocks: a block's direction is out of its range
+    k.blocks.clear();
+    k.params.clear();
+    expect_refused(k.image(), KVFPGA_E_OPERAND, "port 0: its direction is number 3, but there are 2",
+                   "a block's direction in format 1");
+  }
+}
+
+void test_a_format_the_firmware_does_not_run_says_what_to_do() {
+  char text[300];
+  kvfpga_error blocks = {KVFPGA_E_VERSION, KVFPGA_KIND_NONE, 0, KVFPGA_FIELD_NONE, 0, KVFPGA_FORMAT_VERSION, KVFPGA_FORMAT_BLOCKS};
+  kvfpga_describe(&blocks, text, sizeof text);
+  TEST_ASSERT_NOT_NULL_MESSAGE(strstr(text, "its design uses the board's blocks"), text);
+  TEST_ASSERT_NOT_NULL_MESSAGE(strstr(text, "flash this Kmila's firmware"), text);
+}
+
 void test_arena_and_ports_are_checked_at_use() {
   std::vector<uint8_t> image = small_adder().image();
   kvfpga_error e = {};
@@ -653,5 +765,8 @@ int main(int, char**) {
   RUN_TEST(test_damaged_or_foreign_images_are_refused_with_their_cause);
   RUN_TEST(test_bad_elements_are_refused_naming_the_element_and_field);
   RUN_TEST(test_arena_and_ports_are_checked_at_use);
+  RUN_TEST(test_a_blocks_ports_are_written_and_read_by_the_host);
+  RUN_TEST(test_bad_blocks_are_refused_naming_the_block_or_port);
+  RUN_TEST(test_a_format_the_firmware_does_not_run_says_what_to_do);
   return UNITY_END();
 }

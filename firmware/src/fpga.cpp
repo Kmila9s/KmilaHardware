@@ -166,6 +166,13 @@ AckStatus open_image(uint32_t size, FpgaProblemRecord& p) {
   kvfpga_error e = {};
   uint32_t need = 0;
   if (kvfpga_measure(bytes, size, &need, &e) != KVFPGA_OK) return p.set_core(kProblemCore, e);
+  // Until this firmware drives the board's blocks (HW-E6 E6.5), a format-2 image (with blocks) is refused as a format
+  // it does not run, rather than run with its blocks' ports never fed.
+  const uint16_t format = uint16_t(bytes[4] | bytes[5] << 8);
+  if (format > KVFPGA_FORMAT_VERSION) {
+    e = {KVFPGA_E_VERSION, KVFPGA_KIND_NONE, 0, KVFPGA_FIELD_NONE, 0, KVFPGA_FORMAT_VERSION, format};
+    return p.set_core(kProblemCore, e);
+  }
   arena = heap_caps_aligned_alloc(8, need, MALLOC_CAP_8BIT);
   if (!arena) return p.set(kProblemRamFull, largest_block(), size + need);
   arena_size = need;

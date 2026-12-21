@@ -17,7 +17,9 @@ public static class BoardLink
     /// </summary>
     public static IReadOnlyList<string> Apply(Bitstream b, PinMap map, BoardModel board)
     {
-        var ports = b.Ports.Select(p => new DesignPort(p.Name, p.Direction == 0, p.Direction == 1, b.Width(p.Vector), 0, b.Width(p.Vector) - 1)).ToList();
+        // A block's ports are the host's, never a pin's: its pins are chosen in the map's "blocks" (HW-E6).
+        var ports = b.Ports.Where(p => p.Direction is FpgaDirection.Input or FpgaDirection.Output)
+            .Select(p => new DesignPort(p.Name, p.Direction == FpgaDirection.Input, p.Direction == FpgaDirection.Output, b.Width(p.Vector), 0, b.Width(p.Vector) - 1)).ToList();
         var problems = map.Validate(board, ports).ToList();
         if (map.Displays.Count > 0)
             problems.Add($"{map.Source}: \"displays\" are scanned by the bridge; on the board's FPGA the design drives its segment and digit " +
@@ -49,7 +51,7 @@ public static class BoardLink
     public static IReadOnlyList<string> UnboundInputs(Bitstream b, PinMap? map = null) =>
     [
         .. b.Ports.Select((p, i) => (p, i))
-            .Where(x => x.p.Direction == 0 && !b.Pins.Any(pin => pin.Port == x.i) &&
+            .Where(x => x.p.Direction == FpgaDirection.Input && !b.Pins.Any(pin => pin.Port == x.i) &&
                         !string.Equals(x.p.Name, map?.TimerClockPort, StringComparison.OrdinalIgnoreCase))
             .Select(x => x.p.Name),
     ];
