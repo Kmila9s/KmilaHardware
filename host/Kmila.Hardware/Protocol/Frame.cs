@@ -2,7 +2,7 @@ using System.Globalization;
 
 namespace Kmila.Hardware.Protocol;
 
-/// <summary>Message types of protocol v0, revisions 0, 1 and 2 (docs/PROTOCOLO.md).</summary>
+/// <summary>Message types of protocol v0, revisions 0 to 3 (docs/PROTOCOLO.md).</summary>
 public enum MessageType : byte
 {
     Hello = 0x01,
@@ -42,6 +42,24 @@ public enum MessageType : byte
     WifiDrop = 0x14,
     /// <summary>Revision 2: end this link's session now (pins back to input), instead of going quiet for 3 s.</summary>
     Bye = 0x15,
+    /// <summary>Revision 3: a bitstream of this size and CRC32 follows in chunks.</summary>
+    FpgaLoadBegin = 0x16,
+    /// <summary>Revision 3: one chunk of the bitstream, at its offset (in order).</summary>
+    FpgaLoad = 0x17,
+    /// <summary>Revision 3: the bitstream is complete; the board checks it and keeps it.</summary>
+    FpgaLoadEnd = 0x18,
+    /// <summary>Revision 3: run the kept bitstream on the board.</summary>
+    FpgaRun = 0x19,
+    /// <summary>Revision 3: stop the board's FPGA (its pins back to input).</summary>
+    FpgaStop = 0x1A,
+    /// <summary>Revision 3: ask for FPGA_STATUS_REPLY.</summary>
+    FpgaStatus = 0x1B,
+    /// <summary>Revision 3: run the kept bitstream at power-up, or not.</summary>
+    FpgaAutorun = 0x1C,
+    /// <summary>Revision 3: forget the bitstream and the autorun (the board is a bridge again).</summary>
+    FpgaErase = 0x1D,
+    /// <summary>Revision 3, debug variant: read ports and watches of the running design.</summary>
+    FpgaWatch = 0x1E,
     HelloReply = 0x81,
     Ack = 0x82,
     Input = 0x83,
@@ -58,6 +76,10 @@ public enum MessageType : byte
     WifiStatusReply = 0x8A,
     /// <summary>Revision 2: the board accepted AUTH and proves it knows the key too.</summary>
     AuthOk = 0x8B,
+    /// <summary>Revision 3: answer to FPGA_STATUS.</summary>
+    FpgaStatusReply = 0x8C,
+    /// <summary>Revision 3, debug variant: answer to FPGA_WATCH.</summary>
+    FpgaWatchReply = 0x8D,
 }
 
 /// <summary>The status a board answers in an <see cref="MessageType.Ack"/> (docs/PROTOCOLO.md, «Estados»).</summary>
@@ -93,6 +115,16 @@ public enum AckStatus : byte
     WifiBadConfig = 17,
     /// <summary>Revision 2: the board already remembers 4 PCs.</summary>
     PairingFull = 18,
+    /// <summary>Revision 3: the board's FPGA is running (stop it first, or the order is the bridge's).</summary>
+    FpgaRunning = 19,
+    /// <summary>Revision 3: the bitstream is wrong (order, CRC, core, pins); the detail is in FPGA_STATUS_REPLY.</summary>
+    BitstreamBad = 20,
+    /// <summary>Revision 3: the bitstream does not fit in the flash, or the design in the RAM.</summary>
+    BitstreamTooBig = 21,
+    /// <summary>Revision 3: no bitstream kept, or no design open for FPGA_WATCH.</summary>
+    FpgaEmpty = 22,
+    /// <summary>Revision 3: the flash failed writing or reading the bitstream.</summary>
+    FpgaStorage = 23,
 }
 
 /// <summary>Pin modes of <see cref="MessageType.ConfigPin"/>.</summary>

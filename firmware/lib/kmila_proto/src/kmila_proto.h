@@ -1,4 +1,4 @@
-// Kmila board protocol v0, revision 2 (docs/PROTOCOLO.md): CRC-16/CCITT-FALSE, COBS, frames and message ids.
+// Kmila board protocol v0, revision 3 (docs/PROTOCOLO.md): CRC-16/CCITT-FALSE, COBS, frames and message ids.
 // Plain C++ without Arduino headers, so it is tested natively (pio test -e native) against conformance/frames.txt.
 #pragma once
 #include <stddef.h>
@@ -23,11 +23,16 @@ enum MessageType : uint8_t {
   kAuth = 0x12, kSetBaud = 0x13, kWifiDrop = 0x14,
   // Revision 2, any link: the sender ends its session now (pins to input) instead of going quiet for 3 s.
   kBye = 0x15,
+  // Revision 3 (the virtual FPGA on the board, «FPGA en la placa»); FPGA_WATCH only in the debug variant.
+  kFpgaLoadBegin = 0x16, kFpgaLoad = 0x17, kFpgaLoadEnd = 0x18, kFpgaRun = 0x19, kFpgaStop = 0x1A, kFpgaStatus = 0x1B,
+  kFpgaAutorun = 0x1C, kFpgaErase = 0x1D, kFpgaWatch = 0x1E,
   kHelloReply = 0x81, kAck = 0x82, kInput = 0x83, kLog = 0x84, kStats = 0x85, kPong = 0x86,
   // Revision 1.
   kClock = 0x87, kDisplayTrace = 0x88,
   // Revision 2.
   kWifiScanReply = 0x89, kWifiStatusReply = 0x8A, kAuthOk = 0x8B,
+  // Revision 3.
+  kFpgaStatusReply = 0x8C, kFpgaWatchReply = 0x8D,
 };
 
 enum AckStatus : uint8_t {
@@ -39,6 +44,8 @@ enum AckStatus : uint8_t {
   kNoSession = 12,
   // Revision 2.
   kBusy = 13, kAuthRequired = 14, kAuthFailed = 15, kUsbOnly = 16, kWifiBadConfig = 17, kPairingFull = 18,
+  // Revision 3: the detail of each is the problem in FPGA_STATUS_REPLY.
+  kFpgaRunning = 19, kBitstreamBad = 20, kBitstreamTooBig = 21, kFpgaEmpty = 22, kFpgaStorage = 23,
 };
 
 // Capabilities a board announces after its id in HELLO_REPLY (revision 1).
@@ -46,6 +53,8 @@ enum Capability : uint8_t {
   kCapClockTimer = 1 << 0, kCapClockPin = 1 << 1, kCapDisplay = 1 << 2, kCapDisplayTrace = 1 << 3,
   // Revision 2.
   kCapWifi = 1 << 4, kCapAccessPoint = 1 << 5, kCapBaudSwitch = 1 << 6,
+  // Revision 3.
+  kCapFpga = 1 << 7,
 };
 
 // The link state a revision-2 HELLO_REPLY carries after the fastest baud.
@@ -69,6 +78,24 @@ constexpr size_t kFrameTagBytes = 8;     // tag of each frame of a signed sessio
 constexpr size_t kPairingKeyBytes = 32;
 constexpr size_t kMaxSignedEncoded = kMaxEncoded + kFrameTagBytes;
 constexpr size_t kMaxSignedWire = kMaxSignedEncoded + 1;
+
+// FPGA_RUN's mode (revision 3): the board's timer, one cycle after another, or no generated clock at all.
+enum FpgaMode : uint8_t { kFpgaTimer = 0, kFpgaFastest = 1, kFpgaFree = 2 };
+// FPGA_STATUS_REPLY's state and autorun bytes.
+enum FpgaState : uint8_t { kFpgaStateEmpty = 0, kFpgaStateStopped = 1, kFpgaStateRunning = 2 };
+enum FpgaAutorun : uint8_t { kAutorunOff = 0, kAutorunThis = 1, kAutorunOther = 2 };
+// The last problem the board met with its FPGA (docs/PROTOCOLO.md, the table of «FPGA en la placa»).
+enum FpgaProblem : uint8_t {
+  kProblemNone = 0, kProblemChunkOrder = 1, kProblemNoLoad = 2, kProblemIncomplete = 3, kProblemCrc = 4,
+  kProblemCore = 5, kProblemFlashFull = 6, kProblemRamFull = 7, kProblemFlash = 8, kProblemNothingStored = 9,
+  kProblemPinNotAllowed = 10, kProblemClockPort = 11, kProblemPinInUse = 12, kProblemWatchTooLong = 13,
+  kProblemRunFailed = 14,
+};
+constexpr size_t kFpgaRunBody = 10;      // mode, clock port, millihertz, cycles
+constexpr size_t kFpgaStatusBody = 85;
+constexpr size_t kFpgaChunkHeader = 4;   // the offset before a chunk's bytes
+constexpr size_t kFpgaMaxChunk = kMaxBody - kFpgaChunkHeader;
+constexpr uint8_t kFpgaNoClock = 0xFF;
 
 enum PinMode : uint8_t { kModeInput = 0, kModeInputPullUp = 1, kModeInputPullDown = 2, kModeOutput = 3 };
 
