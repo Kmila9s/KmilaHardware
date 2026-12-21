@@ -180,8 +180,8 @@ de un bit con nombre de reloj (la regla de `ClockPortPolicy`, la misma en los do
 |---|---|---|---|
 | Mac M1, 8 GB, **carga 4–8** (otras sesiones) | 5 455 415 · 3 056 031 · 1 618 289 · 10 463 863 | 84 918 | 70× · 38× · 29× |
 
-- 67 diseños, ninguno falló. El más lento en el núcleo es `116-7seg-mux` (1,6 M ciclos/s: un divisor de 17 bits y
-  un multiplexado de displays); la razón más baja, `103-dff-qbar` (29×), y la más alta, `109-cnt9-marq` (234×).
+- 67 diseños, ninguno falló. El más lento en el núcleo es `116-7seg-mux` (1,6 M ciclos/s: alterna dos dígitos de
+  un display de 7 segmentos); la razón más baja, `103-dff-qbar` (29×), y la más alta, `109-cnt9-marq` (234×).
 - La revisión de E4.8 aceleró el núcleo de 2 a 4 veces (`116-7seg-mux` daba 0,47 M ciclos/s): la primera vuelta de
   cada asentamiento ya no reevalúa la lógica cuando solo cambió el reloj, las extensiones de constantes se hacen al
   compilar y el envoltorio de .NET no asigna memoria por ciclo.
