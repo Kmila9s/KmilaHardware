@@ -19,9 +19,10 @@ temporizadores, PWM y ADC. Lo que Kmila use se declara aquí y, si es un pin, en
 |---|---|---|
 | UART0 (GPIO1/GPIO3) | El USB serie del protocolo | Siempre (reservados en `boards/esp32-devkitc.json`) |
 | Wi-Fi (estación o red propia), puerto TCP 7269 y mDNS | La sesión por Wi-Fi | Solo si el usuario la configuró (`wifi join`/`wifi ap`) |
-| NVS (espacio `kmila`) | La red, su contraseña, el nombre de la placa y las PCs emparejadas | Desde que se configura el Wi-Fi |
+| NVS (espacio `kmila`) | La red, su contraseña, el nombre de la placa y las PCs emparejadas; los reinicios que nadie pidió (fallo, watchdog, caída de voltaje) y la causa del último, que el LOG del saludo dice (`kmila-board hello`) | Desde que se configura el Wi-Fi; los reinicios, desde el primero |
 | Partición `spiffs` de fábrica (LittleFS) | El `.kbit` guardado y su arranque automático (D-HW27) | Desde la primera carga |
-| Un temporizador de `esp_timer` y una tarea en el núcleo 1 | El reloj de la placa (puente) y la FPGA de la placa | Mientras corren |
+| Un temporizador de `esp_timer` | El reloj de la placa del puente | Mientras corre |
+| Un temporizador de hardware (GPTimer, con su interrupción en el núcleo 1) y una tarea en el núcleo 1 | El reloj y la corrida de la FPGA de la placa: no dependen de la tarea de `esp_timer` del núcleo 0, que comparten el Wi-Fi y mDNS | El temporizador, mientras corre con reloj de la placa; la tarea, desde la primera corrida |
 | RAM: el `.kbit` y su arena | El diseño abierto | Mientras hay un diseño abierto |
 
 - **El firmware no usa ningún LED ni pin por su cuenta.** El LED de la placa (GPIO2) y BOOT (GPIO0) son del diseño, y

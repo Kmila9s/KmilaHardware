@@ -84,6 +84,24 @@ yosys deja como un solo `$xor` de 3 bits. Antes de ordenar, `BitwiseLoops` busca
 combinacionales que se alcanzan entre sí (Tarjan) y parte por bit las celdas bit a bit del grupo (`$not $pos $and $or
 $xor $xnor $mux` de más de un bit). Si el lazo sigue, es real y se rechaza nombrando el bit de cada celda.
 
+### En la placa (HW-E5, `firmware/lib/kmila_fpga` y `firmware/src/fpga.cpp`)
+- **El mismo núcleo** que en la PC (`lib_deps = symlink://../core`): la placa y `NativeFpga` dan los mismos valores
+  ciclo a ciclo (`Esp32FpgaHardwareTests` lo comprueba con el LFSR de la bench a 1, 7, 1 000 y 10 000 ciclos).
+- **Una tarea propia en el núcleo 1** (prioridad 2) corre el diseño; el protocolo, el Wi-Fi y el reloj del puente
+  siguen en su sitio. Lo más rápido, corre rebanadas de 4 ms y cede un tick, así que el bucle del firmware (USB y
+  sesión por Wi-Fi) sigue respondiendo.
+- **El reloj:**
+  - con el temporizador de la placa (`esp_timer`), cada medio periodo es un flanco;
+  - lo más rápido, sin esperas;
+  - libre, sin reloj: solo se asienta cuando cambia una entrada.
+- **Entradas y salidas:**
+  - en cada flanco (y, entre flancos, cada tick) se leen los pines de entrada del `.kbit`, con su antirrebote y su
+    polaridad;
+  - un cambio se asienta enseguida: un reset asíncrono actúa sin esperar flanco;
+  - después de cada asentamiento se escriben las salidas que cambiaron.
+- **Arranque:** cada corrida empieza desde el encendido del diseño (`kvfpga_reset`). Las salidas reciben su nivel
+  antes de volverse salidas, así que un pin no pasa por un valor que el diseño no dio.
+
 ## Formato `.kbit` v1
 Todo en little-endian; cada sección empieza alineada a 4 bytes.
 

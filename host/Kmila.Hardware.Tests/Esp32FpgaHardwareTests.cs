@@ -286,10 +286,20 @@ public class Esp32FpgaHardwareTests(ITestOutputHelper output)
         var first = await again.Session.FpgaStatusAsync(Step);
         await Task.Delay(500);
         var second = await again.Session.FpgaStatusAsync(Step);
+        string later = "";
+        if (second.Cycles == first.Cycles)
+        {
+            // Stalled or stopped for good? 2 s more, and what the design and BOOT's pad show.
+            await Task.Delay(2000);
+            var third = await again.Session.FpgaStatusAsync(Step);
+            var w = await again.Session.FpgaWatchAsync([Port(Counter, "cout"), Pad(4)], Step);
+            later = $"; 2 s later: state {third.State}, cycles {third.Cycles}, problem {third.Problem}, cout {Value(w, 0)}, BOOT's pad {Value(w, 1)}";
+        }
         Assert.True(first is { State: FpgaBoardState.Running, Autorun: FpgaAutorunState.ThisBitstream } && first.Crc32 == Crc32.Compute(image) &&
                     second.Cycles > first.Cycles && first.Problem == FpgaProblem.None,
             $"after the restart the board must run the stored .kbit by itself: state {first.State}, autorun {first.Autorun}, CRC32 " +
-            $"{first.Crc32:x8} (expected {Crc32.Compute(image):x8}), cycles {first.Cycles} → {second.Cycles} in 500 ms, problem {first.Problem}.{again.Context()}");
+            $"{first.Crc32:x8} (expected {Crc32.Compute(image):x8}), cycles {first.Cycles} → {second.Cycles} in 500 ms, problem {first.Problem}" +
+            $"{later}.{again.Context()}");
     }
 
     [Esp32HardwareFact]

@@ -5,8 +5,8 @@
 // settings, pins, runner, status and watch bodies, autorun record) is lib/kmila_fpga, tested natively.
 #include <LittleFS.h>
 #include <driver/gpio.h>
+#include <driver/gptimer.h>
 #include <esp_heap_caps.h>
-#include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
@@ -74,7 +74,10 @@ SemaphoreHandle_t task_exit = nullptr;  // given by the task when its run ends
 volatile bool stop_requested = false;
 volatile bool task_over = false;  // the task's run ended (its cycles, a core error, or a stop)
 bool running = false;             // the loop's view: a run started and not yet ended by fpga_loop or stop_run
-esp_timer_handle_t half_timer = nullptr;
+// The design's clock in timer mode: a hardware timer (GPTimer) whose interrupt is on core 1, the FPGA's core. Not an
+// esp_timer: its callbacks run in one task on core 0, shared with the Wi-Fi and mDNS, which held it up to 5 s while the
+// board joined its network (20 restarts on the bench, 2026-12-21), and the design's clock stopped and then caught up.
+gptimer_handle_t half_timer = nullptr;
 
 struct Locked {
   Locked() { xSemaphoreTake(design_lock, portMAX_DELAY); }
@@ -170,7 +173,12 @@ AckStatus open_stored(FpgaProblemRecord& p) {
 
 void release_fpga_pins() { pin_owners().release_all_of(kOwnerFpga, release_pin_to_input); }
 
-void on_half_period(void*) { xTaskNotifyGive(task); }  // the timer runs only while a run (and so the task) exists
+// The timer runs only while a run (and so the task) exists. True: the task woke and goes first when the interrupt ends.
+bool IRAM_ATTR on_half_period(gptimer_handle_t, const gptimer_alarm_event_data_t*, void*) {
+  BaseType_t woken = pdFALSE;
+  vTaskNotifyGiveFromISR(task, &woken);
+  return woken == pdTRUE;
+}
 
 // One run: edges as the mode says, the inputs between them, a slice at a time under the lock.
 void run_design() {
@@ -224,9 +232,9 @@ void fpga_task(void*) {
 // values).
 void end_run() {
   if (half_timer) {
-    const esp_err_t err = esp_timer_stop(half_timer);
+    const esp_err_t err = gptimer_stop(half_timer);
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE)
-      DEBUG_LOG(2, "fpga: esp_timer_stop failed (%s); the clock timer may still tick", esp_err_to_name(err));
+      DEBUG_LOG(2, "fpga: gptimer_stop failed (%s); the clock timer may still tick", esp_err_to_name(err));
   }
   release_fpga_pins();
   running = false;
@@ -287,10 +295,16 @@ AckStatus start_run(const FpgaRun& run, FpgaProblemRecord& p) {
   running = true;
   xSemaphoreGive(task_go);
   if (run.mode == kFpgaTimer) {
-    const esp_err_t err = esp_timer_start_periodic(half_timer, BoardClock::half_period_us(run.milli_hz));
+    gptimer_alarm_config_t alarm = {};
+    alarm.alarm_count = BoardClock::half_period_us(run.milli_hz);  // the timer counts microseconds
+    alarm.reload_count = 0;
+    alarm.flags.auto_reload_on_alarm = true;
+    esp_err_t err = gptimer_set_raw_count(half_timer, 0);
+    if (err == ESP_OK) err = gptimer_set_alarm_action(half_timer, &alarm);
+    if (err == ESP_OK) err = gptimer_start(half_timer);
     if (err != ESP_OK) {
       stop_run();
-      DEBUG_LOG(2, "fpga: esp_timer_start_periodic failed (%s)", esp_err_to_name(err));
+      DEBUG_LOG(2, "fpga: the clock timer did not start (%s)", esp_err_to_name(err));
       return kNotSupported;
     }
   }
@@ -500,11 +514,20 @@ void fpga_begin() {
   design_lock = xSemaphoreCreateMutex();
   task_go = xSemaphoreCreateBinary();
   task_exit = xSemaphoreCreateBinary();
-  esp_timer_create_args_t args = {};
-  args.callback = on_half_period;
-  args.dispatch_method = ESP_TIMER_TASK;
-  args.name = "kmila-fpga-clock";
-  if (esp_timer_create(&args, &half_timer) != ESP_OK) half_timer = nullptr;  // FPGA_RUN's timer mode then NOT_SUPPORTED
+  // Created here, in setup on core 1: its interrupt is allocated on the core that registers the callback. Any step that
+  // fails leaves no timer: FPGA_RUN's timer mode is then NOT_SUPPORTED, and the other modes work.
+  gptimer_config_t clock = {};
+  clock.clk_src = GPTIMER_CLK_SRC_DEFAULT;
+  clock.direction = GPTIMER_COUNT_UP;
+  clock.resolution_hz = 1000000;
+  gptimer_event_callbacks_t on_alarm = {};
+  on_alarm.on_alarm = on_half_period;
+  if (gptimer_new_timer(&clock, &half_timer) != ESP_OK) {
+    half_timer = nullptr;
+  } else if (gptimer_register_event_callbacks(half_timer, &on_alarm, nullptr) != ESP_OK || gptimer_enable(half_timer) != ESP_OK) {
+    gptimer_del_timer(half_timer);
+    half_timer = nullptr;
+  }
   // The factory partition table's «spiffs» partition, formatted for LittleFS the first time (D-HW27).
   mounted = design_lock && task_go && task_exit && LittleFS.begin(true, "/littlefs", 4, "spiffs");
   if (mounted) restore();
