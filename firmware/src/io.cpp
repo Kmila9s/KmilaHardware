@@ -16,8 +16,6 @@ namespace {
 
 constexpr uint8_t kMaxPin = PinOwners::kPins;
 constexpr uint8_t kMaxDisplays = 2;
-// Inputs: 5 ms debounce in the debug variant; the raw one forwards every change.
-constexpr uint32_t kInputDebounceUs = KMILA_VARIANT_DEBUG ? 5000 : 0;
 // CLOCK announcements: at once when half the window is unannounced (a slow clock: every cycle), else at most one every
 // 20 ms (the link stays free for the outputs: one CLOCK is ~30 bytes on the wire), and one every 500 ms anyway.
 constexpr uint32_t kClockReportMinUs = 20000;
@@ -97,11 +95,6 @@ PinOwners& pin_owners() { return owners; }
 void set_input_mode(uint8_t pin, uint8_t mode) { pinMode(pin, arduino_input_mode(mode)); }
 
 void release_pin_to_input(uint8_t pin) { pinMode(pin, INPUT); }
-
-uint32_t get_u32(const uint8_t* p) { return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24; }
-void put_u32(uint8_t* p, uint32_t v) {
-  for (int b = 0; b < 4; b++) p[b] = uint8_t(v >> (8 * b));
-}
 
 namespace {
 

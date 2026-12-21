@@ -289,6 +289,10 @@ public static partial class Messages
 
         public ushort U16(string field) => BinaryPrimitives.ReadUInt16LittleEndian(Bytes(2, field));
 
+        public uint U32(string field) => BinaryPrimitives.ReadUInt32LittleEndian(Bytes(4, field));
+
+        public ulong U64(string field) => BinaryPrimitives.ReadUInt64LittleEndian(Bytes(8, field));
+
         public byte[] Bytes(int count, string field)
         {
             if (_at + count > frame.Body.Length)

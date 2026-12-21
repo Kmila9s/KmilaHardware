@@ -20,7 +20,10 @@ public class FpgaSessionTests
     private static async Task<(FakeBoard Board, BoardSession Session, CancellationTokenSource Stop)> ConnectAsync()
     {
         var (host, boardEnd) = PipeEnd.Create();
-        var board = new FakeBoard(boardEnd, "esp32-devkitc", Esp32.Pins.Where(p => p.Reserved is null).Select(p => p.Number)) { Fpga = new FakeFpga() };
+        var board = new FakeBoard(boardEnd, "esp32-devkitc", Esp32.Pins.Where(p => p.Reserved is null).Select(p => p.Number)) {
+            Capabilities = BoardClockTests.Rev1 with { Features = BoardClockTests.Rev1.Features | BoardFeatures.Fpga },
+            Fpga = new FakeFpga(),
+        };
         var stop = new CancellationTokenSource();
         _ = board.RunAsync(stop.Token);
         var session = new BoardSession(host, "fake-port");

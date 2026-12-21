@@ -8,6 +8,16 @@
 
 namespace kmila {
 
+// How the logic reaches the pins (the displays, the FPGA on the board): the pads on the board, a recorder in the tests.
+class PinIo {
+ public:
+  virtual void write(uint8_t pin, uint8_t level) = 0;
+  virtual uint8_t read(uint8_t pin) = 0;
+
+ protected:
+  ~PinIo() = default;
+};
+
 enum PinOwner : uint8_t {
   kOwnerNone = 0,
   kOwnerBinding = 1,  // CONFIG_PIN

@@ -170,25 +170,19 @@ public static partial class Messages
     public static FpgaWatchReply ParseFpgaWatchReply(Frame f)
     {
         Expect(f, MessageType.FpgaWatchReply, minLength: 9);
-        ulong cycles = BinaryPrimitives.ReadUInt64LittleEndian(f.Body);
-        int n = f.Body[8], at = 9;
+        var r = new BodyReader(f);
+        ulong cycles = r.U64("cycle count");
+        int n = r.U8("signal count");
         var values = new List<FpgaWatchValue>(n);
         for (int i = 0; i < n; i++)
         {
-            if (at + 3 > f.Body.Length)
-                throw Bad(f, $"announces {n} signals but ends inside signal {i} (at byte {at})");
-            ushort signal = BinaryPrimitives.ReadUInt16LittleEndian(f.Body.AsSpan(at));
-            int words = f.Body[at + 2];
-            at += 3;
-            if (at + 4 * words > f.Body.Length)
-                throw Bad(f, $"gives signal {signal} {words} words, past the end of the body ({f.Body.Length} bytes)");
-            var w = new uint[words];
-            for (int k = 0; k < words; k++, at += 4)
-                w[k] = BinaryPrimitives.ReadUInt32LittleEndian(f.Body.AsSpan(at));
+            ushort signal = r.U16($"signal #{i} of {n}");
+            var w = new uint[r.U8($"signal {signal}'s word count")];
+            for (int k = 0; k < w.Length; k++)
+                w[k] = r.U32($"word {k} of signal {signal}");
             values.Add(new FpgaWatchValue(signal, w));
         }
-        if (at != f.Body.Length)
-            throw Bad(f, $"has {f.Body.Length - at} bytes after its {n} signals");
+        r.End();
         return new FpgaWatchReply(cycles, values);
     }
 

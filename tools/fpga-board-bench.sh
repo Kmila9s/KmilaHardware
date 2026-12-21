@@ -11,27 +11,28 @@ SECS=${3:-2}
 OUT=${4:-fpga-board-bench.tsv}
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 BENCH="$HERE/conformance/kvfpga/bench"
+# shellcheck source=tools/fpga-cases.sh
+. "$HERE/tools/fpga-cases.sh"
+
+# A case that failed: its name, its .kbit's bytes when known, and the error's last line as its state.
+err_row() { printf '%s\t%s\t\t\t\tERROR %s\n' "$1" "$2" "$(tail -1 <<<"$3" | tr '\t' ' ')" >> "$OUT"; }
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 printf 'case\tkbit_bytes\tboard_cycles_per_s\tarena_bytes\theap_free\tstate\n' > "$OUT"
-awk -F'\t' 'NR > 2 && $3 == "ok" { print $1 }' "$BENCH/index.tsv" |
+fpga_cases |
 while read -r c; do
   kbit="$WORK/$c.kbit"
-  build=$($KB fpga build --netlist "$BENCH/$c.json.gz" --out "$kbit" 2>&1) || {
-    printf '%s\t\t\t\t\tERROR %s\n' "$c" "$(head -1 <<<"$build" | tr '\t' ' ')" >> "$OUT"; continue; }
-  # A design without an input named like a clock has no cycles to measure: the PC says so before it runs.
-  probe=$($KB fpga sim --kbit "$kbit" --cycles 1 --every 0 2>&1 >/dev/null)
-  case "$probe" in
-    *"named like a clock"*) echo "fpga-board-bench: $c: no input named like a clock, left out" >&2; continue ;;
+  err=$(fpga_case_kbit "$c" "$kbit")
+  case $? in
+    2) continue ;;
+    1) err_row "$c" "" "$err"; continue ;;
   esac
   bytes=$(wc -c < "$kbit" | tr -d ' ')
   # shellcheck disable=SC2086  # WHERE is two words on purpose
-  load=$($KB fpga load --kbit "$kbit" $WHERE 2>&1) || {
-    printf '%s\t%s\t\t\t\tERROR %s\n' "$c" "$bytes" "$(tail -1 <<<"$load" | tr '\t' ' ')" >> "$OUT"; continue; }
+  load=$($KB fpga load --kbit "$kbit" $WHERE 2>&1) || { err_row "$c" "$bytes" "$load"; continue; }
   # shellcheck disable=SC2086
-  speed=$($KB fpga speed --kbit "$kbit" --seconds "$SECS" $WHERE 2>&1) || {
-    printf '%s\t%s\t\t\t\tERROR %s\n' "$c" "$bytes" "$(tail -1 <<<"$speed" | tr '\t' ' ')" >> "$OUT"; continue; }
+  speed=$($KB fpga speed --kbit "$kbit" --seconds "$SECS" $WHERE 2>&1) || { err_row "$c" "$bytes" "$speed"; continue; }
   line=$(grep "ciclos/s" <<<"$speed" | tail -1)
   per_s=$(sed -E 's/^([0-9]+) ciclos\/s.*/\1/' <<<"$line")
   arena=$(sed -E 's/.*arena de ([0-9]+) bytes.*/\1/' <<<"$line")

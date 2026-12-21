@@ -36,6 +36,8 @@ constexpr uint32_t kSessionTimeoutMs = 3000;
 // The same over Wi-Fi: under load the ESP32's Wi-Fi stalls for seconds and TCP recovers by itself (bench, 2026-12-18:
 // up to 9.7 s at 10 kHz). A clean close, BYE or a lost network still end the session at once.
 constexpr uint32_t kWifiSessionTimeoutMs = 15000;
+// Input pins (the bridge's and the FPGA's): 5 ms debounce in the debug variant; the raw one takes every change.
+constexpr uint32_t kInputDebounceUs = KMILA_VARIANT_DEBUG ? 5000 : 0;
 // The fastest baud SET_BAUD accepts (the CP2102 of the homelab's board was measured clean up to here, HW-E2).
 constexpr uint32_t kMaxBaud = 921600;
 
@@ -45,8 +47,6 @@ struct Counters {
 };
 extern Counters counters;
 
-uint32_t get_u32(const uint8_t* p);
-void put_u32(uint8_t* p, uint32_t v);
 
 // ---- main.cpp ----
 extern SessionGate gate;

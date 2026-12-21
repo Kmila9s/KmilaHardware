@@ -61,7 +61,7 @@ bool not_gpio17(uint8_t gpio, uint8_t mode) { return gpio != 17 && any_pin(gpio,
 bool no_pull_up(uint8_t gpio, uint8_t mode) { return mode != kModeInputPullUp && any_pin(gpio, mode); }
 
 // Fake board pins: what the runner reads and every write it makes. A pad reads the level it drives, as on the ESP32.
-struct FakePins : FpgaPinIo {
+struct FakePins : PinIo {
   uint8_t level[40] = {};
   uint8_t written[40] = {};
   int writes[40] = {};
@@ -143,27 +143,28 @@ void test_run_round_trips_the_vector() {
   TEST_ASSERT_EQUAL_HEX8_ARRAY_MESSAGE(v.payload + 2, back, kFpgaRunBody, "FpgaRun::write gives the vector's bytes back");
 }
 
+FpgaRun run_of(uint8_t mode, uint8_t clock, uint32_t milli_hz, uint32_t cycles) {
+  FpgaRun r;
+  r.mode = mode;
+  r.clock_port = clock;
+  r.milli_hz = milli_hz;
+  r.cycles = cycles;
+  return r;
+}
+
 void test_run_checks_the_clock_and_the_rate() {
   kvfpga* f = open_counter();  // ports: 0 clk (in, 1 bit), 1 n_rst (in), 2 cout (out, 8 bits)
   FpgaProblemRecord p;
-  auto run = [](uint8_t mode, uint8_t clock, uint32_t milli_hz, uint32_t cycles) {
-    FpgaRun r;
-    r.mode = mode;
-    r.clock_port = clock;
-    r.milli_hz = milli_hz;
-    r.cycles = cycles;
-    return r;
-  };
-  TEST_ASSERT_EQUAL_MESSAGE(kOk, check_run(run(kFpgaTimer, 0, 2000, 0), f, 1, 1000000000, p), "clk at 2 Hz");
-  TEST_ASSERT_EQUAL_MESSAGE(kOk, check_run(run(kFpgaFastest, 0, 0, 10000), f, 1, 1000000000, p), "clk as fast as it goes");
-  TEST_ASSERT_EQUAL_MESSAGE(kOk, check_run(run(kFpgaFree, kFpgaNoClock, 0, 0), f, 1, 1000000000, p), "free, no clock");
-  TEST_ASSERT_EQUAL_MESSAGE(kBadArgument, check_run(run(kFpgaFree, 0, 0, 0), f, 1, 1000000000, p),
+  TEST_ASSERT_EQUAL_MESSAGE(kOk, check_run(run_of(kFpgaTimer, 0, 2000, 0), f, 1, 1000000000, p), "clk at 2 Hz");
+  TEST_ASSERT_EQUAL_MESSAGE(kOk, check_run(run_of(kFpgaFastest, 0, 0, 10000), f, 1, 1000000000, p), "clk as fast as it goes");
+  TEST_ASSERT_EQUAL_MESSAGE(kOk, check_run(run_of(kFpgaFree, kFpgaNoClock, 0, 0), f, 1, 1000000000, p), "free, no clock");
+  TEST_ASSERT_EQUAL_MESSAGE(kBadArgument, check_run(run_of(kFpgaFree, 0, 0, 0), f, 1, 1000000000, p),
                             "free mode names no clock port");
-  TEST_ASSERT_EQUAL_MESSAGE(kBadArgument, check_run(run(3, 0, 0, 0), f, 1, 1000000000, p), "mode 3 does not exist");
-  TEST_ASSERT_EQUAL_MESSAGE(kBadFrequency, check_run(run(kFpgaTimer, 0, 0, 0), f, 1, 1000000000, p),
+  TEST_ASSERT_EQUAL_MESSAGE(kBadArgument, check_run(run_of(3, 0, 0, 0), f, 1, 1000000000, p), "mode 3 does not exist");
+  TEST_ASSERT_EQUAL_MESSAGE(kBadFrequency, check_run(run_of(kFpgaTimer, 0, 0, 0), f, 1, 1000000000, p),
                             "a timer at 0 Hz is past the board's range");
   p = FpgaProblemRecord{};
-  AckStatus s = check_run(run(kFpgaTimer, 2, 2000, 0), f, 1, 1000000000, p);
+  AckStatus s = check_run(run_of(kFpgaTimer, 2, 2000, 0), f, 1, 1000000000, p);
   snprintf(message, sizeof message, "cout as the clock: status %u problem %u expected %u got %u; expected %u, 11, 3 ports, 2",
            s, p.problem, unsigned(p.expected), unsigned(p.got), kBadArgument);
   TEST_ASSERT_TRUE_MESSAGE(s == kBadArgument && p.problem == kProblemClockPort && p.expected == 3 && p.got == 2, message);
@@ -346,15 +347,6 @@ void test_watch_reply_reads_the_signals() {
   snprintf(message, sizeof message, "35 one-word signals: status %u problem %u expected %u got %u; expected %u, 13, 250, 254",
            s, p.problem, unsigned(p.expected), unsigned(p.got), kBadArgument);
   TEST_ASSERT_TRUE_MESSAGE(s == kBadArgument && p.problem == kProblemWatchTooLong && p.expected == 250 && p.got == 254, message);
-}
-
-FpgaRun run_of(uint8_t mode, uint8_t clock, uint32_t milli_hz, uint32_t cycles) {
-  FpgaRun r;
-  r.mode = mode;
-  r.clock_port = clock;
-  r.milli_hz = milli_hz;
-  r.cycles = cycles;
-  return r;
 }
 
 void check_status(const char* vector, const FpgaStatusInfo& s) {

@@ -22,8 +22,6 @@ namespace {
 const char* const kDesignPath = "/design.kbit";
 const char* const kLoadPath = "/design.tmp";
 const char* const kAutorunPath = "/autorun";
-// Inputs: 5 ms debounce in the debug variant, as the bridge's; the raw one takes every change.
-constexpr uint32_t kInputDebounceUs = KMILA_VARIANT_DEBUG ? 5000 : 0;
 // The FPGA task works this long, then leaves core 1 to the loop for a tick (the protocol and the Wi-Fi answer).
 constexpr uint32_t kSliceUs = 4000;
 constexpr UBaseType_t kTaskPriority = 2;  // above loopTask (1): the design runs at once and yields every slice
@@ -32,7 +30,9 @@ constexpr BaseType_t kTaskCore = 1;
 // LittleFS keeps blocks of its own (metadata) for a new file: what a .kbit may take is the free space less these.
 constexpr uint32_t kFlashReserve = 2 * 4096;
 
-struct Pads : FpgaPinIo {
+// The pads as the runner drives them: gpio_set_level, not digitalWrite, because the runner writes an output's level
+// before pinMode turns its driver on (no glitch), and digitalWrite refuses a pin not yet set up as a GPIO.
+struct Pads : PinIo {
   uint8_t read(uint8_t gpio) override { return uint8_t(gpio_get_level(gpio_num_t(gpio))); }
   void write(uint8_t gpio, uint8_t level) override { gpio_set_level(gpio_num_t(gpio), level); }
 } pads;
@@ -61,8 +61,7 @@ File load_file;
 // What the FPGA task and the loop share, under design_lock: the runner (the design's state), the last run and the
 // last problem. The task holds the lock for a slice at most, so the loop waits a few ms at worst.
 SemaphoreHandle_t design_lock = nullptr;
-FpgaRunner runner;
-bool ran = false;  // the runner holds the cycles of a run of the open design
+FpgaRunner runner;  // its cycles are the last run's of the open design, 0 before one
 FpgaRun last_run;
 FpgaProblemRecord problem;
 
@@ -70,10 +69,9 @@ FpgaProblemRecord problem;
 // timer and for stop_run (a task that deleted itself could be notified after it is gone).
 TaskHandle_t task = nullptr;
 SemaphoreHandle_t task_go = nullptr;    // given by start_run: a run begins
-SemaphoreHandle_t task_exit = nullptr;  // given by the task when its run ends
+SemaphoreHandle_t task_exit = nullptr;  // given by the task when its run ends (its cycles, a core error, or a stop)
 volatile bool stop_requested = false;
-volatile bool task_over = false;  // the task's run ended (its cycles, a core error, or a stop)
-bool running = false;             // the loop's view: a run started and not yet ended by fpga_loop or stop_run
+bool running = false;  // the loop's view: a run started and not yet ended by fpga_loop or stop_run
 // The design's clock in timer mode: a hardware timer (GPTimer) whose interrupt is on core 1, the FPGA's core. Not an
 // esp_timer: its callbacks run in one task on core 0, shared with the Wi-Fi and mDNS, which held it up to 5 s while the
 // board joined its network (20 restarts on the bench, 2026-12-21), and the design's clock stopped and then caught up.
@@ -95,10 +93,43 @@ void finish(uint8_t seq, AckStatus status, const FpgaProblemRecord& p) {
   ack(seq, status);
 }
 
+// The space for a .kbit, measured again only after the flash changed: measuring walks LittleFS's blocks, and every
+// flash access pauses both cores, the FPGA's too (FPGA_STATUS is asked often, as a run is watched).
+uint32_t space = 0;
+bool space_known = false;
+
+void flash_changed() { space_known = false; }
+
 uint32_t flash_space() {
-  if (!mounted) return 0;
-  const size_t total = LittleFS.totalBytes(), used = LittleFS.usedBytes();
-  return total > used + kFlashReserve ? uint32_t(total - used - kFlashReserve) : 0;
+  if (!space_known) {
+    const size_t total = LittleFS.totalBytes(), used = LittleFS.usedBytes();
+    space = total > used + kFlashReserve ? uint32_t(total - used - kFlashReserve) : 0;
+    space_known = true;
+  }
+  return space;
+}
+
+// A whole file read or written: how many bytes were (fewer when it is missing or the flash failed).
+size_t read_file(const char* path, void* bytes, size_t size) {
+  File file = LittleFS.open(path, "r");
+  const size_t got = file ? file.read(static_cast<uint8_t*>(bytes), size) : 0;
+  if (file) file.close();
+  return got;
+}
+
+size_t write_file(const char* path, const void* bytes, size_t size) {
+  File file = LittleFS.open(path, "w");
+  const size_t put = file ? file.write(static_cast<const uint8_t*>(bytes), size) : 0;
+  if (file) file.close();
+  flash_changed();
+  return put;
+}
+
+// True when `path` is not in the flash any more (or never was).
+bool remove_file(const char* path) {
+  const bool gone = !LittleFS.exists(path) || LittleFS.remove(path);
+  flash_changed();
+  return gone;
 }
 
 uint32_t largest_block() { return uint32_t(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)); }
@@ -112,7 +143,7 @@ void close_design() {
   arena_size = 0;
   pin_count = 0;
   Locked l;
-  ran = false;
+  runner.clear();
   last_run = FpgaRun{};
 }
 
@@ -120,17 +151,11 @@ void close_design() {
 AckStatus read_image(const char* path, uint32_t size, FpgaProblemRecord& p) {
   close_design();
   image = static_cast<uint32_t*>(heap_caps_malloc((size + 3) & ~3u, MALLOC_CAP_8BIT));
-  if (!image) {
-    p.set(kProblemRamFull, largest_block(), size);
-    return kBitstreamTooBig;
-  }
-  File file = LittleFS.open(path, "r");
-  const size_t got = file ? file.read(reinterpret_cast<uint8_t*>(image), size) : 0;
-  if (file) file.close();
+  if (!image) return p.set(kProblemRamFull, largest_block(), size);
+  const size_t got = read_file(path, image, size);
   if (got != size) {
-    p.set(kProblemFlash, size, uint32_t(got));
     close_design();
-    return kFpgaStorage;
+    return p.set(kProblemFlash, size, uint32_t(got));
   }
   return kOk;
 }
@@ -140,35 +165,29 @@ AckStatus open_image(uint32_t size, FpgaProblemRecord& p) {
   const uint8_t* bytes = reinterpret_cast<const uint8_t*>(image);
   kvfpga_error e = {};
   uint32_t need = 0;
-  if (kvfpga_measure(bytes, size, &need, &e) != KVFPGA_OK) {
-    p.set_core(kProblemCore, e);
-    return kBitstreamBad;
-  }
+  if (kvfpga_measure(bytes, size, &need, &e) != KVFPGA_OK) return p.set_core(kProblemCore, e);
   arena = heap_caps_aligned_alloc(8, need, MALLOC_CAP_8BIT);
-  if (!arena) {
-    p.set(kProblemRamFull, largest_block(), size + need);
-    return kBitstreamTooBig;
-  }
+  if (!arena) return p.set(kProblemRamFull, largest_block(), size + need);
   arena_size = need;
   design = kvfpga_open(bytes, size, arena, need, &e);
-  if (!design) {
-    p.set_core(kProblemCore, e);
-    return kBitstreamBad;
-  }
+  if (!design) return p.set_core(kProblemCore, e);
   return plan_pins(design, pin_allowed, pins, pin_count, p);
 }
 
 // The stored .kbit, open: kOk at once when it is, else read and opened (problem 9 when nothing is stored).
 AckStatus open_stored(FpgaProblemRecord& p) {
   if (design) return kOk;
-  if (!stored) {
-    p.set(kProblemNothingStored);
-    return kFpgaEmpty;
-  }
+  if (!stored) return p.set(kProblemNothingStored);
   AckStatus s = read_image(kDesignPath, stored_size, p);
   if (s == kOk) s = open_image(stored_size, p);
   if (s != kOk) close_design();
   return s;
+}
+
+// The stored .kbit open and `run` checked against it (FPGA_RUN, FPGA_AUTORUN): kOk, or the status with its problem.
+AckStatus open_for(const FpgaRun& run, FpgaProblemRecord& p) {
+  const AckStatus s = open_stored(p);
+  return s == kOk ? check_run(run, design, BoardClock::kMinMilliHz, BoardClock::kMaxMilliHz, p) : s;
 }
 
 void release_fpga_pins() { pin_owners().release_all_of(kOwnerFpga, release_pin_to_input); }
@@ -192,24 +211,29 @@ void run_design() {
       // The timer notifies each half period; with none in a tick, the inputs are read (an asynchronous reset acts).
       const uint32_t halves = ulTaskNotifyTake(pdTRUE, 1);
       Locked l;
-      if (halves == 0) status = runner.poll(pads, micros(), &e);
+      const uint32_t now = micros();  // the half periods that piled up are a few µs apart: one instant for the debounce
+      if (halves == 0) status = runner.poll(pads, now, &e);
       for (uint32_t i = 0; i < halves && status == KVFPGA_OK && !runner.done() && !stop_requested; i++) {
         high = !high;
-        status = runner.edge(high, pads, micros(), &e);
+        status = runner.edge(high, pads, now, &e);
       }
       continue;
     }
     {
       Locked l;
+      // One reading of the time per pass (micros() costs as much as a small design's edge): it stamps both edges'
+      // inputs for the debounce (5 ms against a pass of µs) and ends the slice.
       const uint32_t t0 = micros();
+      uint32_t now = t0;
       do {
         if (run.mode == kFpgaFastest) {
-          status = runner.edge(true, pads, micros(), &e);
-          if (status == KVFPGA_OK) status = runner.edge(false, pads, micros(), &e);
+          status = runner.edge(true, pads, now, &e);
+          if (status == KVFPGA_OK) status = runner.edge(false, pads, now, &e);
         } else {
-          status = runner.poll(pads, micros(), &e);
+          status = runner.poll(pads, now, &e);
         }
-      } while (status == KVFPGA_OK && !runner.done() && !stop_requested && micros() - t0 < kSliceUs);
+        now = micros();
+      } while (status == KVFPGA_OK && !runner.done() && !stop_requested && now - t0 < kSliceUs);
     }
     vTaskDelay(1);
   }
@@ -223,7 +247,6 @@ void fpga_task(void*) {
   for (;;) {
     xSemaphoreTake(task_go, portMAX_DELAY);
     run_design();
-    task_over = true;
     xSemaphoreGive(task_exit);
   }
 }
@@ -252,17 +275,12 @@ void stop_run() {
 // FPGA_RUN (and the autorun): the stored .kbit open, the run checked, its pins taken, the design powered up on them and
 // the task started. kOk, or the status with its problem (7, 9, 10, 11, 12 or 14).
 AckStatus start_run(const FpgaRun& run, FpgaProblemRecord& p) {
-  AckStatus s = open_stored(p);
-  if (s != kOk) return s;
-  s = check_run(run, design, BoardClock::kMinMilliHz, BoardClock::kMaxMilliHz, p);
+  const AckStatus s = open_for(run, p);
   if (s != kOk) return s;
   if (run.mode == kFpgaTimer && !half_timer) return kNotSupported;
   PinOwners& owners = pin_owners();
   for (size_t i = 0; i < pin_count; i++)
-    if (!owners.available(pins[i].gpio, kOwnerFpga)) {
-      p.set(kProblemPinInUse, uint32_t(i), pins[i].gpio);
-      return kPinInUse;
-    }
+    if (!owners.available(pins[i].gpio, kOwnerFpga)) return p.set(kProblemPinInUse, uint32_t(i), pins[i].gpio);
   for (size_t i = 0; i < pin_count; i++) {
     owners.claim(pins[i].gpio, kOwnerFpga);
     if (!pins[i].output()) set_input_mode(pins[i].gpio, pins[i].mode);
@@ -274,24 +292,20 @@ AckStatus start_run(const FpgaRun& run, FpgaProblemRecord& p) {
     Locked l;
     // The outputs' levels go to their pads' registers here, before their drivers are on: no glitch.
     started = runner.start(design, pins, pin_count, run, pads, micros(), kInputDebounceUs, &e);
-    ran = true;
     last_run = run;
   }
   if (started != KVFPGA_OK) {
     release_fpga_pins();
-    p.set_core(kProblemRunFailed, e);
-    return kBitstreamBad;
+    return p.set_core(kProblemRunFailed, e);
   }
   for (size_t i = 0; i < pin_count; i++)
     if (pins[i].output()) pinMode(pins[i].gpio, OUTPUT);  // Arduino's OUTPUT keeps the pad readable (input and output)
   if (!task && xTaskCreatePinnedToCore(fpga_task, "kmila-fpga", kTaskStack, nullptr, kTaskPriority, &task, kTaskCore) != pdPASS) {
     task = nullptr;
     release_fpga_pins();
-    p.set(kProblemRamFull, largest_block(), kTaskStack);
-    return kBitstreamTooBig;
+    return p.set(kProblemRamFull, largest_block(), kTaskStack);
   }
   stop_requested = false;
-  task_over = false;
   running = true;
   xSemaphoreGive(task_go);
   if (run.mode == kFpgaTimer) {
@@ -313,6 +327,7 @@ AckStatus start_run(const FpgaRun& run, FpgaProblemRecord& p) {
 
 // The stored .kbit replaced by the one just loaded (LittleFS renames over an existing file atomically).
 bool replace_stored() {
+  flash_changed();
   if (LittleFS.rename(kLoadPath, kDesignPath)) return true;
   return LittleFS.remove(kDesignPath) && LittleFS.rename(kLoadPath, kDesignPath);
 }
@@ -326,10 +341,10 @@ void load_begin(const Frame& f) {
   AckStatus s = loader.begin(size, get_u32(f.body + 4), flash_space(), p);
   if (s == kOk) {
     load_file = LittleFS.open(kLoadPath, "w");
+    flash_changed();
     if (!load_file) {
       loader.cancel();
-      p.set(kProblemFlash, size, 0);
-      s = kFpgaStorage;
+      s = p.set(kProblemFlash, size, 0);
     }
   }
   finish(f.seq, s, p);
@@ -342,10 +357,10 @@ void load_chunk(const Frame& f) {
   AckStatus s = loader.chunk(get_u32(f.body), n, p);
   if (s == kOk) {
     const size_t written = load_file.write(f.body + kFpgaChunkHeader, n);
+    flash_changed();
     if (written != n) {
       loader.cancel();
-      p.set(kProblemFlash, n, uint32_t(written));
-      s = kFpgaStorage;
+      s = p.set(kProblemFlash, n, uint32_t(written));
     }
   }
   if (!loader.active() && load_file) load_file.close();
@@ -363,10 +378,7 @@ void load_end(const Frame& f) {
     s = read_image(kLoadPath, size, p);
     if (s == kOk) s = loader.check_crc(kvfpga_crc32(reinterpret_cast<const uint8_t*>(image), size), p);
     if (s == kOk) s = open_image(size, p);
-    if (s == kOk && !replace_stored()) {
-      p.set(kProblemFlash, size, 0);
-      s = kFpgaStorage;
-    }
+    if (s == kOk && !replace_stored()) s = p.set(kProblemFlash, size, 0);
     if (s != kOk) close_design();
   }
   if (s == kOk) {
@@ -375,8 +387,8 @@ void load_end(const Frame& f) {
     stored_crc = loader.crc();
     DEBUG_LOG(1, "fpga: %lu bytes stored (CRC32 %08lx), %u pins, arena %lu bytes", (unsigned long)stored_size,
               (unsigned long)stored_crc, unsigned(pin_count), (unsigned long)arena_size);
-  } else if (mounted && LittleFS.exists(kLoadPath)) {
-    LittleFS.remove(kLoadPath);
+  } else if (!remove_file(kLoadPath)) {
+    DEBUG_LOG(2, "fpga: the refused load's %s stays in the flash (it could not be removed); the next load replaces it", kLoadPath);
   }
   finish(f.seq, s, p);
 }
@@ -385,10 +397,11 @@ void run_order(const Frame& f) {
   if (f.body_len != kFpgaRunBody) return ack(f.seq, kBadLength);
   if (running) return ack(f.seq, kFpgaRunning);
   FpgaProblemRecord p;
-  const AckStatus s = start_run(FpgaRun::read(f.body), p);
+  const FpgaRun run = FpgaRun::read(f.body);
+  const AckStatus s = start_run(run, p);
   if (s == kOk)
-    DEBUG_LOG(1, "fpga: running in mode %u (clock port %u, %lu mHz, %lu cycles)", f.body[0], f.body[1],
-              (unsigned long)get_u32(f.body + 2), (unsigned long)get_u32(f.body + 6));
+    DEBUG_LOG(1, "fpga: running in mode %u (clock port %u, %lu mHz, %lu cycles)", run.mode, run.clock_port,
+              (unsigned long)run.milli_hz, (unsigned long)run.cycles);
   finish(f.seq, s, p);
 }
 
@@ -397,31 +410,22 @@ void autorun_order(const Frame& f) {
   FpgaProblemRecord p;
   if (f.body[0] == 0) {
     if (f.body_len != 1) return ack(f.seq, kBadLength);
-    if (LittleFS.exists(kAutorunPath) && !LittleFS.remove(kAutorunPath)) {
-      p.set(kProblemFlash, AutorunRecord::kBytes, 0);
-      return finish(f.seq, kFpgaStorage, p);
-    }
+    if (!remove_file(kAutorunPath)) return finish(f.seq, p.set(kProblemFlash, AutorunRecord::kBytes, 0), p);
     autorun_set = false;
     return finish(f.seq, kOk, p);
   }
   if (f.body[0] != 1) return ack(f.seq, kBadArgument);
   if (f.body_len != 1 + kFpgaRunBody) return ack(f.seq, kBadLength);
   const FpgaRun run = FpgaRun::read(f.body + 1);
-  AckStatus s = open_stored(p);
-  if (s == kOk) s = check_run(run, design, BoardClock::kMinMilliHz, BoardClock::kMaxMilliHz, p);
+  const AckStatus s = open_for(run, p);
   if (s != kOk) return finish(f.seq, s, p);
   AutorunRecord record;
   record.crc = stored_crc;
   record.run = run;
   uint8_t bytes[AutorunRecord::kBytes];
   record.write(bytes);
-  File file = LittleFS.open(kAutorunPath, "w");
-  const size_t written = file ? file.write(bytes, sizeof bytes) : 0;
-  if (file) file.close();
-  if (written != sizeof bytes) {
-    p.set(kProblemFlash, AutorunRecord::kBytes, uint32_t(written));
-    return finish(f.seq, kFpgaStorage, p);
-  }
+  const size_t written = write_file(kAutorunPath, bytes, sizeof bytes);
+  if (written != sizeof bytes) return finish(f.seq, p.set(kProblemFlash, AutorunRecord::kBytes, uint32_t(written)), p);
   autorun_set = true;
   autorun = record;
   finish(f.seq, kOk, p);
@@ -434,18 +438,20 @@ void erase_order(const Frame& f) {
   if (load_file) load_file.close();
   loader.cancel();
   FpgaProblemRecord p;
+  AckStatus s = kOk;
   for (const char* path : {kDesignPath, kAutorunPath, kLoadPath})
-    if (LittleFS.exists(path) && !LittleFS.remove(path)) p.set(kProblemFlash);
+    if (!remove_file(path)) s = p.set(kProblemFlash);
   stored = autorun_set = false;
   stored_size = stored_crc = 0;
   DEBUG_LOG(1, "fpga: erased; the board is only the bridge");
-  finish(f.seq, p.problem == kProblemNone ? kOk : kFpgaStorage, p);
+  finish(f.seq, s, p);
 }
 
 void status_order(const Frame& f) {
   if (f.body_len != 0) return ack(f.seq, kBadLength);
   FpgaStatusInfo s;
-  s.state = running && !task_over ? kFpgaStateRunning : stored ? kFpgaStateStopped : kFpgaStateEmpty;
+  // A run that ended by itself is not running any more, though fpga_loop has not yet put its pins back.
+  s.state = running && uxSemaphoreGetCount(task_exit) == 0 ? kFpgaStateRunning : stored ? kFpgaStateStopped : kFpgaStateEmpty;
   s.size = stored_size;
   s.crc = stored_crc;
   s.autorun = !autorun_set ? kAutorunOff : stored && autorun.crc == stored_crc ? kAutorunThis : kAutorunOther;
@@ -459,7 +465,7 @@ void status_order(const Frame& f) {
   s.space = flash_space();
   {
     Locked l;
-    s.cycles = ran ? runner.cycles() : 0;
+    s.cycles = runner.cycles();
     s.run = last_run;
     s.problem = problem;
   }
@@ -477,7 +483,7 @@ void watch_order(const Frame& f) {
   AckStatus s;
   {
     Locked l;  // the values of one instant, between two cycles
-    s = watch_reply(design, ran ? runner.cycles() : 0, pins, pin_count, pads, f.body, f.body_len, body, length, p);
+    s = watch_reply(design, runner.cycles(), pins, pin_count, pads, f.body, f.body_len, body, length, p);
   }
   if (s != kOk) return finish(f.seq, s, p);
   send(kFpgaWatchReply, f.seq, body, uint8_t(length));
@@ -485,7 +491,8 @@ void watch_order(const Frame& f) {
 
 // At power-up: the stored .kbit's size and CRC32, its autorun record, and the run when the record is for it.
 void restore() {
-  if (LittleFS.exists(kLoadPath)) LittleFS.remove(kLoadPath);  // a load the power cut: the stored one stays
+  if (!remove_file(kLoadPath))  // a load the power cut: the stored one stays
+    DEBUG_LOG(2, "fpga: %s, a load cut by the power, could not be removed; the next load replaces it", kLoadPath);
   if (!LittleFS.exists(kDesignPath)) return;
   File file = LittleFS.open(kDesignPath, "r");
   stored_size = file ? uint32_t(file.size()) : 0;
@@ -494,10 +501,8 @@ void restore() {
   FpgaProblemRecord p;
   if (read_image(kDesignPath, stored_size, p) != kOk) return publish(p);  // the CRC stays 0: the status says why
   stored_crc = kvfpga_crc32(reinterpret_cast<const uint8_t*>(image), stored_size);
-  File record = LittleFS.open(kAutorunPath, "r");
-  uint8_t bytes[AutorunRecord::kBytes + 1];
-  const size_t got = record ? record.read(bytes, sizeof bytes) : 0;
-  if (record) record.close();
+  uint8_t bytes[AutorunRecord::kBytes + 1];  // one more: a longer file is not a record
+  const size_t got = read_file(kAutorunPath, bytes, sizeof bytes);
   autorun_set = got > 0 && AutorunRecord::read(bytes, got, autorun);
   if (!autorun_set || autorun.crc != stored_crc) return close_design();  // no autorun for this .kbit: the RAM is free
   AckStatus s = open_image(stored_size, p);
@@ -534,8 +539,7 @@ void fpga_begin() {
 }
 
 void fpga_loop() {
-  if (!running || !task_over) return;
-  xSemaphoreTake(task_exit, portMAX_DELAY);  // given right after task_over
+  if (!running || xSemaphoreTake(task_exit, 0) != pdTRUE) return;  // the run is still going
   end_run();
   DEBUG_LOG(1, "fpga: the run ended by itself after %lu cycles: its pins back to input", (unsigned long)runner.cycles());
 }

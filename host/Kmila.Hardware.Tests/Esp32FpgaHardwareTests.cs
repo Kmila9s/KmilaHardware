@@ -25,9 +25,23 @@ public class Esp32FpgaHardwareTests(ITestOutputHelper output)
 
     private static string Kbit(string name) => Path.Combine(AppContext.BaseDirectory, "conformance", "kvfpga", "board", name);
 
-    // The counter: ports clk (0), n_rst (1, BOOT), cout (2, 8 bits). The LFSR: rst (0, BOOT), clk (1), q (2, 8 bits).
+    // The counter (cout, 8 bits; n_rst on BOOT) and the LFSR (q, 8 bits; rst on BOOT), both clocked by clk.
     private static readonly string Counter = Kbit("counter8-esp32.kbit");
     private static readonly string Lfsr = Kbit("lfsr8-esp32.kbit");
+
+    /// <summary>A design's numbers on the board: FPGA_RUN's clock port, and FPGA_WATCH's for its output and its pads.</summary>
+    private sealed record Numbers(byte Clock, ushort Output, ushort LedPad, ushort Gpio4Pad, ushort BootPad);
+
+    // Read from each .kbit once, when a test first needs them (a skipped test opens nothing).
+    private static Numbers C => field ??= NumbersOf(Counter, "cout");
+    private static Numbers L => field ??= NumbersOf(Lfsr, "q");
+
+    private static Numbers NumbersOf(string kbit, string output)
+    {
+        using var fpga = NativeFpga.Open(File.ReadAllBytes(kbit), kbit);
+        return new((byte)fpga.WatchNumber("clk"), fpga.WatchNumber(output), fpga.WatchNumber("GPIO2"), fpga.WatchNumber("GPIO4"),
+            fpga.WatchNumber("GPIO0"));
+    }
 
     private sealed class Rig : IAsyncDisposable
     {
@@ -112,37 +126,34 @@ public class Esp32FpgaHardwareTests(ITestOutputHelper output)
         }
     }
 
-    // What the PC's core gives for the LFSR after `cycles` cycles with rst = 1 (BOOT released): the board must agree.
-    private static string LfsrOnThePc(uint cycles)
+    // What the PC's core gives for the LFSR after each of `counts` cycles (ascending) with rst = 1 (BOOT released), in one
+    // run through them: the board must agree.
+    private static Dictionary<uint, string> LfsrOnThePc(params uint[] counts)
     {
         using var fpga = NativeFpga.Open(File.ReadAllBytes(Lfsr), Lfsr);
-        var rst = fpga.FindPort("rst")!;
-        var clk = fpga.FindPort("clk")!;
-        var q = fpga.FindPort("q")!;
-        uint[] low = [0], high = [1];
+        var rst = fpga.Port("rst");
+        var clk = fpga.Port("clk");
+        var q = fpga.Port("q");
+        uint[] low = [0], high = [1], words = [0];
         fpga.Set(rst, high);
         fpga.Set(clk, low);
         fpga.PowerUp();
-        for (uint c = 0; c < cycles; c++)
+        var qAfter = new Dictionary<uint, string>();
+        uint done = 0;
+        foreach (uint n in counts)
         {
-            fpga.Set(clk, high);
-            fpga.Settle();
-            fpga.Set(clk, low);
-            fpga.Settle();
+            for (; done < n; done++)
+            {
+                fpga.Set(clk, high);
+                fpga.Settle();
+                fpga.Set(clk, low);
+                fpga.Settle();
+            }
+            fpga.Read(q, words);
+            qAfter[n] = FpgaBits.ToText(words, 8);
         }
-        var words = new uint[1];
-        fpga.Read(q, words);
-        return FpgaBits.ToText(words, 8);
+        return qAfter;
     }
-
-    private static byte Port(string kbit, string name)
-    {
-        using var fpga = NativeFpga.Open(File.ReadAllBytes(kbit), kbit);
-        return (byte)fpga.Ports.ToList().FindIndex(p => p.Name == name);
-    }
-
-    // FPGA_WATCH's number of the pad of pin #i of the .kbit: after the 3 ports (and no watches) of both designs.
-    private static ushort Pad(int pin) => (ushort)(3 + pin);
 
     private static uint Value(FpgaWatchReply reply, int k) => reply.Values[k].Words[0];
 
@@ -153,14 +164,9 @@ public class Esp32FpgaHardwareTests(ITestOutputHelper output)
         if (port is null) return "(no USB port to ask the board why.)";
         try
         {
-            using var serial = SerialLink.OpenPort(port);
-            serial.RtsEnable = false;
-            serial.DtrEnable = false;
-            await using var session = new BoardSession(serial.BaseStream, port);
             var logs = new ConcurrentQueue<string>();
-            session.Log += l => logs.Enqueue(l.Text);
-            await session.HelloAsync(Step);
-            var wifi = await session.WifiStatusAsync(Step);
+            await using var usb = await WifiBench.UsbAsync(port, requireSession: false, onLog: l => logs.Enqueue(l.Text));
+            var wifi = await usb.Session.WifiStatusAsync(Step);
             await Task.Delay(300);  // the hello's LOG follows its reply
             return $"Over USB the board says: {string.Join(" | ", logs)}; Wi-Fi {wifi.State} (reason {wifi.Reason}, " +
                    $"IDF reason {wifi.IdfReason}, RSSI {wifi.Rssi} dBm, channel {wifi.Channel}).";
@@ -182,12 +188,12 @@ public class Esp32FpgaHardwareTests(ITestOutputHelper output)
             $"after the load the board must keep the .kbit, stopped: state {stored.State}, {stored.Size} bytes, CRC32 {stored.Crc32:x8}; " +
             $"expected {image.Length} bytes, CRC32 {Crc32.Compute(image):x8}.{rig.Context()}");
 
-        await rig.Session.FpgaRunAsync(new FpgaRunSettings(FpgaRunMode.Timer, Port(Counter, "clk"), 20_000, 0), Step);
+        await rig.Session.FpgaRunAsync(new FpgaRunSettings(FpgaRunMode.Timer, C.Clock, 20_000, 0), Step);
         var seen = new List<(ulong Cycles, uint Count)>();
         for (int i = 0; i < 8; i++)
         {
             await Task.Delay(150);
-            var reply = await rig.Session.FpgaWatchAsync([Port(Counter, "cout")], Step);
+            var reply = await rig.Session.FpgaWatchAsync([C.Output], Step);
             seen.Add((reply.Cycles, Value(reply, 0)));
         }
         string all = string.Join(", ", seen.Select(s => $"{s.Count}@{s.Cycles}"));
@@ -202,12 +208,14 @@ public class Esp32FpgaHardwareTests(ITestOutputHelper output)
     {
         await using var rig = await Rig.OpenAsync(output);
         await rig.Session.FpgaLoadAsync(File.ReadAllBytes(Lfsr), null, Step);
-        foreach (uint n in new uint[] { 1, 7, 1000, 10_000 })
+        uint[] counts = [1, 7, 1000, 10_000];
+        var onThePc = LfsrOnThePc(counts);
+        foreach (uint n in counts)
         {
-            await rig.Session.FpgaRunAsync(new FpgaRunSettings(FpgaRunMode.Fastest, Port(Lfsr, "clk"), 0, n), Step);
+            await rig.Session.FpgaRunAsync(new FpgaRunSettings(FpgaRunMode.Fastest, L.Clock, 0, n), Step);
             var status = await WaitForState(rig.Session, FpgaBoardState.Stopped, $"the LFSR's {n} cycles to end");
-            var reply = await rig.Session.FpgaWatchAsync([Port(Lfsr, "q")], Step);
-            string board = FpgaBits.ToText(reply.Values[0].Words, 8), pc = LfsrOnThePc(n);
+            var reply = await rig.Session.FpgaWatchAsync([L.Output], Step);
+            string board = FpgaBits.ToText(reply.Values[0].Words, 8), pc = onThePc[n];
             Assert.True(status.Cycles == n && reply.Cycles == n && board == pc,
                 $"{n} cycles: the board ran {status.Cycles} (watch says {reply.Cycles}) and its q is {board}; the PC's core gives {pc} " +
                 $"after {n}.{rig.Context()}");
@@ -219,15 +227,15 @@ public class Esp32FpgaHardwareTests(ITestOutputHelper output)
     {
         await using var rig = await Rig.OpenAsync(output);
         await rig.Session.FpgaLoadAsync(File.ReadAllBytes(Counter), null, Step);
-        byte cout = Port(Counter, "cout");
-        await rig.Session.FpgaRunAsync(new FpgaRunSettings(FpgaRunMode.Timer, Port(Counter, "clk"), 2_000, 0), Step);  // 2 Hz
+        var cout = C.Output;
+        await rig.Session.FpgaRunAsync(new FpgaRunSettings(FpgaRunMode.Timer, C.Clock, 2_000, 0), Step);  // 2 Hz
         await Task.Delay(1800);
         var before = await rig.Session.FpgaWatchAsync([cout], Step);
         Assert.True(Value(before, 0) >= 2, $"at 2 Hz the counter must reach 2 in 1.8 s; it shows {Value(before, 0)} after {before.Cycles} cycles.{rig.Context()}");
 
         rig.Boot(true);  // n_rst = 0: the counter's asynchronous reset, which the board must apply without waiting for an edge
         await Task.Delay(100);
-        var held = await rig.Session.FpgaWatchAsync([cout, Pad(4)], Step);
+        var held = await rig.Session.FpgaWatchAsync([cout, C.BootPad], Step);
         Assert.True(Value(held, 0) == 0 && Value(held, 1) == 0,
             $"100 ms after BOOT is pressed (less than the 500 ms to the next edge at 2 Hz) the counter must be 0 and BOOT's pad low; " +
             $"cout {Value(held, 0)}, GPIO0's pad {Value(held, 1)}, after {held.Cycles} cycles.{rig.Context()}");
@@ -247,13 +255,13 @@ public class Esp32FpgaHardwareTests(ITestOutputHelper output)
     {
         await using var rig = await Rig.OpenAsync(output);
         await rig.Session.FpgaLoadAsync(File.ReadAllBytes(Counter), null, Step);
-        await rig.Session.FpgaRunAsync(new FpgaRunSettings(FpgaRunMode.Timer, Port(Counter, "clk"), 5_000, 0), Step);
+        await rig.Session.FpgaRunAsync(new FpgaRunSettings(FpgaRunMode.Timer, C.Clock, 5_000, 0), Step);
         var reads = new List<string>();
         var bits = new HashSet<uint>();
         for (int i = 0; i < 10; i++)
         {
             await Task.Delay(130);
-            var r = await rig.Session.FpgaWatchAsync([Port(Counter, "cout"), Pad(0), Pad(1)], Step);
+            var r = await rig.Session.FpgaWatchAsync([C.Output, C.LedPad, C.Gpio4Pad], Step);
             uint count = Value(r, 0), led = Value(r, 1), gpio4 = Value(r, 2);
             reads.Add($"cout {count}: LED {led}, GPIO4 {gpio4}");
             Assert.True(led == (count & 1) && gpio4 == (count >> 1 & 1),
@@ -271,7 +279,7 @@ public class Esp32FpgaHardwareTests(ITestOutputHelper output)
         await using (var rig = await Rig.OpenAsync(output))
         {
             await rig.Session.FpgaLoadAsync(image, null, Step);
-            await rig.Session.FpgaAutorunAsync(new FpgaRunSettings(FpgaRunMode.Timer, Port(Counter, "clk"), 20_000, 0), Step);
+            await rig.Session.FpgaAutorunAsync(new FpgaRunSettings(FpgaRunMode.Timer, C.Clock, 20_000, 0), Step);
             var status = await rig.Session.FpgaStatusAsync(Step);
             Assert.True(status.Autorun == FpgaAutorunState.ThisBitstream && status.State == FpgaBoardState.Stopped,
                 $"FPGA_AUTORUN sets the autorun for the stored .kbit without running it now; autorun {status.Autorun}, state {status.State}.");
@@ -292,7 +300,7 @@ public class Esp32FpgaHardwareTests(ITestOutputHelper output)
             // Stalled or stopped for good? 2 s more, and what the design and BOOT's pad show.
             await Task.Delay(2000);
             var third = await again.Session.FpgaStatusAsync(Step);
-            var w = await again.Session.FpgaWatchAsync([Port(Counter, "cout"), Pad(4)], Step);
+            var w = await again.Session.FpgaWatchAsync([C.Output, C.BootPad], Step);
             later = $"; 2 s later: state {third.State}, cycles {third.Cycles}, problem {third.Problem}, cout {Value(w, 0)}, BOOT's pad {Value(w, 1)}";
         }
         Assert.True(first is { State: FpgaBoardState.Running, Autorun: FpgaAutorunState.ThisBitstream } && first.Crc32 == Crc32.Compute(image) &&
@@ -309,7 +317,7 @@ public class Esp32FpgaHardwareTests(ITestOutputHelper output)
         await using (var first = await Rig.OpenAsync(output))
         {
             await first.Session.FpgaLoadAsync(File.ReadAllBytes(Counter), null, Step);
-            await first.Session.FpgaRunAsync(new FpgaRunSettings(FpgaRunMode.Timer, Port(Counter, "clk"), 20_000, 0), Step);
+            await first.Session.FpgaRunAsync(new FpgaRunSettings(FpgaRunMode.Timer, C.Clock, 20_000, 0), Step);
             await Task.Delay(300);
             cycles = (await first.Session.FpgaStatusAsync(Step)).Cycles;
             await first.ByeAsync();
@@ -319,7 +327,7 @@ public class Esp32FpgaHardwareTests(ITestOutputHelper output)
         await using (var second = await Rig.OpenAsync(output, erase: false))
         {
             var status = await second.Session.FpgaStatusAsync(Step);
-            var r = await second.Session.FpgaWatchAsync([Port(Counter, "cout"), Pad(0)], Step);
+            var r = await second.Session.FpgaWatchAsync([C.Output, C.LedPad], Step);
             Assert.True(status.State == FpgaBoardState.Running && status.Cycles > cycles && Value(r, 1) == (Value(r, 0) & 1),
                 $"after BYE the FPGA must keep running and keep its pins: state {status.State}, cycles {cycles} → {status.Cycles}, " +
                 $"cout {Value(r, 0)} with the LED's pad at {Value(r, 1)}.{second.Context()}");
@@ -364,7 +372,7 @@ public class Esp32FpgaHardwareTests(ITestOutputHelper output)
     {
         await using var rig = await Rig.OpenAsync(output);
         await rig.Session.FpgaLoadAsync(File.ReadAllBytes(Counter), null, Step);
-        await rig.Session.FpgaRunAsync(new FpgaRunSettings(FpgaRunMode.Timer, Port(Counter, "clk"), 20_000, 0), Step);
+        await rig.Session.FpgaRunAsync(new FpgaRunSettings(FpgaRunMode.Timer, C.Clock, 20_000, 0), Step);
         await rig.Session.FpgaEraseAsync(Step);
         var status = await rig.Session.FpgaStatusAsync(Step);
         Assert.True(status is { State: FpgaBoardState.Empty, Autorun: FpgaAutorunState.Off, Size: 0 },
@@ -394,9 +402,9 @@ public class Esp32FpgaHardwareTests(ITestOutputHelper output)
         {
             await Step("erase", () => session.FpgaEraseAsync(WifiBench.Step));
             await Step("load", () => session.FpgaLoadAsync(image, null, WifiBench.Step));
-            await Step("run", () => session.FpgaRunAsync(new FpgaRunSettings(FpgaRunMode.Fastest, Port(Lfsr, "clk"), 0, 1000), WifiBench.Step));
+            await Step("run", () => session.FpgaRunAsync(new FpgaRunSettings(FpgaRunMode.Fastest, L.Clock, 0, 1000), WifiBench.Step));
             await Step("wait", async () => status = await WaitForState(session, FpgaBoardState.Stopped, "the LFSR's 1000 cycles to end over Wi-Fi"));
-            await Step("watch", async () => reply = await session.FpgaWatchAsync([Port(Lfsr, "q")], WifiBench.Step));
+            await Step("watch", async () => reply = await session.FpgaWatchAsync([L.Output], WifiBench.Step));
             await Step("erase", () => session.FpgaEraseAsync(WifiBench.Step));
         }
         catch (BoardException ex)
@@ -405,7 +413,7 @@ public class Esp32FpgaHardwareTests(ITestOutputHelper output)
                                      await SeenOverUsbAsync(bench.UsbPort), ex);
         }
         output.WriteLine($"over Wi-Fi: {string.Join(", ", steps)}");
-        string onBoard = FpgaBits.ToText(reply!.Values[0].Words, 8), pc = LfsrOnThePc(1000);
+        string onBoard = FpgaBits.ToText(reply!.Values[0].Words, 8), pc = LfsrOnThePc(1000)[1000];
         Assert.True(status!.Crc32 == Crc32.Compute(image) && status.Cycles == 1000 && onBoard == pc,
             $"over Wi-Fi: CRC32 {status.Crc32:x8} (expected {Crc32.Compute(image):x8}), {status.Cycles} cycles, q {onBoard}; the PC's core gives {pc}.");
     }

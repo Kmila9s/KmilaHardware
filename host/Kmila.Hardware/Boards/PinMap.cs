@@ -176,6 +176,9 @@ public sealed record PinMap
     /// <summary>The file it was read from (for messages).</summary>
     [JsonIgnore] public string Source { get; init; } = "<map>";
 
+    /// <summary>The design's clock port when the board's timer drives it (no pin feeds it); null otherwise.</summary>
+    [JsonIgnore] public string? TimerClockPort => Clock is { Source: ClockKind.Timer } c ? SplitPort(c.Port).Name : null;
+
     public static PinMap Load(string path)
     {
         PinMap? map;

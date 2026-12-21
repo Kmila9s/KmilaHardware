@@ -53,8 +53,18 @@ public sealed record FpgaSignal(string Name, int Vector, int Direction);
 /// </summary>
 public readonly record struct FpgaPin(int Port, int Bit, int Gpio, bool ActiveLow, Boards.Pull Pull = Boards.Pull.None)
 {
-    public uint Flags => (ActiveLow ? 1u : 0u) | (Pull == Boards.Pull.Up ? 2u : 0u) | (Pull == Boards.Pull.Down ? 4u : 0u);
+    private const uint ActiveLowFlag = 1, PullUpFlag = 2, PullDownFlag = 4;
+
+    public uint Flags => (ActiveLow ? ActiveLowFlag : 0) | (Pull == Boards.Pull.Up ? PullUpFlag : 0) | (Pull == Boards.Pull.Down ? PullDownFlag : 0);
+
+    /// <summary>The pin as the .kbit keeps it: <see cref="Flags"/> read back.</summary>
+    public static FpgaPin FromFlags(int port, int bit, int gpio, uint flags) =>
+        new(port, bit, gpio, (flags & ActiveLowFlag) != 0,
+            (flags & PullUpFlag) != 0 ? Boards.Pull.Up : (flags & PullDownFlag) != 0 ? Boards.Pull.Down : Boards.Pull.None);
 }
+
+/// <summary>A signal FPGA_WATCH numbers: a port, a watch, or the pad of a pin of the .kbit (GPIOn, one bit).</summary>
+public sealed record FpgaWatchSignal(ushort Number, string Name, int Width);
 
 /// <summary>
 /// A «Kmila bitstream» (.kbit, format 1; docs/KVFPGA.md «Formato .kbit v1») being built: vectors with their initial

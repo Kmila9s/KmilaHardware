@@ -31,6 +31,18 @@ public sealed class NativeFpga : IDisposable
         _handle = handle;
         Ports = Signals(Native.kvfpga_port_count(handle), Native.kvfpga_port);
         Watches = Signals(Native.kvfpga_watch_count(handle), Native.kvfpga_watch);
+        var pins = new List<FpgaPin>();
+        for (uint i = 0, n = Native.kvfpga_pin_count(handle); i < n; i++)
+        {
+            Native.kvfpga_pin(handle, i, out var p);
+            pins.Add(FpgaPin.FromFlags((int)p.Port, (int)p.Bit, (int)p.Gpio, p.Flags));
+        }
+        Pins = pins;
+        WatchSignals =
+        [
+            .. Ports.Concat(Watches).Select((s, k) => new FpgaWatchSignal((ushort)k, s.Name, Width(s))),
+            .. Pins.Select((p, k) => new FpgaWatchSignal((ushort)(Ports.Count + Watches.Count + k), $"GPIO{p.Gpio}", 1)),
+        ];
     }
 
     ~NativeFpga() => Free();
@@ -41,20 +53,13 @@ public sealed class NativeFpga : IDisposable
     public IReadOnlyList<FpgaSignal> Watches { get; }
 
     /// <summary>The board pins of the image (a .kbit built for a board with <c>fpga build --map</c>; none otherwise).</summary>
-    public IReadOnlyList<FpgaPin> Pins
-    {
-        get
-        {
-            var list = new List<FpgaPin>();
-            for (uint i = 0, n = Native.kvfpga_pin_count(Live()); i < n; i++)
-            {
-                Native.kvfpga_pin(_handle, i, out var p);
-                list.Add(new FpgaPin((int)p.Port, (int)p.Bit, (int)p.Gpio, (p.Flags & 1) != 0,
-                    (p.Flags & 2) != 0 ? Boards.Pull.Up : (p.Flags & 4) != 0 ? Boards.Pull.Down : Boards.Pull.None));
-            }
-            return list;
-        }
-    }
+    public IReadOnlyList<FpgaPin> Pins { get; }
+
+    /// <summary>
+    /// FPGA_WATCH's numbering on the board (docs/PROTOCOLO.md): the ports, then the watches, then the pads of the pins
+    /// (named GPIOn, one bit each).
+    /// </summary>
+    public IReadOnlyList<FpgaWatchSignal> WatchSignals { get; }
 
     /// <summary>Opens <paramref name="image"/> (<paramref name="origin"/> names it in errors), at its initial state.</summary>
     public static NativeFpga Open(byte[] image, string origin)
@@ -87,6 +92,11 @@ public sealed class NativeFpga : IDisposable
 
     public FpgaSignal Port(string name) =>
         FindPort(name) ?? throw new KvfpgaException($"{_origin}: the design has no port {name}; it has {string.Join(", ", Ports.Select(p => p.Name))}.");
+
+    /// <summary>The number FPGA_WATCH (and FPGA_RUN's clock port) gives the signal named <paramref name="name"/>, case ignored.</summary>
+    public ushort WatchNumber(string name) =>
+        WatchSignals.FirstOrDefault(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase))?.Number ??
+        throw new KvfpgaException($"{_origin}: the design has no port, watch or pin {name}; it has {string.Join(", ", WatchSignals.Select(s => s.Name))}.");
 
     public int Width(FpgaSignal signal) =>
         _widths.TryGetValue(signal.Vector, out int width) ? width : (int)Native.kvfpga_read(Live(), (uint)signal.Vector, null, 0);
@@ -151,7 +161,8 @@ public sealed class NativeFpga : IDisposable
 
     private IntPtr Live() => _arena != IntPtr.Zero ? _handle : throw new ObjectDisposedException(nameof(NativeFpga), $"{_origin} was closed.");
 
-    private int IndexOf(FpgaSignal port)
+    /// <summary>The port's index in the bitstream: FPGA_RUN's clock port.</summary>
+    public int IndexOf(FpgaSignal port)
     {
         for (int i = 0; i < Ports.Count; i++)
             if (Ports[i] == port) return i;
@@ -182,10 +193,20 @@ public sealed class NativeFpga : IDisposable
 
     /// <summary>
     /// The core's sentence for an error (kvfpga_describe): also for one a board reports in FPGA_STATUS_REPLY, which runs
-    /// the same core.
+    /// the same core. A PC without the native library gets the error's numbers and why they are not words.
     /// </summary>
-    public static string Describe(FpgaCoreError e) =>
-        Describe(new Native.Error { Code = e.Code, Kind = e.Kind, Index = e.Index, Field = e.Field, Op = e.Op, Expected = e.Expected, Got = e.Got });
+    public static string Describe(FpgaCoreError e)
+    {
+        try
+        {
+            return Describe(new Native.Error { Code = e.Code, Kind = e.Kind, Index = e.Index, Field = e.Field, Op = e.Op, Expected = e.Expected, Got = e.Got });
+        }
+        catch (DllNotFoundException ex)
+        {
+            return $"core error {e.Code} (kind {e.Kind}, index {e.Index}, field {e.Field}, operation {e.Op}, expected {e.Expected}, " +
+                   $"got {e.Got}; this PC cannot word it: {ex.Message})";
+        }
+    }
 
     private static string Describe(Native.Error error)
     {

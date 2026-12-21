@@ -8,10 +8,27 @@
 #include <stdint.h>
 
 #include "kmila_debounce.h"
+#include "kmila_pins.h"
 #include "kmila_proto.h"
 #include "kvfpga.h"
 
 namespace kmila {
+
+// The ACK status an FPGA order that met `problem` answers (the table of «FPGA en la placa»): each problem has one.
+inline AckStatus fpga_ack_for(uint8_t problem) {
+  switch (problem) {
+    case kProblemNone: return kOk;
+    case kProblemFlashFull:
+    case kProblemRamFull: return kBitstreamTooBig;
+    case kProblemFlash: return kFpgaStorage;
+    case kProblemNothingStored: return kFpgaEmpty;
+    case kProblemPinNotAllowed: return kPinNotAllowed;
+    case kProblemPinInUse: return kPinInUse;
+    case kProblemClockPort:
+    case kProblemWatchTooLong: return kBadArgument;
+    default: return kBitstreamBad;  // the load's (1-5) and a run the core stopped (14)
+  }
+}
 
 // The last problem the board met with its FPGA, as FPGA_STATUS_REPLY carries it (the table of «FPGA en la placa»).
 struct FpgaProblemRecord {
@@ -20,15 +37,18 @@ struct FpgaProblemRecord {
   uint32_t got = 0;
   kvfpga_error core = {};
 
-  void set(uint8_t what, uint32_t expected_value = 0, uint32_t got_value = 0) {
+  // The problem, with its numbers; returns the order's ACK status for it.
+  AckStatus set(uint8_t what, uint32_t expected_value = 0, uint32_t got_value = 0) {
     problem = what;
     expected = expected_value;
     got = got_value;
     core = kvfpga_error{};
+    return fpga_ack_for(what);
   }
-  void set_core(uint8_t what, const kvfpga_error& error) {
+  AckStatus set_core(uint8_t what, const kvfpga_error& error) {
     set(what);
     core = error;
+    return fpga_ack_for(what);
   }
 };
 
@@ -66,7 +86,6 @@ class FpgaLoader {
   bool active() const { return active_; }
   uint32_t size() const { return size_; }
   uint32_t crc() const { return crc_; }
-  uint32_t received() const { return received_; }
 
  private:
   bool active_ = false;
@@ -96,16 +115,6 @@ using FpgaPinAllowed = bool (*)(uint8_t gpio, uint8_t mode);
 // for one the board does not allow in its mode, one GPIO given twice, or more pins than a board has.
 AckStatus plan_pins(const kvfpga* f, FpgaPinAllowed allowed, FpgaPin* out, size_t& count, FpgaProblemRecord& p);
 
-// The board's pins as the runner sees them.
-class FpgaPinIo {
- public:
-  virtual uint8_t read(uint8_t gpio) = 0;
-  virtual void write(uint8_t gpio, uint8_t level) = 0;
-
- protected:
-  ~FpgaPinIo() = default;
-};
-
 // Runs an open design on the board's pins: each input pin feeds its bit (debounced when debounce_us > 0, as the
 // bridge's debug variant does), each output pin follows its bit and is written only when it changes. Only the pins of
 // the plan are touched. In the clocked modes the clock port is the runner's: one edge at a time (edge()), and poll()
@@ -117,28 +126,34 @@ class FpgaRunner {
   static constexpr uint32_t kMaxPortWords = 8;
 
   // The input pins read, the design powered up with them (the clock low), the outputs written. A core error stops it.
-  int32_t start(kvfpga* f, const FpgaPin* pins, size_t count, const FpgaRun& run, FpgaPinIo& io, uint32_t now_us,
+  int32_t start(kvfpga* f, const FpgaPin* pins, size_t count, const FpgaRun& run, PinIo& io, uint32_t now_us,
                 uint32_t debounce_us, kvfpga_error* error);
   // Clocked modes: the inputs read, the clock port to `rising`, the design settled, the outputs written. A rising edge
   // is a new cycle.
-  int32_t edge(bool rising, FpgaPinIo& io, uint32_t now_us, kvfpga_error* error);
+  int32_t edge(bool rising, PinIo& io, uint32_t now_us, kvfpga_error* error);
   // The inputs read; when one changed, the design settled and the outputs written. In the free mode each change counts
   // as a cycle (FPGA_STATUS_REPLY's cycles).
-  int32_t poll(FpgaPinIo& io, uint32_t now_us, kvfpga_error* error);
+  int32_t poll(PinIo& io, uint32_t now_us, kvfpga_error* error);
+  // The cycles of the last run (FPGA_STATUS_REPLY's and FPGA_WATCH's); 0 before any run of the open design.
   uint64_t cycles() const { return cycles_; }
+  // The design closed: no run of it to count.
+  void clear() { cycles_ = 0; }
   // The run asked for a number of cycles and they are done (after the falling edge of the last one).
   bool done() const { return run_.cycles != 0 && cycles_ >= run_.cycles && !clock_high_; }
-  const kvfpga* design() const { return f_; }
 
  private:
-  struct InputPort {
+  // The words of one port with pins: an input's as the pins set them, an output's as last read (once an edge).
+  struct PortWords {
     uint32_t port;
+    uint32_t vector;
     uint32_t words[kMaxPortWords];
     uint32_t word_count;
   };
-  // `changed`: an input pin's bit is not what the design had.
-  int32_t read_inputs(FpgaPinIo& io, uint32_t now_us, bool& changed, kvfpga_error* error);
-  void write_outputs(FpgaPinIo& io, bool force);
+  // `changed`: an input pin's bit is not what the design had; only the ports that changed go to the core.
+  int32_t read_inputs(PinIo& io, uint32_t now_us, bool& changed, kvfpga_error* error);
+  void write_outputs(PinIo& io, bool force);
+  // The slot of `pin`'s port in ports[] (added, with its width from the core, the first time).
+  uint8_t slot_of(const FpgaPin& pin, PortWords* ports, size_t& used);
 
   kvfpga* f_ = nullptr;
   const FpgaPin* pins_ = nullptr;
@@ -148,9 +163,11 @@ class FpgaRunner {
   bool clock_high_ = false;
   Debouncer debounce_[kFpgaMaxPins];
   uint8_t out_level_[kFpgaMaxPins];
-  uint8_t input_slot_[kFpgaMaxPins];  // which InputPort each input pin feeds
-  InputPort inputs_[kFpgaMaxPins];
+  uint8_t slot_[kFpgaMaxPins];  // the PortWords of each pin: in inputs_ for an input, in outputs_ for an output
+  PortWords inputs_[kFpgaMaxPins];
   size_t input_ports_ = 0;
+  PortWords outputs_[kFpgaMaxPins];
+  size_t output_ports_ = 0;
 };
 
 // FPGA_WATCH: the reply body (cycles, n, then each signal with its words) for `request` (n, then n × signal u16) into
@@ -158,7 +175,7 @@ class FpgaRunner {
 // its pad's level as `io` reads it (one word, bit 0; 1 = high, before any polarity). kOk with its length; kBadLength for
 // a request of the wrong length; kBadArgument for a signal past them all; kBadArgument with problem 13 when the answer
 // would not fit in a frame.
-AckStatus watch_reply(const kvfpga* f, uint64_t cycles, const FpgaPin* pins, size_t pin_count, FpgaPinIo& io,
+AckStatus watch_reply(const kvfpga* f, uint64_t cycles, const FpgaPin* pins, size_t pin_count, PinIo& io,
                       const uint8_t* request, size_t request_length, uint8_t* out, size_t& out_length, FpgaProblemRecord& p);
 
 // What FPGA_STATUS_REPLY says (kFpgaStatusBody bytes, «FPGA en la placa»).

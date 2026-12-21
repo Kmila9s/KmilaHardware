@@ -38,9 +38,7 @@ internal static class FpgaCommands
             if (problems.Count > 0)
                 throw new InvalidDataException($"{mapPath} cannot bind {netlist.Top} on {model.Name}:\n  - " + string.Join("\n  - ", problems));
             board = $", {b.Pins.Count} pins of {model.Id}";
-            // A timer clock is not a pin: FPGA_RUN drives it. Any other input no pin feeds stays at 0 on the board.
-            string? timerClock = map.Clock is { Source: ClockKind.Timer } c ? PinMap.SplitPort(c.Port).Name : null;
-            var unbound = BoardLink.UnboundInputs(b).Where(n => !string.Equals(n, timerClock, StringComparison.OrdinalIgnoreCase)).ToList();
+            var unbound = BoardLink.UnboundInputs(b, map);
             if (unbound.Count > 0)
                 Console.WriteLine($"aviso: on the board these inputs have no pin and stay at 0 (unless one is the clock fpga run drives): {string.Join(", ", unbound)}");
         }

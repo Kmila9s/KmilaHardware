@@ -42,9 +42,17 @@ public static class BoardLink
         return [];
     }
 
-    /// <summary>The design's input ports no pin feeds: they stay at their power-up value (0) on the board.</summary>
-    public static IReadOnlyList<string> UnboundInputs(Bitstream b) =>
-        [.. b.Ports.Select((p, i) => (p, i)).Where(x => x.p.Direction == 0 && !b.Pins.Any(pin => pin.Port == x.i)).Select(x => x.p.Name)];
+    /// <summary>
+    /// The design's input ports no pin feeds: they stay at their power-up value (0) on the board. The clock the board's
+    /// timer drives (<paramref name="map"/>'s) is not one of them: FPGA_RUN drives it.
+    /// </summary>
+    public static IReadOnlyList<string> UnboundInputs(Bitstream b, PinMap? map = null) =>
+    [
+        .. b.Ports.Select((p, i) => (p, i))
+            .Where(x => x.p.Direction == 0 && !b.Pins.Any(pin => pin.Port == x.i) &&
+                        !string.Equals(x.p.Name, map?.TimerClockPort, StringComparison.OrdinalIgnoreCase))
+            .Select(x => x.p.Name),
+    ];
 
     private static int PortIndex(Bitstream b, string name) =>
         b.Ports.FindIndex(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));

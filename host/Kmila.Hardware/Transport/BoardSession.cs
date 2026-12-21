@@ -311,10 +311,8 @@ public sealed partial class BoardSession : IAsyncDisposable
                 $"{_where}: the board's firmware {Board.Firmware} has no {(clock.Source == ClockSource.Timer ? "timer" : "pin")} clock " +
                 "(it is older than this host, or its variant lacks it). Flash this KmilaHardware version's firmware " +
                 "(firmware/, `pio run -e esp32dev_debug -t upload`), or run with --clock pc.");
-        if (clock.Source == ClockSource.Timer && (clock.MilliHz < caps.MinMilliHz || clock.MilliHz > caps.MaxMilliHz))
-            throw new BoardException(
-                $"{_where}: the board's timer gives {caps.MinMilliHz / 1000.0:0.###} Hz to {caps.MaxMilliHz / 1000.0:0.###} Hz; " +
-                $"{clock.MilliHz / 1000.0:0.###} Hz is outside. Choose a frequency in that range.");
+        if (clock.Source == ClockSource.Timer)
+            CheckTimerRange(caps, clock.MilliHz);
         _clockStopped = false;
         return CommandAsync(Messages.StartClock(NextSeq(), clock), timeout, "start the clock", ct);
     }
@@ -529,6 +527,15 @@ public sealed partial class BoardSession : IAsyncDisposable
             Dropped?.Invoke(reason);
     }
 
+    // The board's timer range (revision 1), checked before an order that runs it is sent: the range in the message.
+    private void CheckTimerRange(BoardCapabilities caps, uint milliHz)
+    {
+        if (milliHz < caps.MinMilliHz || milliHz > caps.MaxMilliHz)
+            throw new BoardException(
+                $"{_where}: the board's timer gives {caps.MinMilliHz / 1000.0:0.###} Hz to {caps.MaxMilliHz / 1000.0:0.###} Hz; " +
+                $"{milliHz / 1000.0:0.###} Hz is outside. Choose a frequency in that range.");
+    }
+
     private void Dispatch(Frame frame)
     {
         try
@@ -553,7 +560,7 @@ public sealed partial class BoardSession : IAsyncDisposable
                 case MessageType.AuthOk:
                     OnAuthOk(frame);
                     break;
-                case MessageType.WifiScanReply or MessageType.WifiStatusReply or MessageType.FpgaStatusReply or MessageType.FpgaWatchReply:
+                case var type when Messages.AnswersBySeq(type):
                     if (_pending.TryGetValue(frame.Seq, out var reply))
                         reply.TrySetResult(frame);
                     else

@@ -102,10 +102,13 @@ internal sealed class WifiBench : IAsyncDisposable
         return bench;
     }
 
-    /// <summary>The board over USB at 115 200, as the Wi-Fi commands open it; retries while a finished run's session expires.</summary>
-    public static async Task<ConnectedBoard> UsbAsync(string port, bool requireSession)
+    /// <summary>
+    /// The board over USB at 115 200, as the Wi-Fi commands open it; retries while a finished run's session expires.
+    /// <paramref name="onLog"/> gets the board's LOGs from the hello on.
+    /// </summary>
+    public static async Task<ConnectedBoard> UsbAsync(string port, bool requireSession, Action<BoardLog>? onLog = null)
     {
-        var options = new ConnectOptions { Negotiate = false, RequireSession = requireSession, Timeout = Step };
+        var options = new ConnectOptions { Negotiate = false, RequireSession = requireSession, Timeout = Step, OnLog = onLog };
         var waited = Stopwatch.StartNew();
         while (true)
         {

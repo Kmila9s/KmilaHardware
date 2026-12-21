@@ -14,33 +14,43 @@ namespace Kmila.Hardware.Cli;
 /// </summary>
 internal static class FpgaBoardCommands
 {
-    public static readonly string[] Names = ["load", "run", "stop", "status", "watch", "autorun", "speed", "erase"];
+    private delegate Task<int> Command(BoardSession session, Options o, TimeSpan timeout, CancellationToken ct);
 
+    private static readonly Dictionary<string, Command> Commands = new(StringComparer.Ordinal)
+    {
+        ["load"] = LoadAsync,
+        ["run"] = RunDesignAsync,
+        ["stop"] = StopAsync,
+        ["status"] = StatusAsync,
+        ["watch"] = WatchAsync,
+        ["autorun"] = AutorunAsync,
+        ["speed"] = SpeedAsync,
+        ["erase"] = EraseAsync,
+    };
+
+    // An array (not the dictionary's keys): FpgaCommands asks it whether a null command is one.
+    public static readonly string[] Names = [.. Commands.Keys];
+
+    /// <summary>Runs <paramref name="sub"/>, one of <see cref="Names"/>, on the board --port or --board names.</summary>
     public static async Task<int> RunAsync(string sub, Options o, CancellationToken ct)
     {
+        var command = Commands[sub];
         await using var board = await o.ConnectAsync(ct);
-        if (!board.Hello.Capabilities.Has(BoardFeatures.Fpga))
-            throw new BoardException($"{board.Hello.BoardId} (firmware {board.Hello.Firmware}) has no FPGA: flash firmware 0.5.0 or later " +
-                                     "(docs/BANCO.md), whose flash holds a .kbit.");
-        var session = board.Session;
-        var timeout = o.Timeout ?? session.Timeout;
-        switch (sub)
-        {
-            case "load": return await LoadAsync(session, o, timeout, ct);
-            case "run": return await RunDesignAsync(session, o, timeout, ct);
-            case "stop":
-                await session.FpgaStopAsync(timeout, ct);
-                Console.WriteLine("la FPGA de la placa se detuvo; sus pines volvieron a entrada (el .kbit sigue guardado).");
-                return 0;
-            case "status": return await StatusAsync(session, o, timeout, ct);
-            case "watch": return await WatchAsync(session, o, timeout, ct);
-            case "autorun": return await AutorunAsync(session, o, timeout, ct);
-            case "speed": return await SpeedAsync(session, o, timeout, ct);
-            default:
-                await session.FpgaEraseAsync(timeout, ct);
-                Console.WriteLine("la placa borró su .kbit y su arranque automático: vuelve a ser solo puente.");
-                return 0;
-        }
+        return await command(board.Session, o, o.Timeout ?? board.Session.Timeout, ct);
+    }
+
+    private static async Task<int> StopAsync(BoardSession session, Options o, TimeSpan timeout, CancellationToken ct)
+    {
+        await session.FpgaStopAsync(timeout, ct);
+        Console.WriteLine("la FPGA de la placa se detuvo; sus pines volvieron a entrada (el .kbit sigue guardado).");
+        return 0;
+    }
+
+    private static async Task<int> EraseAsync(BoardSession session, Options o, TimeSpan timeout, CancellationToken ct)
+    {
+        await session.FpgaEraseAsync(timeout, ct);
+        Console.WriteLine("la placa borró su .kbit y su arranque automático: vuelve a ser solo puente.");
+        return 0;
     }
 
     private static async Task<int> LoadAsync(BoardSession session, Options o, TimeSpan timeout, CancellationToken ct)
@@ -90,8 +100,7 @@ internal static class FpgaBoardCommands
     private static async Task<FpgaRunSettings> SettingsAsync(BoardSession session, Options o, TimeSpan timeout, CancellationToken ct)
     {
         var map = o.Get("--map") is { } mapPath ? PinMap.Load(mapPath) : null;
-        var timerClock = map?.Clock is { Source: ClockKind.Timer } c ? c : null;
-        string? hz = o.Get("--hz") ?? timerClock?.Hz?.ToString(CultureInfo.InvariantCulture);
+        string? hz = o.Get("--hz") ?? (map?.TimerClockPort is null ? null : map.Clock!.EffectiveHz?.ToString(CultureInfo.InvariantCulture));
         int modes = (hz is null ? 0 : 1) + (o.Flag("--fastest") ? 1 : 0) + (o.Flag("--free") ? 1 : 0);
         if (modes != 1)
             throw new UsageException("say how the board clocks the design: --hz F (its timer; or the map's timer clock), --fastest " +
@@ -103,7 +112,7 @@ internal static class FpgaBoardCommands
                 throw new UsageException("--free runs without a generated clock: it does not go with --clock or --cycles.");
             return new FpgaRunSettings(FpgaRunMode.Free, FpgaRunSettings.NoClock, 0, 0);
         }
-        byte port = await ClockPortAsync(session, o, o.Get("--clock") ?? (timerClock is null ? null : PinMap.SplitPort(timerClock.Port).Name), timeout, ct);
+        byte port = await ClockPortAsync(session, o, o.Get("--clock") ?? map?.TimerClockPort, timeout, ct);
         if (!o.Flag("--fastest"))
         {
             if (!double.TryParse(hz, NumberStyles.Float, CultureInfo.InvariantCulture, out double f) || f <= 0 || f * 1000 > uint.MaxValue)
@@ -119,9 +128,10 @@ internal static class FpgaBoardCommands
     {
         string path = o.Get("--kbit") ?? throw new UsageException(
             "missing --kbit: the .kbit the board keeps, to find the clock port by its name (--clock, else clk, clock…).");
+        var asked = session.FpgaStatusAsync(timeout, ct);  // the .kbit is read while the board answers
         byte[] image = File.ReadAllBytes(path);
-        var status = await session.FpgaStatusAsync(timeout, ct);
         uint crc = Crc32.Compute(image);
+        var status = await asked;
         if (status.State == FpgaBoardState.Empty)
             throw new BoardException($"the board keeps no .kbit: load it first (kmila-board fpga load --kbit {path}).");
         if (status.Crc32 != crc)
@@ -129,7 +139,7 @@ internal static class FpgaBoardCommands
                                      $"{crc:x8}: load it first (kmila-board fpga load --kbit {path}).");
         using var fpga = NativeFpga.Open(image, path);
         var clock = clockName is null ? FpgaCommands.DefaultClock(fpga) : FpgaCommands.Input(fpga, clockName, "--clock");
-        return (byte)fpga.Ports.ToList().IndexOf(clock);
+        return (byte)fpga.IndexOf(clock);
     }
 
     // The stored .kbit as fast as the board runs it, for --seconds (2): its cycles per second between two status reads,
@@ -222,7 +232,7 @@ internal static class FpgaBoardCommands
     {
         string path = o.Require("--kbit");
         using var fpga = NativeFpga.Open(File.ReadAllBytes(path), path);
-        var signals = WatchSignals(fpga);
+        var signals = fpga.WatchSignals;
         var chosen = o.Get("--signal") is null
             ? signals.Where(s => fpga.Ports.Any(p => p.Direction == 1 && p.Name == s.Name)).ToList()
             : o.All("--signal").SelectMany(s => s.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
@@ -235,22 +245,12 @@ internal static class FpgaBoardCommands
         for (int i = 0; i < count; i++)
         {
             if (i > 0) await Task.Delay(every, ct);
-            var reply = await session.FpgaWatchAsync(chosen.Select(s => s.Index).ToList(), timeout, ct);
+            var reply = await session.FpgaWatchAsync(chosen.Select(s => s.Number).ToList(), timeout, ct);
             Console.WriteLine(reply.Cycles.ToString(CultureInfo.InvariantCulture) + "\t" +
                               string.Join('\t', reply.Values.Select((v, k) => FpgaBits.ToText(v.Words, chosen[k].Width))));
         }
         return 0;
     }
-
-    /// <summary>A signal FPGA_WATCH numbers: a port, a watch, or the pad of a pin of the .kbit (GPIOn, one bit).</summary>
-    internal sealed record WatchSignal(ushort Index, string Name, int Width);
-
-    // FPGA_WATCH's numbering (docs/PROTOCOLO.md): the ports, then the watches, then the .kbit's pins.
-    internal static List<WatchSignal> WatchSignals(NativeFpga fpga) =>
-    [
-        .. fpga.Ports.Concat(fpga.Watches).Select((s, i) => new WatchSignal((ushort)i, s.Name, fpga.Width(s))),
-        .. fpga.Pins.Select((p, i) => new WatchSignal((ushort)(fpga.Ports.Count + fpga.Watches.Count + i), $"GPIO{p.Gpio}", 1)),
-    ];
 
     private static string Describe(FpgaRunSettings run)
     {

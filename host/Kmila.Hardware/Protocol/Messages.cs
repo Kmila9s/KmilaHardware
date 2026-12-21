@@ -49,6 +49,13 @@ public enum BoardLinkState : byte
 }
 
 /// <summary>The capabilities of a revision-1 board: features, timer range in millihertz, display limits.</summary>
+public static partial class Messages
+{
+    /// <summary>The replies that answer an order by carrying its seq (the others are an ACK, or come on their own).</summary>
+    public static bool AnswersBySeq(MessageType type) =>
+        type is MessageType.WifiScanReply or MessageType.WifiStatusReply or MessageType.FpgaStatusReply or MessageType.FpgaWatchReply;
+}
+
 public sealed record BoardCapabilities(BoardFeatures Features, uint MinMilliHz, uint MaxMilliHz, byte MaxDisplays, byte MaxDigits)
 {
     /// <summary>A firmware without capabilities (revision 0, firmware 0.1): only pins.</summary>
