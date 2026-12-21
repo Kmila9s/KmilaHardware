@@ -47,7 +47,7 @@ internal static class FpgaBoardCommands
         string path = o.Require("--kbit");
         byte[] image = File.ReadAllBytes(path);
         using (var fpga = NativeFpga.Open(image, path))  // refused here, with the core's reason, before it travels
-            if (fpga.PinCount == 0)
+            if (fpga.Pins.Count == 0)
                 Console.WriteLine($"aviso: {path} has no board pins: on the board the design runs without touching any pin " +
                                   "(build it with fpga build --map for the board's pins).");
         var watch = System.Diagnostics.Stopwatch.StartNew();
@@ -159,31 +159,41 @@ internal static class FpgaBoardCommands
         return 0;
     }
 
-    // The signals (by name, from --kbit: its ports, then its watches) read --count times every --every ms.
+    // The signals (by name, from --kbit: its ports, its watches, and GPIOn for the pad of one of its pins) read --count
+    // times every --every ms.
     private static async Task<int> WatchAsync(BoardSession session, Options o, TimeSpan timeout, CancellationToken ct)
     {
         string path = o.Require("--kbit");
         using var fpga = NativeFpga.Open(File.ReadAllBytes(path), path);
-        var signals = fpga.Ports.Concat(fpga.Watches).ToList();
+        var signals = WatchSignals(fpga);
         var chosen = o.Get("--signal") is null
-            ? fpga.Ports.Where(p => p.Direction == 1).ToList()
+            ? signals.Where(s => fpga.Ports.Any(p => p.Direction == 1 && p.Name == s.Name)).ToList()
             : o.All("--signal").SelectMany(s => s.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                 .Select(name => signals.FirstOrDefault(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase))
-                    ?? throw new UsageException($"--signal: {path} has no port or watch '{name}'; it has {string.Join(", ", signals.Select(s => s.Name))}."))
+                    ?? throw new UsageException($"--signal: {path} has no port, watch or pin '{name}'; it has {string.Join(", ", signals.Select(s => s.Name))}."))
                 .ToList();
-        var indices = chosen.Select(s => (ushort)signals.IndexOf(s)).ToList();
         int count = o.Int("--count") ?? 1;
         int every = o.Int("--every") ?? 500;
         Console.WriteLine("ciclo\t" + string.Join('\t', chosen.Select(s => s.Name)));
         for (int i = 0; i < count; i++)
         {
             if (i > 0) await Task.Delay(every, ct);
-            var reply = await session.FpgaWatchAsync(indices, timeout, ct);
+            var reply = await session.FpgaWatchAsync(chosen.Select(s => s.Index).ToList(), timeout, ct);
             Console.WriteLine(reply.Cycles.ToString(CultureInfo.InvariantCulture) + "\t" +
-                              string.Join('\t', reply.Values.Select((v, k) => FpgaBits.ToText(v.Words, fpga.Width(chosen[k])))));
+                              string.Join('\t', reply.Values.Select((v, k) => FpgaBits.ToText(v.Words, chosen[k].Width))));
         }
         return 0;
     }
+
+    /// <summary>A signal FPGA_WATCH numbers: a port, a watch, or the pad of a pin of the .kbit (GPIOn, one bit).</summary>
+    internal sealed record WatchSignal(ushort Index, string Name, int Width);
+
+    // FPGA_WATCH's numbering (docs/PROTOCOLO.md): the ports, then the watches, then the .kbit's pins.
+    internal static List<WatchSignal> WatchSignals(NativeFpga fpga) =>
+    [
+        .. fpga.Ports.Concat(fpga.Watches).Select((s, i) => new WatchSignal((ushort)i, s.Name, fpga.Width(s))),
+        .. fpga.Pins.Select((p, i) => new WatchSignal((ushort)(fpga.Ports.Count + fpga.Watches.Count + i), $"GPIO{p.Gpio}", 1)),
+    ];
 
     private static string Describe(FpgaRunSettings run)
     {

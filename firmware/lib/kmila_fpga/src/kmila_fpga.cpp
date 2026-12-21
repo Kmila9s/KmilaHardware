@@ -226,22 +226,25 @@ int32_t FpgaRunner::poll(FpgaPinIo& io, uint32_t now_us, kvfpga_error* error) {
   return KVFPGA_OK;
 }
 
-AckStatus watch_reply(const kvfpga* f, uint64_t cycles, const uint8_t* request, size_t request_length, uint8_t* out,
-                      size_t& out_length, FpgaProblemRecord& p) {
+AckStatus watch_reply(const kvfpga* f, uint64_t cycles, const FpgaPin* pins, size_t pin_count, FpgaPinIo& io,
+                      const uint8_t* request, size_t request_length, uint8_t* out, size_t& out_length, FpgaProblemRecord& p) {
   if (request_length < 1 || request_length != 1 + 2 * size_t(request[0]) || request[0] == 0) return kBadLength;
   const uint32_t ports = kvfpga_port_count(f), watches = kvfpga_watch_count(f);
   const uint8_t n = request[0];
   size_t need = 9;
+  constexpr uint32_t kPad = 0xFFFFFFFFu;  // in vectors[]: the signal is a pin's pad, read through io
   uint32_t vectors[kMaxBody / 2];
   uint32_t words[kMaxBody / 2];
   for (uint8_t i = 0; i < n; i++) {
     const uint32_t signal = uint32_t(request[1 + 2 * i]) | uint32_t(request[2 + 2 * i]) << 8;
     kvfpga_signal_info info;
-    if (signal >= ports + watches) return kBadArgument;
+    if (signal >= ports + watches + pin_count) return kBadArgument;
     if (signal < ports)
       kvfpga_port(f, signal, &info);
-    else
+    else if (signal < ports + watches)
       kvfpga_watch(f, signal - ports, &info);
+    else
+      info.vector = kPad, info.width = 1;
     vectors[i] = info.vector;
     words[i] = (info.width + 31) / 32;
     need += 3 + 4 * size_t(words[i]);
@@ -260,7 +263,11 @@ AckStatus watch_reply(const kvfpga* f, uint64_t cycles, const uint8_t* request, 
     out[at + 2] = uint8_t(words[i]);
     at += 3;
     uint32_t value[kMaxBody / 4];
-    kvfpga_read(f, vectors[i], value, words[i]);
+    const uint32_t signal = uint32_t(request[1 + 2 * i]) | uint32_t(request[2 + 2 * i]) << 8;
+    if (vectors[i] == kPad)
+      value[0] = io.read(pins[signal - ports - watches].gpio) & 1u;
+    else
+      kvfpga_read(f, vectors[i], value, words[i]);
     for (uint32_t k = 0; k < words[i]; k++, at += 4) put32(out + at, value[k]);
   }
   out_length = at;

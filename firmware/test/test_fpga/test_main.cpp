@@ -60,7 +60,7 @@ bool any_pin(uint8_t gpio, uint8_t mode) { return gpio != 6 && !(mode != kModeIn
 bool not_gpio17(uint8_t gpio, uint8_t mode) { return gpio != 17 && any_pin(gpio, mode); }
 bool no_pull_up(uint8_t gpio, uint8_t mode) { return mode != kModeInputPullUp && any_pin(gpio, mode); }
 
-// Fake board pins: what the runner reads and every write it makes.
+// Fake board pins: what the runner reads and every write it makes. A pad reads the level it drives, as on the ESP32.
 struct FakePins : FpgaPinIo {
   uint8_t level[40] = {};
   uint8_t written[40] = {};
@@ -71,7 +71,7 @@ struct FakePins : FpgaPinIo {
     return level[gpio];
   }
   void write(uint8_t gpio, uint8_t value) override {
-    written[gpio] = value;
+    written[gpio] = level[gpio] = value;
     writes[gpio]++;
   }
   // The counter's low nibble as the four output pins show it.
@@ -315,7 +315,7 @@ void test_watch_reply_reads_the_signals() {
   const uint8_t request[] = {2, 2, 0, 1, 0};  // cout, n_rst
   uint8_t out[kMaxBody];
   size_t length = 0;
-  AckStatus s = watch_reply(f, r.cycles(), request, sizeof request, out, length, p);
+  AckStatus s = watch_reply(f, r.cycles(), pins, count, io, request, sizeof request, out, length, p);
   const uint8_t expected[] = {41, 0, 0, 0, 0, 0, 0, 0, 2, 2, 0, 1, 41, 0, 0, 0, 1, 0, 1, 1, 0, 0, 0};
   snprintf(message, sizeof message, "watch of cout and n_rst after 41 cycles: status %u, %u bytes; expected kOk and 23", s,
            unsigned(length));
@@ -323,15 +323,26 @@ void test_watch_reply_reads_the_signals() {
   TEST_ASSERT_EQUAL_HEX8_ARRAY_MESSAGE(expected, out, sizeof expected,
                                        "cycles 41, two signals: cout (1 word) = 41, n_rst (1 word) = 1");
 
-  const uint8_t past[] = {1, 3, 0};
-  TEST_ASSERT_EQUAL_MESSAGE(kBadArgument, watch_reply(f, 0, past, sizeof past, out, length, p),
-                            "signal 3 is past the 3 ports and 0 watches");
+  // Signals 3–7: the pads of the .kbit's five pins (3 ports, 0 watches). The LED's pad (GPIO2) follows cout[0] = 1;
+  // BOOT's (GPIO0) is the pin's raw level, 1 (released), whatever the polarity.
+  const uint8_t pads[] = {2, 3, 0, 7, 0};
+  s = watch_reply(f, r.cycles(), pins, count, io, pads, sizeof pads, out, length, p);
+  const uint8_t expected_pads[] = {41, 0, 0, 0, 0, 0, 0, 0, 2, 3, 0, 1, 1, 0, 0, 0, 7, 0, 1, 1, 0, 0, 0};
+  snprintf(message, sizeof message, "watch of the LED's and BOOT's pads: status %u, %u bytes; expected kOk and 23", s,
+           unsigned(length));
+  TEST_ASSERT_TRUE_MESSAGE(s == kOk && length == sizeof expected_pads, message);
+  TEST_ASSERT_EQUAL_HEX8_ARRAY_MESSAGE(expected_pads, out, sizeof expected_pads,
+                                       "signal 3 = GPIO2's pad (cout[0] of 41 = 1), signal 7 = GPIO0's pad (1, released)");
+
+  const uint8_t past[] = {1, 8, 0};
+  TEST_ASSERT_EQUAL_MESSAGE(kBadArgument, watch_reply(f, 0, pins, count, io, past, sizeof past, out, length, p),
+                            "signal 8 is past the 3 ports, 0 watches and 5 pins");
   const uint8_t short_request[] = {2, 0, 0};
-  TEST_ASSERT_EQUAL_MESSAGE(kBadLength, watch_reply(f, 0, short_request, sizeof short_request, out, length, p),
+  TEST_ASSERT_EQUAL_MESSAGE(kBadLength, watch_reply(f, 0, pins, count, io, short_request, sizeof short_request, out, length, p),
                             "n = 2 with one signal is the wrong length");
   uint8_t many[1 + 2 * 35] = {35};
   p = FpgaProblemRecord{};
-  s = watch_reply(f, 0, many, sizeof many, out, length, p);
+  s = watch_reply(f, 0, pins, count, io, many, sizeof many, out, length, p);
   snprintf(message, sizeof message, "35 one-word signals: status %u problem %u expected %u got %u; expected %u, 13, 250, 254",
            s, p.problem, unsigned(p.expected), unsigned(p.got), kBadArgument);
   TEST_ASSERT_TRUE_MESSAGE(s == kBadArgument && p.problem == kProblemWatchTooLong && p.expected == 250 && p.got == 254, message);

@@ -53,7 +53,8 @@ public static class Program
           kmila-board fpga stop|status|erase (--port P | --board B) [--kbit F.kbit]
                                                                 detenerla (sus pines a entrada), su estado, o borrar el .kbit
           kmila-board fpga watch (--port P | --board B) --kbit F.kbit [--signal S,…] [--count N] [--every MS]
-                                                                los valores del diseño en la placa (variante debug)
+                                                                los valores del diseño en la placa (variante debug): sus
+                                                                puertos y watches, y GPIOn, el pad de uno de sus pines
           kmila-board fpga autorun (--port P | --board B) (--off | --hz F … como run)
                                                                 correr o no el .kbit al encender la placa
 

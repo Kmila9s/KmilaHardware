@@ -388,7 +388,11 @@ El `ACK` de la orden que falla según el problema:
 
 **Watches (solo debug):** `FPGA_WATCH` `n:u8, n × señal:u16` → `FPGA_WATCH_REPLY`
 `ciclos:u64, n:u8, n × (señal:u16, palabras:u8, palabras × u32)`.
-- `señal` numera los puertos (0…P−1) y después los watches (P…P+K−1), en el orden del `.kbit`.
+- `señal` numera los puertos (0…P−1), después los watches (P…P+K−1) y después los pines del `.kbit` (P+K…P+K+N−1),
+  en su orden.
+  - El valor de un pin es el nivel de su pad, como lo lee la placa: una palabra con el bit 0, 1 = alto, sin la
+    polaridad del pin.
+  - Con él se ve el cableado de punta a punta: por ejemplo, que el LED de la placa sigue la salida del diseño.
 - Todos los valores son del mismo instante, entre dos ciclos.
 - En la variante raw, `NOT_SUPPORTED`; sin un diseño abierto desde el arranque o la última carga, `FPGA_EMPTY`.
 

@@ -154,10 +154,12 @@ class FpgaRunner {
 };
 
 // FPGA_WATCH: the reply body (cycles, n, then each signal with its words) for `request` (n, then n × signal u16) into
-// out[kMaxBody]. kOk with its length; kBadLength for a request of the wrong length; kBadArgument for a signal past the
-// design's ports and watches; kBadArgument with problem 13 when the answer would not fit in a frame.
-AckStatus watch_reply(const kvfpga* f, uint64_t cycles, const uint8_t* request, size_t request_length, uint8_t* out,
-                      size_t& out_length, FpgaProblemRecord& p);
+// out[kMaxBody]. A signal numbers the design's ports, then its watches, then the .kbit's pins (`pins`): a pin's value is
+// its pad's level as `io` reads it (one word, bit 0; 1 = high, before any polarity). kOk with its length; kBadLength for
+// a request of the wrong length; kBadArgument for a signal past them all; kBadArgument with problem 13 when the answer
+// would not fit in a frame.
+AckStatus watch_reply(const kvfpga* f, uint64_t cycles, const FpgaPin* pins, size_t pin_count, FpgaPinIo& io,
+                      const uint8_t* request, size_t request_length, uint8_t* out, size_t& out_length, FpgaProblemRecord& p);
 
 // What FPGA_STATUS_REPLY says (kFpgaStatusBody bytes, «FPGA en la placa»).
 struct FpgaStatusInfo {

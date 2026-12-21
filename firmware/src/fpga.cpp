@@ -463,7 +463,7 @@ void watch_order(const Frame& f) {
   AckStatus s;
   {
     Locked l;  // the values of one instant, between two cycles
-    s = watch_reply(design, ran ? runner.cycles() : 0, f.body, f.body_len, body, length, p);
+    s = watch_reply(design, ran ? runner.cycles() : 0, pins, pin_count, pads, f.body, f.body_len, body, length, p);
   }
   if (s != kOk) return finish(f.seq, s, p);
   send(kFpgaWatchReply, f.seq, body, uint8_t(length));

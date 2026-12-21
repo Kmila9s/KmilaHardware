@@ -52,19 +52,23 @@ public class FpgaBoardLinkTests
             $"BOOT's flags in the .kbit are {flags}; expected 3 (bit 0 active low, bit 1 pull-up), and the core opened the image.");
     }
 
-    // The firmware's tests (firmware/test/test_fpga) run this .kbit: the PC's compiler and linker, read by the board's code.
-    [Fact]
-    public void The_board_kbit_the_firmware_tests_run_is_current()
+    // The .kbit files the board's tests run: firmware/test/test_fpga (the counter) and the HIL tests on the real board
+    // (Esp32FpgaHardwareTests: the counter and the LFSR). The PC's compiler and linker, read by the board's code.
+    [Theory]
+    [InlineData("counter8-esp32.kbit", "003-counter-8bit", "counter", "counter8-fpga-esp32.json")]
+    [InlineData("lfsr8-esp32.kbit", "139-lfsr-through-fn", "lfsr_fn", "lfsr8-fpga-esp32.json")]
+    public void The_board_kbits_the_board_tests_run_are_current(string kbit, string bench, string top, string map)
     {
-        string committed = Path.Combine(Dir("conformance"), "kvfpga", "board", "counter8-esp32.kbit");
-        var b = Counter();
-        var problems = BoardLink.Apply(b, PinMap.Load(Path.Combine(Dir("maps"), "counter8-fpga-esp32.json")), Esp32);
+        string committed = Path.Combine(Dir("conformance"), "kvfpga", "board", kbit);
+        string netlist = Path.Combine(Dir("conformance"), "kvfpga", "bench", bench + ".json.gz");
+        var b = BitstreamCompiler.Compile(new YosysJsonSource(FpgaFiles.ReadText(netlist), netlist).Read(top)).Bitstream;
+        var problems = BoardLink.Apply(b, PinMap.Load(Path.Combine(Dir("maps"), map)), Esp32);
         byte[] now = b.ToBytes();
         Assert.True(problems.Count == 0 && File.Exists(committed) && File.ReadAllBytes(committed).AsSpan().SequenceEqual(now),
-            $"conformance/kvfpga/board/counter8-esp32.kbit is not what the compiler makes now ({now.Length} bytes; problems: " +
+            $"conformance/kvfpga/board/{kbit} is not what the compiler makes now ({now.Length} bytes; problems: " +
             $"{string.Join(" | ", problems)}). Rebuild it with 'kmila-board fpga build --netlist conformance/kvfpga/bench/" +
-            "003-counter-8bit.json.gz --top counter --map maps/counter8-fpga-esp32.json --out conformance/kvfpga/board/counter8-esp32.kbit' " +
-            "and run the firmware's test_fpga.");
+            $"{bench}.json.gz --top {top} --map maps/{map} --out conformance/kvfpga/board/{kbit}', then run the firmware's " +
+            "test_fpga and the board's tests.");
     }
 
     [Fact]

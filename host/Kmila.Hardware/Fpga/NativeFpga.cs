@@ -40,8 +40,21 @@ public sealed class NativeFpga : IDisposable
 
     public IReadOnlyList<FpgaSignal> Watches { get; }
 
-    /// <summary>The board pins of the image (a .kbit built for a board with <c>fpga build --map</c>; 0 otherwise).</summary>
-    public int PinCount => (int)Native.kvfpga_pin_count(Live());
+    /// <summary>The board pins of the image (a .kbit built for a board with <c>fpga build --map</c>; none otherwise).</summary>
+    public IReadOnlyList<FpgaPin> Pins
+    {
+        get
+        {
+            var list = new List<FpgaPin>();
+            for (uint i = 0, n = Native.kvfpga_pin_count(Live()); i < n; i++)
+            {
+                Native.kvfpga_pin(_handle, i, out var p);
+                list.Add(new FpgaPin((int)p.Port, (int)p.Bit, (int)p.Gpio, (p.Flags & 1) != 0,
+                    (p.Flags & 2) != 0 ? Boards.Pull.Up : (p.Flags & 4) != 0 ? Boards.Pull.Down : Boards.Pull.None));
+            }
+            return list;
+        }
+    }
 
     /// <summary>Opens <paramref name="image"/> (<paramref name="origin"/> names it in errors), at its initial state.</summary>
     public static NativeFpga Open(byte[] image, string origin)
@@ -208,6 +221,12 @@ public sealed class NativeFpga : IDisposable
         }
 
         [StructLayout(LayoutKind.Sequential)]
+        public struct PinInfo
+        {
+            public uint Port, Bit, Gpio, Flags;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
         public struct SignalInfo
         {
             public uint Vector, Direction, Width, NameLen;
@@ -222,6 +241,7 @@ public sealed class NativeFpga : IDisposable
         [DllImport(Library)] public static extern uint kvfpga_watch_count(IntPtr f);
         [DllImport(Library)] public static extern int kvfpga_watch(IntPtr f, uint index, out SignalInfo info);
         [DllImport(Library)] public static extern uint kvfpga_pin_count(IntPtr f);
+        [DllImport(Library)] public static extern int kvfpga_pin(IntPtr f, uint index, out PinInfo info);
         [DllImport(Library)] public static extern int kvfpga_set_input(IntPtr f, uint port, uint[] words, uint wordCount, ref Error error);
         [DllImport(Library)] public static extern int kvfpga_settle(IntPtr f, ref Error error);
         [DllImport(Library)] public static extern int kvfpga_power_up(IntPtr f, ref Error error);
