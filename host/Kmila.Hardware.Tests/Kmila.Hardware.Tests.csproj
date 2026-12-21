@@ -19,6 +19,7 @@
     <None Include="../../conformance/kvfpga/board/*" LinkBase="conformance/kvfpga/board" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../boards/*.json" LinkBase="boards" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../maps/*.json" LinkBase="maps" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../hdl/kmila_hw/*" LinkBase="hdl/kmila_hw" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../firmware/include/*.h" LinkBase="firmware" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../designs/*.vhdl" LinkBase="designs" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

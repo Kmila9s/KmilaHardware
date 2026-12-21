@@ -9,8 +9,6 @@ public sealed record BlockPort(string Name, BlockPortDirection Direction, int Wi
     /// <summary>The width with these generics: <see cref="WidthGeneric"/>'s value when it has one.</summary>
     public int WidthWith(IReadOnlyDictionary<string, long> generics) =>
         WidthGeneric is null ? Width : (int)generics[WidthGeneric];
-
-    public string WidthText => WidthGeneric ?? Width.ToString(System.Globalization.CultureInfo.InvariantCulture);
 }
 
 /// <summary>A block's generic: a whole number within [<see cref="Min"/>, <see cref="Max"/>], or a text of at most <see cref="Max"/> bytes.</summary>

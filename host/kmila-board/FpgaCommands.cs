@@ -19,9 +19,10 @@ internal static class FpgaCommands
     {
         "build" => Build(o),
         "sim" => Sim(o),
+        "library" => Library(o),
         _ when FpgaBoardCommands.Names.Contains(sub) => await FpgaBoardCommands.RunAsync(sub!, o, ct),
-        null => throw new UsageException($"fpga needs what to do: build, sim, {string.Join(", ", FpgaBoardCommands.Names)}."),
-        _ => throw new UsageException($"unknown fpga command '{sub}' (build, sim, {string.Join(", ", FpgaBoardCommands.Names)})."),
+        null => throw new UsageException($"fpga needs what to do: build, sim, library, {string.Join(", ", FpgaBoardCommands.Names)}."),
+        _ => throw new UsageException($"unknown fpga command '{sub}' (build, sim, library, {string.Join(", ", FpgaBoardCommands.Names)})."),
     };
 
     private static int Build(Options o)
@@ -47,6 +48,20 @@ internal static class FpgaCommands
         Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
             $"{output}: {image.Length} bytes, {netlist.Top}: {b.Ports.Count} ports, {b.Registers.Count} registers, " +
             $"{b.Memories.Count} memories, {b.Code.Count} instructions, {b.Watches.Count} watches{board}"));
+        return 0;
+    }
+
+    /// <summary>Writes the board's blocks library, kmila_hw (VHDL package and yosys's Verilog stubs), into --out.</summary>
+    private static int Library(Options o)
+    {
+        string folder = o.Require("--out");
+        Directory.CreateDirectory(folder);
+        foreach (var (name, text) in new[] { (HardBlockSources.VhdlFile, HardBlockSources.Vhdl), (HardBlockSources.VerilogFile, HardBlockSources.Verilog) })
+        {
+            string path = Path.Combine(folder, name);
+            File.WriteAllText(path, text);
+            Console.WriteLine($"{path}: {string.Join(", ", HardBlocks.All.Select(b => b.Type))}");
+        }
         return 0;
     }
 

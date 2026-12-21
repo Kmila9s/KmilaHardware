@@ -39,6 +39,8 @@ public static class Program
                                                                 compila la red de yosys a un «bitstream Kmila»; con
                                                                 --map, para la placa del mapa (sus pines; LED y BOOT
                                                                 por nombre)
+          kmila-board fpga library --out DIR                    escribe la librería de bloques de la placa, kmila_hw
+                                                                (paquete VHDL y stubs Verilog; docs/BLOQUES.md)
           kmila-board fpga sim (--kbit F.kbit | --netlist F.json[.gz] [--top T]) --trace T.trace[.gz]
                                                                 la FPGA virtual con las entradas del testbench, contra GHDL
           kmila-board fpga sim (--kbit F.kbit | --netlist F.json[.gz] [--top T]) [--cycles N] [--clock C]

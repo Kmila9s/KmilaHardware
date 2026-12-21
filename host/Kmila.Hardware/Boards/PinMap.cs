@@ -163,6 +163,9 @@ public sealed record DisplayWidgetConfig
     public bool Persistence { get; init; } = true;
 }
 
+/// <summary>A board block of the design (HW-E6): its instance and its type in <see cref="Fpga.HardBlocks"/>.</summary>
+public sealed record DesignBlock(string Name, string Type);
+
 /// <summary>A map file (maps/*.json): which board, and the bindings.</summary>
 public sealed record PinMap
 {
@@ -172,6 +175,12 @@ public sealed record PinMap
     public MapClock? Clock { get; init; }
     /// <summary>7-segment displays the board scans itself (docs/PROTOCOLO.md, «Displays»).</summary>
     public IReadOnlyList<MapDisplay> Displays { get; init; } = [];
+    /// <summary>
+    /// The pins of the design's board blocks, by instance and role (<c>"blocks": {"u_pwm": {"out": "LED"}}</c>; HW-E6,
+    /// docs/BLOQUES.md). Only the board's FPGA runs blocks; the bridge has none.
+    /// </summary>
+    public IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Blocks { get; init; } =
+        new Dictionary<string, IReadOnlyDictionary<string, string>>();
 
     /// <summary>The file it was read from (for messages).</summary>
     [JsonIgnore] public string Source { get; init; } = "<map>";
@@ -197,8 +206,8 @@ public sealed record PinMap
     /// Every reason this map cannot drive <paramref name="board"/> with <paramref name="ports"/>, one line each, naming
     /// the map file, the binding, the port, the pin and why (rule 25). Empty when the map is usable.
     /// </summary>
-    public IReadOnlyList<string> Validate(BoardModel board, IReadOnlyList<DesignPort> ports) =>
-        new PinMapValidator(this, board, ports).Problems();
+    public IReadOnlyList<string> Validate(BoardModel board, IReadOnlyList<DesignPort> ports, IReadOnlyList<DesignBlock>? blocks = null) =>
+        new PinMapValidator(this, board, ports, blocks ?? []).Problems();
 
     /// <summary>
     /// The map as it acts on <paramref name="board"/>: a binding that names an on-board part (LED, BOOT) takes the

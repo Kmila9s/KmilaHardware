@@ -1,3 +1,4 @@
+using Kmila.Hardware.Boards;
 using Kmila.Hardware.Fpga;
 using Kmila.Hardware.Fpga.Yosys;
 using Xunit;
@@ -63,6 +64,75 @@ public class FpgaBlockTests
         f.Settle();
         uint data = f.Read(f.Port("u_uart.tx_data"))[0], valid = f.Read(f.Port("u_uart.tx_valid"))[0], eco = f.Read(f.Port("eco"))[0];
         Assert.True(data == 0x4B && valid == 1 && eco == 1, $"rx 0x4B valid: expected tx_data 0x4B, tx_valid 1, eco 1; got 0x{data:X2}, {valid}, {eco}.");
+    }
+
+    [Fact]
+    public void An_open_output_of_a_block_is_left_unread()
+    {
+        // GHDL writes `rx_overrun => open` as a connection of no bits.
+        var k = Compile(LoopCell.Replace("\"rx_overrun\": [20]", "\"rx_overrun\": []", StringComparison.Ordinal)).Bitstream;
+        Assert.True(k.Blocks.Count == 1 && k.Ports.Any(p => p.Name == "u_uart.rx_overrun"),
+            $"the block keeps all its ports, rx_overrun included: {string.Join(", ", k.Ports.Select(p => p.Name))}.");
+    }
+
+    private static readonly BoardModel Esp32 = BoardCatalog.Load(Path.Combine(AppContext.BaseDirectory, "boards")).Get("esp32-devkitc");
+
+    private static PinMap MapWith(Dictionary<string, string> uart, params PinBinding[] bindings) => new()
+    {
+        Board = "esp32-devkitc",
+        Bindings = bindings,
+        Blocks = new Dictionary<string, IReadOnlyDictionary<string, string>> { ["u_uart"] = uart },
+        Source = "eco.json",
+    };
+
+    [Fact]
+    public void The_maps_block_pins_become_the_blocks_pin_parameters_and_a_uart_may_loop_on_one_pin()
+    {
+        var k = Compile(LoopCell).Bitstream;
+        var problems = BoardLink.Apply(k, MapWith(new() { ["tx"] = "GPIO4", ["rx"] = "GPIO4" }), Esp32);
+        Assert.True(problems.Count == 0, $"tx and rx of a UART on one pin is its loopback: {string.Join(" | ", problems)}");
+        using var f = NativeFpga.Open(k.ToBytes(), "eco.kbit");
+        var block = Assert.Single(f.Blocks);
+        Assert.True(block.Params.Select(p => p.ToString()).SequenceEqual(["BAUD=115200", "clk=0", "tx=GPIO4", "rx=GPIO4"]),
+            $"the generics, the clock, then the pins in the library's order: got {string.Join(", ", block.Params)}.");
+        Assert.Empty(f.Pins);  // a block's pins are its own, not the ports' pin section
+    }
+
+    [Fact]
+    public void A_block_pin_the_map_misses_names_or_takes_twice_is_refused_naming_it()
+    {
+        var k = Compile(LoopCell).Bitstream;
+        var missing = BoardLink.Apply(k, MapWith(new() { ["tx"] = "GPIO4" }), Esp32);
+        Assert.True(missing.Any(p => p.Contains("blocks: u_uart (kmila_uart): its pin 'rx' is missing", StringComparison.Ordinal)),
+            $"rx missing: {string.Join(" | ", missing)}");
+        var unknown = BoardLink.Apply(k, MapWith(new() { ["tx"] = "GPIO4", ["rx"] = "GPIO5", ["cts"] = "GPIO18" }), Esp32);
+        Assert.True(unknown.Any(p => p.Contains("kmila_uart has no pin 'cts'; its pins are tx, rx.", StringComparison.Ordinal)),
+            $"a role the block does not have: {string.Join(" | ", unknown)}");
+        var taken = BoardLink.Apply(k, MapWith(new() { ["tx"] = "GPIO4", ["rx"] = "GPIO5" },
+            new PinBinding { Port = "eco", Pin = "GPIO5", Dir = BindingDirection.Out }), Esp32);
+        Assert.True(taken.Any(p => p.Contains("pin GPIO5 is already used by binding #1", StringComparison.Ordinal)),
+            $"a pin a binding has: {string.Join(" | ", taken)}");
+        var other = BoardLink.Apply(k, MapWith(new() { ["tx"] = "GPIO4", ["rx"] = "GPIO5" }) with
+        {
+            Blocks = new Dictionary<string, IReadOnlyDictionary<string, string>>
+            {
+                ["u_uart"] = new Dictionary<string, string> { ["tx"] = "GPIO4", ["rx"] = "GPIO5" },
+                ["u_pwm"] = new Dictionary<string, string> { ["out"] = "LED" },
+            },
+        }, Esp32);
+        Assert.True(other.Any(p => p.Contains("the design has no block 'u_pwm'; its blocks are u_uart.", StringComparison.Ordinal)),
+            $"a block the design does not have: {string.Join(" | ", other)}");
+    }
+
+    [Theory]
+    [InlineData(HardBlockSources.VhdlFile)]
+    [InlineData(HardBlockSources.VerilogFile)]
+    public void The_library_in_hdl_kmila_hw_is_what_the_catalogue_writes(string file)
+    {
+        string committed = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "hdl", "kmila_hw", file));
+        string now = file == HardBlockSources.VhdlFile ? HardBlockSources.Vhdl : HardBlockSources.Verilog;
+        Assert.True(committed == now, $"hdl/kmila_hw/{file} is not what HardBlocks describes now ({committed.Length} vs {now.Length} " +
+                                      "characters): write it again with 'kmila-board fpga library --out hdl/kmila_hw' and review the difference.");
     }
 
     [Fact]

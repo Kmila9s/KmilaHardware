@@ -1,11 +1,13 @@
+using Kmila.Hardware.Fpga;
+
 namespace Kmila.Hardware.Boards;
 
 /// <summary>
 /// Every reason a <see cref="PinMap"/> cannot drive a board with a design, one line each, naming the map file, the
-/// section (binding, clock, display), the port, the pin and why (rule 25). A board pin has one owner: a binding, the
-/// clock (its pin or its echo) or a display.
+/// section (binding, clock, display, block), the port, the pin and why (rule 25). A board pin has one owner: a binding,
+/// the clock (its pin or its echo), a display or a block (a UART's tx and rx may share one: a loopback).
 /// </summary>
-internal sealed class PinMapValidator(PinMap map, BoardModel board, IReadOnlyList<DesignPort> ports)
+internal sealed class PinMapValidator(PinMap map, BoardModel board, IReadOnlyList<DesignPort> ports, IReadOnlyList<DesignBlock> blocks)
 {
     /// <summary>The shortest time a digit may be on: the firmware refuses a faster scan (docs/PROTOCOLO.md, DISPLAY_CONFIG).</summary>
     public const int MinDisplaySlotMicros = 100;
@@ -25,7 +27,47 @@ internal sealed class PinMapValidator(PinMap map, BoardModel board, IReadOnlyLis
             CheckClock(clock);
         for (int i = 0; i < map.Displays.Count; i++)
             CheckDisplay(map.Displays[i], i + 1);
+        CheckBlocks();
         return _problems;
+    }
+
+    /// <summary>Each block of the design has a usable pin for each of its roles, and the map names no other block or role.</summary>
+    private void CheckBlocks()
+    {
+        foreach (var name in map.Blocks.Keys.Where(k => !blocks.Any(b => string.Equals(b.Name, k, StringComparison.OrdinalIgnoreCase))))
+            _problems.Add($"{map.Source}: blocks: the design has no block '{name}'; " +
+                          (blocks.Count == 0 ? "it has none (only the board's FPGA runs blocks: kmila-board fpga build --map)." : $"its blocks are {string.Join(", ", blocks.Select(b => b.Name))}."));
+        foreach (var b in blocks)
+        {
+            var block = HardBlocks.Find(b.Type);
+            if (block is null) continue;  // the compiler refused it already
+            var given = map.Blocks.FirstOrDefault(kv => string.Equals(kv.Key, b.Name, StringComparison.OrdinalIgnoreCase)).Value
+                        ?? new Dictionary<string, string>();
+            string at = $"{map.Source}: blocks: {b.Name} ({b.Type})";
+            foreach (var role in given.Keys.Where(r => block.Pins.All(p => !string.Equals(p.Role, r, StringComparison.OrdinalIgnoreCase))))
+                _problems.Add($"{at}: {b.Type} has no pin '{role}'; its pins are " +
+                              (block.Pins.Count == 0 ? "none (it uses the radio)." : $"{string.Join(", ", block.Pins.Select(p => p.Role))}."));
+            string? shared = null;
+            foreach (var role in block.Pins)
+            {
+                string? name = given.FirstOrDefault(kv => string.Equals(kv.Key, role.Role, StringComparison.OrdinalIgnoreCase)).Value;
+                if (name is null)
+                {
+                    _problems.Add($"{at}: its pin '{role.Role}' is missing: add \"{role.Role}\": \"GPIOn\" (or a part, like LED) to \"blocks\".\"{b.Name}\".");
+                    continue;
+                }
+                if (BoardPinFor($"{at}: {role.Role} ({name})", name) is not { } pin)
+                    continue;
+                var need = role.Output ? PinCapability.Out : PinCapability.In;
+                if (!pin.Can(need))
+                    _problems.Add($"{at}: {role.Role} uses pin {pin.Name} of {board.Name}, which cannot be an {(role.Output ? "output" : "input")} ({DescribeCaps(pin)}).");
+                // A UART's tx and rx on one pin: the loopback the board's tests use.
+                if (shared is not null && string.Equals(shared, pin.Name, StringComparison.OrdinalIgnoreCase) && b.Type == "kmila_uart")
+                    continue;
+                shared = pin.Name;
+                Claim(at, pin, $"block {b.Name} ({role.Role})");
+            }
+        }
     }
 
     private void CheckBindings()

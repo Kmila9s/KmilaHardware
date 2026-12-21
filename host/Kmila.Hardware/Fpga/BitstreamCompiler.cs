@@ -130,14 +130,17 @@ internal sealed class Compilation(Netlist n, FpgaCompileOptions options)
         return values;
     }
 
-    /// <summary>A port's connection with the width the block's generics give it; null when it is left open.</summary>
+    /// <summary>
+    /// A port's connection with the width the block's generics give it; null when it is left open (no connection, or
+    /// none of its bits: GHDL writes an <c>open</c> output so).
+    /// </summary>
     private IReadOnlyList<NetBit>? Connection(NetCell c, HardBlock block, BlockPort port, IReadOnlyDictionary<string, long> generics)
     {
-        if (!c.Connections.TryGetValue(port.Name, out var bits)) return null;
+        if (!c.Connections.TryGetValue(port.Name, out var bits) || bits.Count == 0) return null;
         int width = port.WidthWith(generics);
         if (bits.Count != width)
-            throw new FpgaCompileException($"{n.Origin}: {c.Where}: port {port.Name} has {bits.Count} bits; {block.Type} gives it {width} " +
-                                           $"({port.WidthText}, docs/BLOQUES.md).");
+            throw new FpgaCompileException($"{n.Origin}: {c.Where}: port {port.Name} has {bits.Count} bits; {block.Type} gives it {width}" +
+                                           $"{(port.WidthGeneric is { } g ? $" ({g} = {width})" : "")} (docs/BLOQUES.md).");
         return bits;
     }
 
