@@ -146,6 +146,31 @@ public class Esp32FpgaHardwareTests(ITestOutputHelper output)
 
     private static uint Value(FpgaWatchReply reply, int k) => reply.Values[k].Words[0];
 
+    // When the board went silent over Wi-Fi: what it says over USB (how long it has been up and why it last restarted,
+    // from the hello's LOG, and its Wi-Fi state), to tell a restart from a lost network. Never the network's name.
+    private static async Task<string> SeenOverUsbAsync(string? port)
+    {
+        if (port is null) return "(no USB port to ask the board why.)";
+        try
+        {
+            using var serial = SerialLink.OpenPort(port);
+            serial.RtsEnable = false;
+            serial.DtrEnable = false;
+            await using var session = new BoardSession(serial.BaseStream, port);
+            var logs = new ConcurrentQueue<string>();
+            session.Log += l => logs.Enqueue(l.Text);
+            await session.HelloAsync(Step);
+            var wifi = await session.WifiStatusAsync(Step);
+            await Task.Delay(300);  // the hello's LOG follows its reply
+            return $"Over USB the board says: {string.Join(" | ", logs)}; Wi-Fi {wifi.State} (reason {wifi.Reason}, " +
+                   $"IDF reason {wifi.IdfReason}, RSSI {wifi.Rssi} dBm, channel {wifi.Channel}).";
+        }
+        catch (Exception ex) when (ex is BoardException or IOException or UnauthorizedAccessException)
+        {
+            return $"(asking the board over USB failed too: {ex.Message})";
+        }
+    }
+
     [Esp32HardwareFact]
     public async Task Test1_a_loaded_counter_runs_on_the_board_timer_and_its_watches_show_each_cycle()
     {
@@ -344,23 +369,34 @@ public class Esp32FpgaHardwareTests(ITestOutputHelper output)
         await using var bench = await WifiBench.OpenAsync();
         await using var board = await bench.ConnectAsync();
         var session = board.Session;
-        await session.FpgaEraseAsync(WifiBench.Step);
+        var steps = new List<string>();
+        var watch = Stopwatch.StartNew();
+        async Task Step(string what, Func<Task> order)
+        {
+            steps.Add($"{what} at {watch.ElapsedMilliseconds} ms");
+            await order();
+        }
+
+        byte[] image = File.ReadAllBytes(Lfsr);
+        FpgaBoardStatus? status = null;
+        FpgaWatchReply? reply = null;
         try
         {
-            byte[] image = File.ReadAllBytes(Lfsr);
-            var watch = Stopwatch.StartNew();
-            await session.FpgaLoadAsync(image, null, WifiBench.Step);
-            output.WriteLine($"{image.Length} bytes over {board.Link.Where} in {watch.ElapsedMilliseconds} ms");
-            await session.FpgaRunAsync(new FpgaRunSettings(FpgaRunMode.Fastest, Port(Lfsr, "clk"), 0, 1000), WifiBench.Step);
-            var status = await WaitForState(session, FpgaBoardState.Stopped, "the LFSR's 1000 cycles to end over Wi-Fi");
-            var reply = await session.FpgaWatchAsync([Port(Lfsr, "q")], WifiBench.Step);
-            string onBoard = FpgaBits.ToText(reply.Values[0].Words, 8), pc = LfsrOnThePc(1000);
-            Assert.True(status.Crc32 == Crc32.Compute(image) && status.Cycles == 1000 && onBoard == pc,
-                $"over Wi-Fi: CRC32 {status.Crc32:x8} (expected {Crc32.Compute(image):x8}), {status.Cycles} cycles, q {onBoard}; the PC's core gives {pc}.");
+            await Step("erase", () => session.FpgaEraseAsync(WifiBench.Step));
+            await Step("load", () => session.FpgaLoadAsync(image, null, WifiBench.Step));
+            await Step("run", () => session.FpgaRunAsync(new FpgaRunSettings(FpgaRunMode.Fastest, Port(Lfsr, "clk"), 0, 1000), WifiBench.Step));
+            await Step("wait", async () => status = await WaitForState(session, FpgaBoardState.Stopped, "the LFSR's 1000 cycles to end over Wi-Fi"));
+            await Step("watch", async () => reply = await session.FpgaWatchAsync([Port(Lfsr, "q")], WifiBench.Step));
+            await Step("erase", () => session.FpgaEraseAsync(WifiBench.Step));
         }
-        finally
+        catch (BoardException ex)
         {
-            await session.FpgaEraseAsync(WifiBench.Step);
+            throw new BoardException($"over Wi-Fi ({board.Link.Where}), step «{steps[^1]}» failed after: {string.Join(", ", steps)}. {ex.Message} " +
+                                     await SeenOverUsbAsync(bench.UsbPort), ex);
         }
+        output.WriteLine($"over Wi-Fi: {string.Join(", ", steps)}");
+        string onBoard = FpgaBits.ToText(reply!.Values[0].Words, 8), pc = LfsrOnThePc(1000);
+        Assert.True(status!.Crc32 == Crc32.Compute(image) && status.Cycles == 1000 && onBoard == pc,
+            $"over Wi-Fi: CRC32 {status.Crc32:x8} (expected {Crc32.Compute(image):x8}), {status.Cycles} cycles, q {onBoard}; the PC's core gives {pc}.");
     }
 }

@@ -6,6 +6,7 @@
 // no watchers).
 #include "bridge.h"
 
+#include <Preferences.h>
 #include <esp_system.h>
 
 namespace bridge {
@@ -15,7 +16,32 @@ SessionGate gate;
 
 namespace {
 
-const char* restart_reason();
+const char* restart_reason(esp_reset_reason_t why);
+
+// Restarts nobody asked for (a crash, a watchdog, a brownout), counted in the NVS at the next start with the last one's
+// cause: the hello's LOG says them, so a board that went silent for a few seconds tells a restart from a lost network,
+// even after a later restart by EN (which on the ESP32 is a power-on and clears the RTC memory).
+uint32_t crashes = 0;
+esp_reset_reason_t last_crash = ESP_RST_UNKNOWN;
+
+bool unexpected(esp_reset_reason_t why) {
+  return why == ESP_RST_PANIC || why == ESP_RST_INT_WDT || why == ESP_RST_TASK_WDT || why == ESP_RST_WDT ||
+         why == ESP_RST_BROWNOUT;
+}
+
+void count_crash() {
+  Preferences nvs;
+  if (!nvs.begin("kmila", false)) return;  // wifi_begin says so in its LOG: the NVS keeps nothing then
+  crashes = nvs.isKey("crashes") ? nvs.getUInt("crashes", 0) : 0;
+  last_crash = nvs.isKey("crash_why") ? esp_reset_reason_t(nvs.getUChar("crash_why", 0)) : ESP_RST_UNKNOWN;
+  if (unexpected(esp_reset_reason())) {
+    crashes++;
+    last_crash = esp_reset_reason();
+    nvs.putUInt("crashes", crashes);
+    nvs.putUChar("crash_why", uint8_t(last_crash));
+  }
+  nvs.end();
+}
 
 #if KMILA_VARIANT_DEBUG
 constexpr uint32_t kStatsEveryMs = 5000;
@@ -63,15 +89,17 @@ void hello(Link link, const Frame& f) {
   send(kHelloReply, f.seq, body, uint8_t(n));
   // Over USB the hello opens the session; over TCP only AUTH does.
   if (link == kUsb && !(state & kLinkBusy)) gate.take(kUsb, millis());
-  DEBUG_LOG(1, "hello on %s: protocol v%u from host%s; up %lu s, last restart: %s", link == kUsb ? "USB" : "TCP",
-            f.body_len ? f.body[0] : 0, state & kLinkBusy ? " (busy: another link has the session)" : "",
-            (unsigned long)(millis() / 1000), restart_reason());
+  DEBUG_LOG(1, "hello on %s: protocol v%u from host%s; up %lu s, last restart: %s; restarts nobody asked for: %lu%s%s",
+            link == kUsb ? "USB" : "TCP", f.body_len ? f.body[0] : 0,
+            state & kLinkBusy ? " (busy: another link has the session)" : "", (unsigned long)(millis() / 1000),
+            restart_reason(esp_reset_reason()), (unsigned long)crashes, crashes ? ", the last by " : "",
+            crashes ? restart_reason(last_crash) : "");
 }
 
-// Why the chip last started, for the hello's LOG: a restart nobody asked for (a crash, a watchdog, a brownout) shows
-// up here the next time a PC says hello.
-[[maybe_unused]] const char* restart_reason() {
-  switch (esp_reset_reason()) {
+// Why the chip started, for the hello's LOG: a restart nobody asked for (a crash, a watchdog, a brownout) shows up
+// here the next time a PC says hello.
+[[maybe_unused]] const char* restart_reason(esp_reset_reason_t why) {
+  switch (why) {
     case ESP_RST_POWERON: return "power on";
     case ESP_RST_EXT: return "the reset pin (EN)";
     case ESP_RST_SW: return "the firmware asked for it";
@@ -182,6 +210,7 @@ void handle(Link link, const Frame& f) {
 using namespace bridge;
 
 void setup() {
+  count_crash();
   io_begin();
   links_begin();
   fpga_begin();  // after the links: a failed autorun may log

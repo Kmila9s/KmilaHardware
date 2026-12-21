@@ -2,6 +2,7 @@ using System.Globalization;
 using Kmila.Hardware.Boards;
 using Kmila.Hardware.Bridge;
 using Kmila.Hardware.Fpga;
+using Kmila.Hardware.Protocol;
 using Kmila.Hardware.Secrets;
 using Kmila.Hardware.Transport;
 
@@ -57,6 +58,9 @@ public static class Program
                                                                 puertos y watches, y GPIOn, el pad de uno de sus pines
           kmila-board fpga autorun (--port P | --board B) (--off | --hz F … como run)
                                                                 correr o no el .kbit al encender la placa
+          kmila-board fpga speed (--port P | --board B) --kbit F.kbit [--clock C] [--seconds S] [--pings N]
+                                                                ciclos/s del .kbit guardado, lo más rápido (y lo detiene);
+                                                                con --pings, la ida y vuelta sin y con la FPGA corriendo
 
         --board: dónde está la placa. Un puerto serie (/dev/ttyUSB0, COM3), su nombre (kmila-a1b2c3 o
           kmila-a1b2c3.local, como lo muestran find y wifi status) o tcp:DIRECCIÓN[:PUERTO]. Por Wi-Fi la PC se
@@ -163,12 +167,16 @@ public static class Program
 
     private static async Task<int> HelloAsync(Options o, CancellationToken ct)
     {
-        await using var board = await o.ConnectAsync(ct);
+        var logs = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        await using var board = await o.ConnectAsync(ct, l => logs.Enqueue(l.Text));
         var hello = board.Hello;
         var rtt = await board.Session.PingAsync(o.Timeout ?? board.Session.Timeout, ct);
         Console.WriteLine($"placa {hello.BoardId}, firmware {hello.Firmware} ({hello.Variant.ToString().ToLowerInvariant()}), " +
                           $"protocolo v{hello.ProtocolVersion}, ida y vuelta {rtt.TotalMilliseconds:0.0} ms");
         Console.WriteLine($"enlace: {Describe(board.Link)}");
+        // The debug variant follows the hello with its LOG: how long it has been up and why it last restarted.
+        foreach (var line in logs)
+            Console.WriteLine($"la placa: {line}");
         return 0;
     }
 
@@ -354,13 +362,14 @@ internal sealed class Options
     }
 
     /// <summary>Opens the board of --board/--port for a run: negotiated USB, or Wi-Fi with this PC's key.</summary>
-    public Task<ConnectedBoard> ConnectAsync(CancellationToken ct) =>
+    public Task<ConnectedBoard> ConnectAsync(CancellationToken ct, Action<BoardLog>? onLog = null) =>
         BoardConnector.ConnectAsync(Address(), new ConnectOptions
         {
             Timeout = Timeout,
             ForcedBaud = Int("--baud"),
             Key = Flag("--key-stdin") ? WifiCommands.ReadKeyFromStdin() : null,
             Secrets = SecretStores.ForThisSystem(),
+            OnLog = onLog,
         }, ct);
 
     /// <summary>--boards, else the repo's boards/ next to the tool or above the working directory.</summary>

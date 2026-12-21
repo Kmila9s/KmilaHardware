@@ -99,6 +99,27 @@ KMILA_HW_PORT=/dev/ttyUSB0 KMILA_HW_WIFI=kmila-945b14 KMILA_HW_AP_IFACE=wlan0 \
 - **Un saludo que llega dañado mientras la placa arranca** (después de un reinicio) es ruido del arranque, no un
   rechazo: la PC lo avisa y saluda otra vez.
 
+## La FPGA en la placa (HW-E5)
+- `Esp32FpgaHardwareTests` (en la misma colección `ESP32 board` y con el mismo comando de arriba) carga los `.kbit` de
+  `conformance/kvfpga/board/`: el contador de 8 bits y el LFSR de la bench, con sus bits bajos en el LED (GPIO2),
+  GPIO4, GPIO16 y GPIO17 y su reset en BOOT (`maps/counter8-fpga-esp32.json`, `maps/lfsr8-fpga-esp32.json`). Una
+  prueba de la PC falla si un `.kbit` ya no es lo que el compilador da hoy, y dice cómo rehacerlo.
+- Cubre:
+  - los watches ciclo a ciclo con el temporizador;
+  - 1, 7, 1 000 y 10 000 ciclos lo más rápido: el LFSR de la placa da lo mismo que el núcleo de la PC;
+  - BOOT por DTR (el reset asíncrono del contador, sin esperar flanco);
+  - el pad del LED y el de GPIO4 siguen los bits 0 y 1, leídos por la variante debug: que el LED encienda solo se ve a
+    simple vista;
+  - el arranque automático tras un reinicio por RTS, sin sesión;
+  - D-HW29: con BYE o con la PC callada, el diseño sigue corriendo con sus pines, y las órdenes de pines del puente
+    reciben `FPGA_RUNNING`;
+  - un `.kbit` dañado o más grande que la flash, con su causa, y el guardado no cambia;
+  - `FPGA_ERASE` regresa la placa al puente;
+  - la carga y la corrida por Wi-Fi firmado (con `KMILA_HW_WIFI`).
+- Cada prueba borra la FPGA al empezar y al terminar, para que las del puente encuentren la placa libre. Si una
+  corrida se interrumpe a la mitad, `kmila-board fpga erase --port /dev/ttyUSB0` la deja libre.
+- La velocidad en la placa se mide aparte (`tools/fpga-board-bench.sh`, `docs/MEDICIONES.md`).
+
 ## Lo que se mide aquí
 `tools/bench-all.sh` (HW0) espera a que la Pi esté en reposo (`MAX_LOAD`, `IDLE_WAIT`) y anota la carga de cada diseño.
 Los resultados están en `docs/MEDICIONES.md`. La Pi también corre runners de CI y contenedores: una medición con carga

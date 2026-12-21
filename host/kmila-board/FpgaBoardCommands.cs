@@ -14,7 +14,7 @@ namespace Kmila.Hardware.Cli;
 /// </summary>
 internal static class FpgaBoardCommands
 {
-    public static readonly string[] Names = ["load", "run", "stop", "status", "watch", "autorun", "erase"];
+    public static readonly string[] Names = ["load", "run", "stop", "status", "watch", "autorun", "speed", "erase"];
 
     public static async Task<int> RunAsync(string sub, Options o, CancellationToken ct)
     {
@@ -35,6 +35,7 @@ internal static class FpgaBoardCommands
             case "status": return await StatusAsync(session, o, timeout, ct);
             case "watch": return await WatchAsync(session, o, timeout, ct);
             case "autorun": return await AutorunAsync(session, o, timeout, ct);
+            case "speed": return await SpeedAsync(session, o, timeout, ct);
             default:
                 await session.FpgaEraseAsync(timeout, ct);
                 Console.WriteLine("la placa borró su .kbit y su arranque automático: vuelve a ser solo puente.");
@@ -102,6 +103,20 @@ internal static class FpgaBoardCommands
                 throw new UsageException("--free runs without a generated clock: it does not go with --clock or --cycles.");
             return new FpgaRunSettings(FpgaRunMode.Free, FpgaRunSettings.NoClock, 0, 0);
         }
+        byte port = await ClockPortAsync(session, o, o.Get("--clock") ?? (timerClock is null ? null : PinMap.SplitPort(timerClock.Port).Name), timeout, ct);
+        if (!o.Flag("--fastest"))
+        {
+            if (!double.TryParse(hz, NumberStyles.Float, CultureInfo.InvariantCulture, out double f) || f <= 0 || f * 1000 > uint.MaxValue)
+                throw new UsageException($"--hz expects a frequency in Hz greater than 0 (0.5, 2, 1000…), got '{hz}'.");
+            return new FpgaRunSettings(FpgaRunMode.Timer, port, (uint)Math.Round(f * 1000), cycles);
+        }
+        return new FpgaRunSettings(FpgaRunMode.Fastest, port, 0, cycles);
+    }
+
+    // The clock port's index in --kbit (by --clock's name, else the input named like a clock), once the board is seen to
+    // keep that very .kbit.
+    private static async Task<byte> ClockPortAsync(BoardSession session, Options o, string? clockName, TimeSpan timeout, CancellationToken ct)
+    {
         string path = o.Get("--kbit") ?? throw new UsageException(
             "missing --kbit: the .kbit the board keeps, to find the clock port by its name (--clock, else clk, clock…).");
         byte[] image = File.ReadAllBytes(path);
@@ -113,16 +128,58 @@ internal static class FpgaBoardCommands
             throw new BoardException($"the board keeps another .kbit ({status.Size} bytes, CRC32 {status.Crc32:x8}); {path} has CRC32 " +
                                      $"{crc:x8}: load it first (kmila-board fpga load --kbit {path}).");
         using var fpga = NativeFpga.Open(image, path);
-        string? clockName = o.Get("--clock") ?? (timerClock is null ? null : PinMap.SplitPort(timerClock.Port).Name);
         var clock = clockName is null ? FpgaCommands.DefaultClock(fpga) : FpgaCommands.Input(fpga, clockName, "--clock");
-        byte port = (byte)fpga.Ports.ToList().IndexOf(clock);
-        if (!o.Flag("--fastest"))
+        return (byte)fpga.Ports.ToList().IndexOf(clock);
+    }
+
+    // The stored .kbit as fast as the board runs it, for --seconds (2): its cycles per second between two status reads,
+    // then stopped. The rate includes the board's own pauses (the loop's turn on core 1 every slice). With --pings N,
+    // N PINGs before the run and N during it: what the FPGA costs the protocol's answers.
+    private static async Task<int> SpeedAsync(BoardSession session, Options o, TimeSpan timeout, CancellationToken ct)
+    {
+        int seconds = o.Int("--seconds") ?? 2, pings = o.Int("--pings") ?? 0;
+        if (seconds == 0) throw new UsageException("--seconds must be at least 1.");
+        byte port = await ClockPortAsync(session, o, o.Get("--clock"), timeout, ct);
+        string? idle = pings > 0 ? await PingsAsync(session, pings, timeout, ct) : null;
+        await session.FpgaRunAsync(new FpgaRunSettings(FpgaRunMode.Fastest, port, 0, 0), timeout, ct);
+        try
         {
-            if (!double.TryParse(hz, NumberStyles.Float, CultureInfo.InvariantCulture, out double f) || f <= 0 || f * 1000 > uint.MaxValue)
-                throw new UsageException($"--hz expects a frequency in Hz greater than 0 (0.5, 2, 1000…), got '{hz}'.");
-            return new FpgaRunSettings(FpgaRunMode.Timer, port, (uint)Math.Round(f * 1000), cycles);
+            await Task.Delay(200, ct);  // past the start
+            var first = await session.FpgaStatusAsync(timeout, ct);
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            await Task.Delay(TimeSpan.FromSeconds(seconds), ct);
+            var second = await session.FpgaStatusAsync(timeout, ct);
+            watch.Stop();
+            if (second.State != FpgaBoardState.Running)
+                throw new BoardException($"the design stopped on the board while it was measured: " +
+                                         Messages.DescribeFpgaProblem(second, NativeFpga.Describe));
+            ulong cycles = second.Cycles - first.Cycles;
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"{cycles / watch.Elapsed.TotalSeconds:0} ciclos/s lo más rápido en la placa ({cycles} ciclos en {watch.Elapsed.TotalSeconds:0.00} s; " +
+                $"arena de {second.ArenaBytes} bytes, {second.HeapFree} bytes libres)"));
+            if (pings > 0)
+            {
+                Console.WriteLine($"PING sin la FPGA corriendo: {idle}");
+                Console.WriteLine($"PING con la FPGA corriendo: {await PingsAsync(session, pings, timeout, ct)}");
+            }
+            return 0;
         }
-        return new FpgaRunSettings(FpgaRunMode.Fastest, port, 0, cycles);
+        finally
+        {
+            await session.FpgaStopAsync(timeout, CancellationToken.None);
+        }
+    }
+
+    // `count` PINGs one after another: their round trips as min, p50, p90, p99 and max in ms.
+    private static async Task<string> PingsAsync(BoardSession session, int count, TimeSpan timeout, CancellationToken ct)
+    {
+        var rtts = new double[count];
+        for (int i = 0; i < count; i++)
+            rtts[i] = (await session.PingAsync(timeout, ct)).TotalMilliseconds;
+        Array.Sort(rtts);
+        double At(double q) => rtts[Math.Min(count - 1, (int)(q * count))];
+        return string.Create(CultureInfo.InvariantCulture,
+            $"{count} pings: mín {rtts[0]:0.0} · p50 {At(0.5):0.0} · p90 {At(0.9):0.0} · p99 {At(0.99):0.0} · máx {rtts[^1]:0.0} ms");
     }
 
     private static async Task<int> StatusAsync(BoardSession session, Options o, TimeSpan timeout, CancellationToken ct)

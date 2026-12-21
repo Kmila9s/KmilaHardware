@@ -54,7 +54,9 @@ La variante se compila con `-DKMILA_VARIANT_DEBUG=1` o `-DKMILA_VARIANT_DEBUG=0`
 | Descubrimiento | `Discovery/MdnsBrowser` (lector mDNS propio, sin dependencias ni `nss-mdns`) |
 | Dónde se guarda la clave de la PC | `Secrets/`, elegido en un solo punto (`SecretStores.ForThisSystem()`) |
 | Patrones de 7 segmentos (hex/dec) | `SevenSegPatterns` de Kmila (reuso, sin copia) |
-| Núcleo de FPGA virtual (futuro) | `core/` en C/C++: firmware, librería nativa de Kmila y Wasm |
+| Núcleo de FPGA virtual | `core/` en C/C++ (`kvfpga`): el mismo código en el firmware (`lib_deps = symlink://../core`) y en la librería nativa de la PC (`NativeFpga`) |
+| La FPGA en la placa: carga por trozos, corrida, pines del `.kbit`, watches, estado, arranque automático | `firmware/lib/kmila_fpga` (lógica pura, con pruebas nativas); `firmware/src/fpga.cpp` solo pone la flash (LittleFS), la tarea del núcleo 1, el temporizador y los pads; en la PC, `BoardSession.Fpga` y `kmila-board fpga` |
+| Pines del `.kbit` (mapa → sección «Pines») | `Fpga/BoardLink` sobre `PinMap`, `PinMapValidator` y `BoardModel` (los mismos del puente) |
 
 ## Flujo de M-Puente
 ```
