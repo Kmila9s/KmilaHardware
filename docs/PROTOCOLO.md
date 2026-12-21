@@ -343,7 +343,7 @@ Si todo está bien, reemplaza el `.kbit` guardado; si no, el anterior sigue. Con
 heap_libre:u32, heap_bloque:u32, espacio:u32, problema:u8, esperado:u32, obtenido:u32, error_nucleo:7 × u32`.
 - **`estado`:** 0, vacía (sin `.kbit`); 1, detenida (con `.kbit`); 2, corriendo.
 - **`ciclos`:** los de la corrida actual o de la última.
-- **`corrida`:** los 10 bytes de `FPGA_RUN` de esa corrida.
+- **`corrida`:** los 10 bytes de `FPGA_RUN` de esa corrida; diez ceros si el diseño aún no ha corrido.
 - **`autorun`:** 0, apagado; 1, para este `.kbit`; 2, dado para otro `.kbit` (sin efecto).
 - **Memoria:**
   - `arena`: bytes del diseño abierto (0 si no hay);

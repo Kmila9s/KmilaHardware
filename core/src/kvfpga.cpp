@@ -859,6 +859,20 @@ int32_t kvfpga_watch(const kvfpga* f, uint32_t index, kvfpga_signal_info* info) 
   return fill_info(f, w.vector, 2, w.name_off, w.name_len, info);
 }
 
+uint32_t kvfpga_pin_count(const kvfpga* f) { return f->l.h->pins; }
+
+int32_t kvfpga_pin(const kvfpga* f, uint32_t index, kvfpga_pin_info* info) {
+  if (index >= f->l.h->pins) return KVFPGA_E_OPERAND;
+  const Pin& p = f->l.pins[index];
+  if (info) {
+    info->port = p.port;
+    info->bit = p.bit;
+    info->gpio = p.gpio;
+    info->flags = p.flags;
+  }
+  return KVFPGA_OK;
+}
+
 int32_t kvfpga_set_input(kvfpga* f, uint32_t port, const uint32_t* words, uint32_t word_count, kvfpga_error* error) {
   if (port >= f->l.h->ports)
     return fail(error, KVFPGA_E_PORT, KVFPGA_KIND_PORT, port, KVFPGA_FIELD_NONE, f->l.h->ports, port);

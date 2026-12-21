@@ -52,6 +52,21 @@ public class FpgaBoardLinkTests
             $"BOOT's flags in the .kbit are {flags}; expected 3 (bit 0 active low, bit 1 pull-up), and the core opened the image.");
     }
 
+    // The firmware's tests (firmware/test/test_fpga) run this .kbit: the PC's compiler and linker, read by the board's code.
+    [Fact]
+    public void The_board_kbit_the_firmware_tests_run_is_current()
+    {
+        string committed = Path.Combine(Dir("conformance"), "kvfpga", "board", "counter8-esp32.kbit");
+        var b = Counter();
+        var problems = BoardLink.Apply(b, PinMap.Load(Path.Combine(Dir("maps"), "counter8-fpga-esp32.json")), Esp32);
+        byte[] now = b.ToBytes();
+        Assert.True(problems.Count == 0 && File.Exists(committed) && File.ReadAllBytes(committed).AsSpan().SequenceEqual(now),
+            $"conformance/kvfpga/board/counter8-esp32.kbit is not what the compiler makes now ({now.Length} bytes; problems: " +
+            $"{string.Join(" | ", problems)}). Rebuild it with 'kmila-board fpga build --netlist conformance/kvfpga/bench/" +
+            "003-counter-8bit.json.gz --top counter --map maps/counter8-fpga-esp32.json --out conformance/kvfpga/board/counter8-esp32.kbit' " +
+            "and run the firmware's test_fpga.");
+    }
+
     [Fact]
     public void A_clock_from_a_pin_is_one_more_input_pin_with_its_edge()
     {

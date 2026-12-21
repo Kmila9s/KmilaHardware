@@ -1,0 +1,185 @@
+// The virtual FPGA on the board (docs/PROTOCOLO.md «FPGA en la placa»; M-FPGA-placa, V6): the plain logic the
+// firmware wires to the ESP32 — the load in chunks, FPGA_RUN's settings, the pins of a .kbit, the runner that moves
+// the design's pins one edge at a time, the status and watch bodies and the autorun record. Kmila does not take the
+// board (D-HW29): the runner touches only the pins of the .kbit. Plain C++ without Arduino headers, tested natively
+// against the core (pio test -e native -f test_fpga).
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+#include "kmila_debounce.h"
+#include "kmila_proto.h"
+#include "kvfpga.h"
+
+namespace kmila {
+
+// The last problem the board met with its FPGA, as FPGA_STATUS_REPLY carries it (the table of «FPGA en la placa»).
+struct FpgaProblemRecord {
+  uint8_t problem = kProblemNone;
+  uint32_t expected = 0;
+  uint32_t got = 0;
+  kvfpga_error core = {};
+
+  void set(uint8_t what, uint32_t expected_value = 0, uint32_t got_value = 0) {
+    problem = what;
+    expected = expected_value;
+    got = got_value;
+    core = kvfpga_error{};
+  }
+  void set_core(uint8_t what, const kvfpga_error& error) {
+    set(what);
+    core = error;
+  }
+};
+
+// The 10 bytes of FPGA_RUN (also after FPGA_AUTORUN's first byte); all zeros before a design first runs, as
+// FPGA_STATUS_REPLY then says.
+struct FpgaRun {
+  uint8_t mode = kFpgaTimer;
+  uint8_t clock_port = 0;
+  uint32_t milli_hz = 0;
+  uint32_t cycles = 0;  // 0: no limit
+
+  static FpgaRun read(const uint8_t* p);
+  void write(uint8_t* p) const;
+  bool clocked() const { return mode != kFpgaFree; }
+};
+
+// Whether `run` fits the open design and the board's timer range: kOk, or the status to answer (with the problem when
+// the table has one: 11 for a clock port that is not a 1-bit input).
+AckStatus check_run(const FpgaRun& run, const kvfpga* f, uint32_t min_milli_hz, uint32_t max_milli_hz, FpgaProblemRecord& p);
+
+// A load in chunks: FPGA_LOAD_BEGIN, FPGA_LOAD in order, FPGA_LOAD_END. The caller keeps the bytes (the flash); this
+// keeps the order and the counts, and says the problem of each refusal.
+class FpgaLoader {
+ public:
+  // kOk, or kBitstreamBad (shorter than a .kbit header: the core's KVFPGA_E_SHORT) or kBitstreamTooBig (problem 6).
+  AckStatus begin(uint32_t size, uint32_t crc, uint32_t capacity, FpgaProblemRecord& p);
+  // kOk when this chunk is the next one and fits in the size announced (the caller then writes it); else kBitstreamBad
+  // with problem 2 (no load started) or 1 (out of order, or past the end).
+  AckStatus chunk(uint32_t offset, uint32_t length, FpgaProblemRecord& p);
+  // kOk when every byte came; else kBitstreamBad with problem 2 or 3. The load is over either way.
+  AckStatus end(FpgaProblemRecord& p);
+  // After end(): kOk when the bytes read back give the CRC32 announced; else kBitstreamBad with problem 4.
+  AckStatus check_crc(uint32_t computed, FpgaProblemRecord& p) const;
+  void cancel() { active_ = false; }
+  bool active() const { return active_; }
+  uint32_t size() const { return size_; }
+  uint32_t crc() const { return crc_; }
+  uint32_t received() const { return received_; }
+
+ private:
+  bool active_ = false;
+  uint32_t size_ = 0;
+  uint32_t crc_ = 0;
+  uint32_t received_ = 0;
+};
+
+// One board pin of the open design: its GPIO, the port and bit it carries, the direction (the port's) and its flags.
+struct FpgaPin {
+  uint8_t gpio;
+  bool output;
+  bool active_low;
+  uint8_t pull;  // 0 none, 1 up, 2 down
+  uint32_t port;
+  uint32_t vector;
+  uint32_t bit;
+};
+constexpr size_t kFpgaMaxPins = 64;
+
+// Whether the board lets the design use `gpio` in that direction (the firmware's list: not reserved, can drive).
+using FpgaPinAllowed = bool (*)(uint8_t gpio, bool output);
+
+// The pins of the open design into out[kFpgaMaxPins]: kOk, or kBitstreamBad with problem 10 (the pin's index, its GPIO)
+// for one the board does not allow, or for more pins than a board has.
+AckStatus plan_pins(const kvfpga* f, FpgaPinAllowed allowed, FpgaPin* out, size_t& count, FpgaProblemRecord& p);
+
+// The board's pins as the runner sees them.
+class FpgaPinIo {
+ public:
+  virtual uint8_t read(uint8_t gpio) = 0;
+  virtual void write(uint8_t gpio, uint8_t level) = 0;
+
+ protected:
+  ~FpgaPinIo() = default;
+};
+
+// Runs an open design on the board's pins: each input pin feeds its bit (debounced when debounce_us > 0, as the
+// bridge's debug variant does), each output pin follows its bit and is written only when it changes. Only the pins of
+// the plan are touched. In the clocked modes the clock port is the runner's: one edge at a time (edge()); in the free
+// mode there is no generated clock (evaluate()).
+class FpgaRunner {
+ public:
+  // Up to this many words in an input port with pins (256 bits).
+  static constexpr uint32_t kMaxPortWords = 8;
+
+  // The input pins read, the design powered up with them (the clock low), the outputs written. A core error stops it.
+  int32_t start(kvfpga* f, const FpgaPin* pins, size_t count, const FpgaRun& run, FpgaPinIo& io, uint32_t now_us,
+                uint32_t debounce_us, kvfpga_error* error);
+  // Clocked modes: the inputs read, the clock port to `rising`, the design settled, the outputs written. A rising edge
+  // is a new cycle.
+  int32_t edge(bool rising, FpgaPinIo& io, uint32_t now_us, kvfpga_error* error);
+  // Free mode: the inputs read, the design settled, the outputs written.
+  int32_t evaluate(FpgaPinIo& io, uint32_t now_us, kvfpga_error* error);
+  uint64_t cycles() const { return cycles_; }
+  // The run asked for a number of cycles and they are done (after the falling edge of the last one).
+  bool done() const { return run_.cycles != 0 && cycles_ >= run_.cycles && !clock_high_; }
+  const kvfpga* design() const { return f_; }
+
+ private:
+  struct InputPort {
+    uint32_t port;
+    uint32_t words[kMaxPortWords];
+    uint32_t word_count;
+  };
+  int32_t read_inputs(FpgaPinIo& io, uint32_t now_us, kvfpga_error* error);
+  void write_outputs(FpgaPinIo& io, bool force);
+
+  kvfpga* f_ = nullptr;
+  const FpgaPin* pins_ = nullptr;
+  size_t count_ = 0;
+  FpgaRun run_;
+  uint64_t cycles_ = 0;
+  bool clock_high_ = false;
+  Debouncer debounce_[kFpgaMaxPins];
+  uint8_t out_level_[kFpgaMaxPins];
+  uint8_t input_slot_[kFpgaMaxPins];  // which InputPort each input pin feeds
+  InputPort inputs_[kFpgaMaxPins];
+  size_t input_ports_ = 0;
+};
+
+// FPGA_WATCH: the reply body (cycles, n, then each signal with its words) for `request` (n, then n × signal u16) into
+// out[kMaxBody]. kOk with its length; kBadLength for a request of the wrong length; kBadArgument for a signal past the
+// design's ports and watches; kBadArgument with problem 13 when the answer would not fit in a frame.
+AckStatus watch_reply(const kvfpga* f, uint64_t cycles, const uint8_t* request, size_t request_length, uint8_t* out,
+                      size_t& out_length, FpgaProblemRecord& p);
+
+// What FPGA_STATUS_REPLY says (kFpgaStatusBody bytes, «FPGA en la placa»).
+struct FpgaStatusInfo {
+  uint8_t state = kFpgaStateEmpty;
+  uint32_t size = 0;
+  uint32_t crc = 0;
+  uint64_t cycles = 0;
+  FpgaRun run;
+  uint8_t autorun = kAutorunOff;
+  uint16_t ports = 0;
+  uint16_t watches = 0;
+  uint32_t arena = 0;
+  uint32_t heap_free = 0;
+  uint32_t heap_block = 0;
+  uint32_t space = 0;
+  FpgaProblemRecord problem;
+};
+void write_status(const FpgaStatusInfo& s, uint8_t* out);
+
+// The autorun kept in the flash: the run's settings, for the bitstream of this CRC32 only.
+struct AutorunRecord {
+  static constexpr size_t kBytes = 18;
+  uint32_t crc = 0;
+  FpgaRun run;
+  void write(uint8_t* out) const;
+  // False for bytes that are not a record (another length, another magic).
+  static bool read(const uint8_t* in, size_t length, AutorunRecord& out);
+};
+
+}  // namespace kmila

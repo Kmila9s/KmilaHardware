@@ -1,0 +1,7 @@
+{
+  "name": "kmila_fpga",
+  "version": "0.5.0",
+  "description": "The virtual FPGA on the board: load in chunks, FPGA_RUN, the .kbit's pins, runner, watches, status, autorun (docs/PROTOCOLO.md, FPGA en la placa)",
+  "frameworks": "*",
+  "platforms": "*"
+}

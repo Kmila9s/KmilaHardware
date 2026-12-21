@@ -114,6 +114,19 @@ typedef struct kvfpga_signal_info {
   const char* name;
 } kvfpga_signal_info;
 
+/* A board pin of a .kbit for a board (docs/KVFPGA.md «Pines»): the port and bit it carries, the board's GPIO, and its
+ * flags (KVFPGA_PIN_*). The core checks the port and the bit; whether the board has that GPIO is the firmware's. */
+typedef struct kvfpga_pin_info {
+  uint32_t port;
+  uint32_t bit;
+  uint32_t gpio;
+  uint32_t flags;
+} kvfpga_pin_info;
+
+#define KVFPGA_PIN_ACTIVE_LOW 1u
+#define KVFPGA_PIN_PULL_UP 2u
+#define KVFPGA_PIN_PULL_DOWN 4u
+
 /* Checks the image and says how many arena bytes kvfpga_open() needs for it. */
 KVFPGA_API int32_t kvfpga_measure(const uint8_t* image, uint32_t length, uint32_t* arena_bytes, kvfpga_error* error);
 
@@ -130,6 +143,9 @@ KVFPGA_API uint32_t kvfpga_port_count(const kvfpga* f);
 KVFPGA_API int32_t kvfpga_port(const kvfpga* f, uint32_t index, kvfpga_signal_info* info);
 KVFPGA_API uint32_t kvfpga_watch_count(const kvfpga* f);
 KVFPGA_API int32_t kvfpga_watch(const kvfpga* f, uint32_t index, kvfpga_signal_info* info);
+KVFPGA_API uint32_t kvfpga_pin_count(const kvfpga* f);
+/* Pin `index` of the image (KVFPGA_E_OPERAND past the last). */
+KVFPGA_API int32_t kvfpga_pin(const kvfpga* f, uint32_t index, kvfpga_pin_info* info);
 
 /* Sets input port `port` (bit 0 in bit 0 of the first word; bits above its width are ignored, missing words are 0).
  * Takes effect at the next kvfpga_settle(). */
