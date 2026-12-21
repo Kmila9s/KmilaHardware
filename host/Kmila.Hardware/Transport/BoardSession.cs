@@ -386,6 +386,24 @@ public sealed partial class BoardSession : IAsyncDisposable
         return started.Elapsed;
     }
 
+    /// <summary>How often <see cref="KeepOpenAsync"/> pings: well inside the board's 3 s over USB.</summary>
+    public static readonly TimeSpan KeepOpenEvery = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// Waits <paramref name="time"/> with the session open: a PING every <see cref="KeepOpenEvery"/>. A board ends a
+    /// session after 3 s without frames over USB (15 s over Wi-Fi) and, over USB, goes back to its default speed, so a
+    /// silent wait longer than that loses every later answer (docs/PROTOCOLO.md).
+    /// </summary>
+    public async Task KeepOpenAsync(TimeSpan time, CancellationToken ct = default)
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        for (TimeSpan left; (left = time - watch.Elapsed) > TimeSpan.Zero;)
+        {
+            await Task.Delay(left < KeepOpenEvery ? left : KeepOpenEvery, ct).ConfigureAwait(false);
+            if (watch.Elapsed < time) await PingAsync(Timeout, ct).ConfigureAwait(false);  // the caller's own order ends the wait
+        }
+    }
+
     private Task CommandAsync(Frame order, TimeSpan timeout, string what, CancellationToken ct) =>
         RequestAsync(order, timeout, what, ct, acknowledged: true);
 

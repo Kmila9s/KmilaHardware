@@ -152,12 +152,13 @@ internal static class FpgaBoardCommands
         byte port = await ClockPortAsync(session, o, o.Get("--clock"), timeout, ct);
         string? idle = pings > 0 ? await PingsAsync(session, pings, timeout, ct) : null;
         await session.FpgaRunAsync(new FpgaRunSettings(FpgaRunMode.Fastest, port, 0, 0), timeout, ct);
+        Exception? failure = null;
         try
         {
             await Task.Delay(200, ct);  // past the start
             var first = await session.FpgaStatusAsync(timeout, ct);
             var watch = System.Diagnostics.Stopwatch.StartNew();
-            await Task.Delay(TimeSpan.FromSeconds(seconds), ct);
+            await session.KeepOpenAsync(TimeSpan.FromSeconds(seconds), ct);
             var second = await session.FpgaStatusAsync(timeout, ct);
             watch.Stop();
             if (second.State != FpgaBoardState.Running)
@@ -174,9 +175,24 @@ internal static class FpgaBoardCommands
             }
             return 0;
         }
+        catch (Exception e)
+        {
+            failure = e;
+            throw;
+        }
         finally
         {
-            await session.FpgaStopAsync(timeout, CancellationToken.None);
+            // The design keeps running on the board without the PC (D-HW29): the measurement stops it. A stop that fails
+            // after a failure says both, the first one first.
+            try
+            {
+                await session.FpgaStopAsync(timeout, CancellationToken.None);
+            }
+            catch (BoardException stop) when (failure is not null)
+            {
+                throw new BoardException($"{failure.Message} Stopping the design afterwards failed too: {stop.Message} " +
+                                         "It may still run on the board: kmila-board fpga stop stops it.", failure);
+            }
         }
     }
 
@@ -244,7 +260,7 @@ internal static class FpgaBoardCommands
         Console.WriteLine("ciclo\t" + string.Join('\t', chosen.Select(s => s.Name)));
         for (int i = 0; i < count; i++)
         {
-            if (i > 0) await Task.Delay(every, ct);
+            if (i > 0) await session.KeepOpenAsync(TimeSpan.FromMilliseconds(every), ct);
             var reply = await session.FpgaWatchAsync(chosen.Select(s => s.Number).ToList(), timeout, ct);
             Console.WriteLine(reply.Cycles.ToString(CultureInfo.InvariantCulture) + "\t" +
                               string.Join('\t', reply.Values.Select((v, k) => FpgaBits.ToText(v.Words, chosen[k].Width))));

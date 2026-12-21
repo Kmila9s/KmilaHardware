@@ -54,6 +54,19 @@ public class FpgaSessionTests
     }
 
     [Fact]
+    public async Task A_long_wait_keeps_the_session_open_with_a_ping_every_second()
+    {
+        var (board, session, stop) = await ConnectAsync();
+        await using (session)
+        using (stop)
+        {
+            await session.KeepOpenAsync(TimeSpan.FromSeconds(2.5));
+            Assert.True(board.Pings == 2,
+                $"waiting 2.5 s must ping at 1 s and 2 s (the board ends a USB session after 3 s of silence); the board answered {board.Pings} PING(s).");
+        }
+    }
+
+    [Fact]
     public async Task A_refused_order_says_the_boards_problem_with_it()
     {
         var (board, session, stop) = await ConnectAsync();

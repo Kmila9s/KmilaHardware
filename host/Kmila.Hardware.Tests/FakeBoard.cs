@@ -115,6 +115,8 @@ internal sealed class FakeBoard
     /// <summary>Every level change of every output, in order.</summary>
     public List<(byte Pin, bool High)> History { get; } = [];
     public int Resets { get; private set; }
+    /// <summary>The PINGs answered.</summary>
+    public int Pings { get; private set; }
     public byte ProtocolVersion { get; init; } = Frame.ProtocolVersion;
     /// <summary>Revision 1: what the hello announces (null: a revision-0 board, firmware 0.1.0).</summary>
     public BoardCapabilities? Capabilities { get; init; }
@@ -455,6 +457,7 @@ internal sealed class FakeBoard
                         DisplayFeeds[f.Body[0]].Add((f.Body[2 + 2 * i], f.Body[3 + 2 * i]));
                 break;
             case MessageType.Ping:
+                Pings++;
                 await SendAsync(link, new Frame(MessageType.Pong, f.Seq, [])).ConfigureAwait(false);
                 break;
             default:
