@@ -1,0 +1,51 @@
+using Kmila.Hardware.Boards;
+
+namespace Kmila.Hardware.Fpga;
+
+/// <summary>
+/// The pins of a .kbit for a board (docs/KVFPGA.md «Pines», HW-E5): the map's bindings, checked by the same
+/// <see cref="PinMap.Validate"/> as the bridge, become the bitstream's pin section. The board's FPGA then touches only
+/// these pins (D-HW29). A clock that comes from a pin is one more input pin; a timer clock is not a pin (FPGA_RUN gives
+/// it). The board scans no display for its FPGA: the design drives its segments and digits as outputs.
+/// </summary>
+public static class BoardLink
+{
+    /// <summary>
+    /// Every reason <paramref name="map"/> cannot bind <paramref name="b"/>'s ports on <paramref name="board"/>, one line
+    /// each (rule 25); empty when it can, and then <paramref name="b"/>'s pins are set. A bit of a port counts from its
+    /// least significant bit, as in the netlist: <c>q[0]</c> is the rightmost bit of a VHDL vector.
+    /// </summary>
+    public static IReadOnlyList<string> Apply(Bitstream b, PinMap map, BoardModel board)
+    {
+        var ports = b.Ports.Select(p => new DesignPort(p.Name, p.Direction == 0, p.Direction == 1, b.Width(p.Vector), 0, b.Width(p.Vector) - 1)).ToList();
+        var problems = map.Validate(board, ports).ToList();
+        if (map.Displays.Count > 0)
+            problems.Add($"{map.Source}: \"displays\" are scanned by the bridge; on the board's FPGA the design drives its segment and digit " +
+                         "ports itself, so bind them as outputs in \"bindings\" and remove \"displays\".");
+        if (map.Clock is { EchoPin: { } echo })
+            problems.Add($"{map.Source}: clock: \"echoPin\" ({echo}) shows the bridge's clock; on the board's FPGA bind an output of the design " +
+                         "to that pin instead, and remove \"echoPin\".");
+        if (problems.Count > 0)
+            return problems;
+
+        var resolved = map.ForBoard(board);
+        b.Pins.Clear();
+        foreach (var binding in resolved.Bindings)
+        {
+            var (name, bit) = PinMap.SplitPort(binding.Port);
+            b.Pins.Add(new FpgaPin(PortIndex(b, name), bit ?? 0, board.Pin(binding.Pin)!.Number, binding.ActiveLow,
+                binding.Dir == BindingDirection.In ? binding.Pull : Pull.None));
+        }
+        if (resolved.Clock is { Source: ClockKind.Pin, Pin: { } clockPin } clock)
+            b.Pins.Add(new FpgaPin(PortIndex(b, PinMap.SplitPort(clock.Port).Name), 0, board.Pin(clockPin)!.Number,
+                clock.Edge == ClockEdge.Falling, clock.Pull));
+        return [];
+    }
+
+    /// <summary>The design's input ports no pin feeds: they stay at their power-up value (0) on the board.</summary>
+    public static IReadOnlyList<string> UnboundInputs(Bitstream b) =>
+        [.. b.Ports.Select((p, i) => (p, i)).Where(x => x.p.Direction == 0 && !b.Pins.Any(pin => pin.Port == x.i)).Select(x => x.p.Name)];
+
+    private static int PortIndex(Bitstream b, string name) =>
+        b.Ports.FindIndex(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
+}

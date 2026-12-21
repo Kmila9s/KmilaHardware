@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using Kmila.Hardware.Boards;
 using Kmila.Hardware.Fpga;
 using Kmila.Hardware.Fpga.Yosys;
 using Kmila.Shared.Services;
@@ -25,12 +26,27 @@ internal static class FpgaCommands
     {
         string output = o.Require("--out");
         var (netlist, compiled) = Compile(o.Require("--netlist"), o.Get("--top"), o.Flag("--watches"));
-        byte[] image = compiled.Bitstream.ToBytes();
-        File.WriteAllBytes(output, image);
         var b = compiled.Bitstream;
+        string board = "";
+        if (o.Get("--map") is { } mapPath)
+        {
+            var map = PinMap.Load(mapPath);
+            var model = BoardCatalog.Load(o.BoardsDir).Get(map.Board);
+            var problems = BoardLink.Apply(b, map, model);
+            if (problems.Count > 0)
+                throw new InvalidDataException($"{mapPath} cannot bind {netlist.Top} on {model.Name}:\n  - " + string.Join("\n  - ", problems));
+            board = $", {b.Pins.Count} pins of {model.Id}";
+            // A timer clock is not a pin: FPGA_RUN drives it. Any other input no pin feeds stays at 0 on the board.
+            string? timerClock = map.Clock is { Source: ClockKind.Timer } c ? PinMap.SplitPort(c.Port).Name : null;
+            var unbound = BoardLink.UnboundInputs(b).Where(n => !string.Equals(n, timerClock, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (unbound.Count > 0)
+                Console.WriteLine($"aviso: on the board these inputs have no pin and stay at 0 (unless one is the clock fpga run drives): {string.Join(", ", unbound)}");
+        }
+        byte[] image = b.ToBytes();
+        File.WriteAllBytes(output, image);
         Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
             $"{output}: {image.Length} bytes, {netlist.Top}: {b.Ports.Count} ports, {b.Registers.Count} registers, " +
-            $"{b.Memories.Count} memories, {b.Code.Count} instructions, {b.Watches.Count} watches"));
+            $"{b.Memories.Count} memories, {b.Code.Count} instructions, {b.Watches.Count} watches{board}"));
         return 0;
     }
 

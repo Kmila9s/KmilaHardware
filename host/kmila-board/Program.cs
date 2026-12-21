@@ -34,8 +34,10 @@ public static class Program
           kmila-board wifi pair --port P [--name PC] [--via "ssh HOST kmila-board"] [--key-stdin]
                                                                 empareja esta PC con la placa (la clave, al llavero)
           kmila-board wifi unpair --port P (--name PC | --all)  olvida una PC o todas
-          kmila-board fpga build --netlist F.json[.gz] [--top T] [--watches] --out F.kbit
-                                                                compila la red de yosys a un «bitstream Kmila»
+          kmila-board fpga build --netlist F.json[.gz] [--top T] [--watches] [--map M.json [--boards DIR]] --out F.kbit
+                                                                compila la red de yosys a un «bitstream Kmila»; con
+                                                                --map, para la placa del mapa (sus pines; LED y BOOT
+                                                                por nombre)
           kmila-board fpga sim (--kbit F.kbit | --netlist F.json[.gz] [--top T]) --trace T.trace[.gz]
                                                                 la FPGA virtual con las entradas del testbench, contra GHDL
           kmila-board fpga sim (--kbit F.kbit | --netlist F.json[.gz] [--top T]) [--cycles N] [--clock C]

@@ -60,7 +60,7 @@ internal sealed class PinMapValidator(PinMap map, BoardModel board, IReadOnlyLis
             var pin = board.Pin(b.Pin);
             if (pin is null)
             {
-                _problems.Add($"{at}: board '{board.Id}' has no pin '{b.Pin}' (boards/{board.Id}.json).");
+                _problems.Add($"{at}: board '{board.Id}' has no pin '{b.Pin}'{PartList} (boards/{board.Id}.json).");
                 continue;
             }
             if (pin.Reserved is { } why)
@@ -243,7 +243,7 @@ internal sealed class PinMapValidator(PinMap map, BoardModel board, IReadOnlyLis
     {
         var pin = board.Pin(name);
         if (pin is null)
-            _problems.Add($"{at}: board '{board.Id}' has no pin '{name}' (boards/{board.Id}.json).");
+            _problems.Add($"{at}: board '{board.Id}' has no pin '{name}'{PartList} (boards/{board.Id}.json).");
         else if (pin.Reserved is { } why)
         {
             _problems.Add($"{at}: pin {pin.Name} is reserved on {board.Name}: {why}.");
@@ -264,6 +264,9 @@ internal sealed class PinMapValidator(PinMap map, BoardModel board, IReadOnlyLis
         ports.FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
 
     private string PortList => string.Join(", ", ports.Select(p => p.Name));
+
+    // The on-board parts a map may name instead of a GPIO, for the «no such pin» message.
+    private string PartList => board.Onboard.Count == 0 ? "" : $" nor a part named so (its parts: {string.Join(", ", board.Onboard.Select(p => $"{p.Name} on {p.Pin}"))})";
 
     private static string DescribeCaps(BoardPin pin) =>
         pin.Caps.Count == 0 ? "no capabilities listed" : "it can: " + string.Join(", ", pin.Caps).ToLowerInvariant();

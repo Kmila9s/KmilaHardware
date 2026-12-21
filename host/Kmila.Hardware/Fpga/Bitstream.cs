@@ -47,8 +47,14 @@ public readonly record struct FpgaWritePort(int Memory, int Clock, int ClockBit,
 /// <summary>A port (direction 0 input, 1 output) or a watch, by the vector that holds it.</summary>
 public sealed record FpgaSignal(string Name, int Vector, int Direction);
 
-/// <summary>A board pin bound to one bit of a port (only in a .kbit for a board, HW-E5).</summary>
-public readonly record struct FpgaPin(int Port, int Bit, int Gpio, bool ActiveLow);
+/// <summary>
+/// A board pin bound to one bit of a port (only in a .kbit for a board, HW-E5): its polarity, and an input's pull.
+/// Its flags in the .kbit: bit 0 active low, bit 1 pull-up, bit 2 pull-down (docs/KVFPGA.md «Pines»).
+/// </summary>
+public readonly record struct FpgaPin(int Port, int Bit, int Gpio, bool ActiveLow, Boards.Pull Pull = Boards.Pull.None)
+{
+    public uint Flags => (ActiveLow ? 1u : 0u) | (Pull == Boards.Pull.Up ? 2u : 0u) | (Pull == Boards.Pull.Down ? 4u : 0u);
+}
 
 /// <summary>
 /// A «Kmila bitstream» (.kbit, format 1; docs/KVFPGA.md «Formato .kbit v1») being built: vectors with their initial
@@ -174,7 +180,7 @@ public sealed class Bitstream
             BinaryPrimitives.WriteUInt32LittleEndian(at, (uint)p.Port);
             BinaryPrimitives.WriteUInt32LittleEndian(at[4..], (uint)p.Bit);
             BinaryPrimitives.WriteUInt32LittleEndian(at[8..], (uint)p.Gpio);
-            BinaryPrimitives.WriteUInt32LittleEndian(at[12..], p.ActiveLow ? 1u : 0u);
+            BinaryPrimitives.WriteUInt32LittleEndian(at[12..], p.Flags);
         }
         "KBIT"u8.CopyTo(span);
         BinaryPrimitives.WriteUInt16LittleEndian(span[4..], FormatVersion);

@@ -38,7 +38,11 @@ public sealed record PinBinding
     /// <summary>The board's pin name (boards/&lt;id&gt;.json).</summary>
     public required string Pin { get; init; }
     public required BindingDirection Dir { get; init; }
-    /// <summary>The pin's electrical 0 is the logical '1' (a button to ground, an LED to VCC).</summary>
+    /// <summary>
+    /// The pin's electrical 0 is the logical '1' (a button to ground, an LED to VCC). On an on-board part (LED, BOOT),
+    /// the part's own polarity already applies (<see cref="PinMap.ForBoard"/>): '1' is the LED lit or the button
+    /// pressed, and this inverts it.
+    /// </summary>
     public bool ActiveLow { get; init; }
     public Pull Pull { get; init; } = Pull.None;
 }
@@ -192,6 +196,16 @@ public sealed record PinMap
     /// </summary>
     public IReadOnlyList<string> Validate(BoardModel board, IReadOnlyList<DesignPort> ports) =>
         new PinMapValidator(this, board, ports).Problems();
+
+    /// <summary>
+    /// The map as it acts on <paramref name="board"/>: a binding that names an on-board part (LED, BOOT) takes the
+    /// part's polarity too, so its '1' is the LED lit or the button pressed. The pin names stay as written (the board
+    /// resolves them, <see cref="BoardModel.Pin"/>), so messages keep the map's words.
+    /// </summary>
+    public PinMap ForBoard(BoardModel board) => this with
+    {
+        Bindings = [.. Bindings.Select(b => board.Part(b.Pin) is { } part ? b with { ActiveLow = b.ActiveLow ^ part.ActiveLow } : b)],
+    };
 
     /// <summary>The 0-based index of the input binding that feeds design port <paramref name="port"/>, or -1.</summary>
     public int InputBindingFor(string port)
