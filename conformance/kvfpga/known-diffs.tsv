@@ -1,0 +1,9 @@
+# Bench cases whose virtual FPGA run differs from GHDL for a real reason of simulation against synthesis
+# (docs/KVFPGA.md «Comparación con GHDL»). One line per case: case<TAB>cause. A difference caused by the compiler or the
+# core is fixed, never listed here (rule 33); a case listed here that matches fails the test until it is taken out.
+012-decoder-sel	'transport ... after 50 ns' on the codes 000 and 001: GHDL shows the new value 50 ns later, so at the end of an interval shorter than that it still has the old one; the synthesis ignores 'after' (the output changes at once).
+014-mux-sel	'transport x(0)/x(1) after 50 ns' on the selections 000 and 001: GHDL shows the value 50 ns later, so at the end of an interval shorter than that it still has the old one; the synthesis ignores 'after'.
+047-counter-lemur	incomplete sensitivity list: the asynchronous reset 'Q(2)=1 and Q(0)=1' reads Q, which is not in process (clk, res_as); GHDL clears the count only at the next clock event (it holds 0101 for half a cycle), the synthesized reset clears it at once.
+052-piso	incomplete sensitivity list: 'Q <= Qt(3)' sits outside the clocked if of a process sensitive only to clk, so GHDL updates Q at the clock event after Qt changes (the falling edge); the synthesis makes Q a wire from Qt(3) that changes with the rising edge.
+114-seven-seg	the testbench never drives the input inDigit: GHDL keeps it 'U' and takes 'when others' (X"FF"); a real pin reads 0 or 1 (the virtual FPGA feeds 0, the digit 0, X"C0").
+158-process-local-ram	GHDL synthesizes the process variable mem with an asynchronous read sampled by the register dout, which reads the word before the write of the same edge (read-first); its simulation writes the variable first and reads the new word (write-first).

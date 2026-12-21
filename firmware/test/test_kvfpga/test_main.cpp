@@ -356,6 +356,31 @@ void test_flip_flops_sample_together_on_their_edge() {
   TEST_ASSERT_TRUE_MESSAGE(kvfpga_edges(f.f) == 0, "reset clears the edge count");
 }
 
+// A clock that is 1 at power-up has not risen: kvfpga_power_up() takes the inputs without an edge; the next settle does.
+void test_power_up_inputs_are_not_edges() {
+  Kbit k;
+  uint32_t clk = k.input(1, "clk"), in = k.input(4, "in");
+  uint32_t q = k.vec(4);
+  k.reg(k.ports[clk * 4], 0, k.ports[in * 4], q, RISING);
+  uint32_t out = k.port(q, 1, "q");
+  Fpga f(k);
+  f.set(clk, {1});
+  f.set(in, {0x9});
+  TEST_ASSERT_EQUAL_INT32_MESSAGE(KVFPGA_OK, kvfpga_power_up(f.f, &f.error), f.describe());
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(0, f.read32(out), "clk = 1 at power-up is not a rising edge: q keeps 0");
+  TEST_ASSERT_TRUE_MESSAGE(kvfpga_edges(f.f) == 0, "power-up takes no capture");
+  f.set(clk, {0});
+  f.settle();
+  f.set(clk, {1});
+  f.settle();
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(0x9, f.read32(out), "the first real rising edge captures in");
+  TEST_ASSERT_EQUAL_INT32(KVFPGA_OK, kvfpga_reset(f.f, &f.error));
+  f.set(clk, {1});
+  f.settle();
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(0x0, f.read32(out), "after reset in is 0 again; with settle, 0 -> 1 is an edge");
+  TEST_ASSERT_TRUE_MESSAGE(kvfpga_edges(f.f) == 1, "settle after reset takes the edge that power-up would not");
+}
+
 // q = 0 while rst = 1, whatever the clock; counting resumes when it drops.
 void test_asynchronous_reset_wins_over_the_clock() {
   Kbit k;
@@ -619,6 +644,7 @@ int main(int, char**) {
   RUN_TEST(test_select_reads_a_slice_and_zero_outside);
   RUN_TEST(test_copy_ext_and_mux_move_bits);
   RUN_TEST(test_flip_flops_sample_together_on_their_edge);
+  RUN_TEST(test_power_up_inputs_are_not_edges);
   RUN_TEST(test_asynchronous_reset_wins_over_the_clock);
   RUN_TEST(test_latch_follows_while_enabled_and_holds_after);
   RUN_TEST(test_ripple_clocks_settle_in_one_call);

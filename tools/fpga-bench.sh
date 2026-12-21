@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# HW-E4 (E4.6): the virtual FPGA's native core next to Kmila's interpreter (HW0) on the same designs: every bench case
+# with a netlist in conformance/kvfpga/bench and an input named like a clock. One TSV line per case (docs/MEDICIONES.md).
+# Usage: tools/fpga-bench.sh "<kmila-board command>" <seconds> <cycles> <out.tsv>
+#   seconds: the interpreter's run per design (kmila-board bench); cycles: the native core's (kmila-board fpga sim).
+# The cases come from the sibling read-only clone (../SimulatorBench/Cases). MAX_LOAD and IDLE_WAIT as in tools/idle.sh.
+set -u
+KB=${1:?kmila-board command, e.g. "dotnet host/kmila-board/bin/Release/net10.0/kmila-board.dll"}
+SECS=${2:-2}
+CYCLES=${3:-1000000}
+OUT=${4:-fpga-bench.tsv}
+HERE=$(cd "$(dirname "$0")/.." && pwd)
+CASES="${CASES:-$HERE/../SimulatorBench/Cases}"
+BENCH="$HERE/conformance/kvfpga/bench"
+# shellcheck source=tools/idle.sh
+. "$HERE/tools/idle.sh"
+[ -d "$CASES" ] || { echo "fpga-bench: no bench cases at $CASES (set CASES)." >&2; exit 2; }
+
+printf 'case\tentity\tclock\tinterpreter_hz\tcore_cycles_per_s\tcore_over_interpreter\tload1\tstate\n' > "$OUT"
+awk -F'\t' 'NR > 2 && $3 == "ok" { print $1 }' "$BENCH/index.tsv" |
+while read -r c; do
+  variant="$CASES/$c/variants/vhdl"
+  entity=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["entity"])' "$variant/variant.json")
+  designs=()
+  while read -r s; do designs+=(--design "$variant/reference/$s"); done < <(python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["sources"]))' "$variant/variant.json")
+  state=$(wait_idle)
+  load=$(load1)
+  core=$($KB fpga sim --netlist "$BENCH/$c.json.gz" --cycles "$CYCLES" --every 0 2>&1 >/dev/null | tail -1)
+  case "$core" in
+    *"cycles/s"*) ;;
+    *"named like a clock"*) continue ;;  # combinational, or a clock under another name: no cycles to compare
+    *) printf '%s\t%s\tERROR\t%s\t\t\t%s\t%s\n' "$c" "$entity" "$(tr '\t\n' '  ' <<<"$core")" "$load" "$state" >> "$OUT"; continue ;;
+  esac
+  clock=$(sed -E 's/^[0-9]+ cycles of ([^ ]+) .*/\1/' <<<"$core")
+  per_s=$(sed -E 's/.*: ([0-9]+) cycles\/s.*/\1/' <<<"$core")
+  engine=$($KB bench "${designs[@]}" --entity "$entity" --seconds "$SECS" 2>&1 | tail -1)
+  case "$engine" in
+    *" Hz"*) hz=$(awk -F'\t' '{ for (i = 1; i <= NF; i++) if ($i ~ / Hz$/) { sub(/ Hz$/, "", $i); print $i } }' <<<"$engine") ;;
+    *) printf '%s\t%s\t%s\tERROR %s\t%s\t\t%s\t%s\n' "$c" "$entity" "$clock" "$(tr '\t\n' '  ' <<<"$engine")" "$per_s" "$load" "$state" >> "$OUT"; continue ;;
+  esac
+  ratio=$(awk -v a="$per_s" -v b="$hz" 'BEGIN { if (b > 0) printf "%.0f", a / b; else print "-" }')
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$c" "$entity" "$clock" "$hz" "$per_s" "$ratio" "$load" "$state" >> "$OUT"
+done
+echo "$(($(wc -l < "$OUT") - 1)) cases -> $OUT"

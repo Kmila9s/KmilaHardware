@@ -140,6 +140,11 @@ KVFPGA_API int32_t kvfpga_set_input(kvfpga* f, uint32_t port, const uint32_t* wo
  * settle (docs/KVFPGA.md «Modelo de ejecución»). */
 KVFPGA_API int32_t kvfpga_settle(kvfpga* f, kvfpga_error* error);
 
+/* Like kvfpga_settle(), but the inputs set since kvfpga_open() / kvfpga_reset() are their values at power-up: no clock
+ * edge is taken (a clock that starts at 1 has not risen). For a testbench's values at time 0 and a board's pins as
+ * they read when it starts. */
+KVFPGA_API int32_t kvfpga_power_up(kvfpga* f, kvfpga_error* error);
+
 /* Copies vector `vector` (a port's, a watch's) into `words` (up to `word_count`); returns its width, 0 if it does not
  * exist. */
 KVFPGA_API uint32_t kvfpga_read(const kvfpga* f, uint32_t vector, uint32_t* words, uint32_t word_count);

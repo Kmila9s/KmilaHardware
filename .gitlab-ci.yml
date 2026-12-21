@@ -1,12 +1,17 @@
 # CI for kmila-9s/KmilaHardware (vertiente hardware y circuitos, regla 37; plan HW-E1).
 # host: the .NET side (protocol, boards, bridge with Kmila's engine) against the siblings' main.
 # firmware: the protocol in C++ against the same conformance vectors, and both ESP32 variants built.
-# GHDL and yosys never enter the product; when the virtual FPGA needs them as an oracle they come from ci-templates.
+# kvfpga-oracle: the virtual FPGA's reference data (HW-E4, D-HW26) regenerated with GHDL 6 and yosys and compared with
+# what is committed. GHDL and yosys never enter the product (D-HW6); they come from ci-templates' .yosys.
 include:
     - project: 'kmila-9s/ci-templates'
       file: '/auto-merge.yml'
     - project: 'kmila-9s/ci-templates'
       file: '/commit-guard.yml'
+    - project: 'kmila-9s/ci-templates'
+      file: '/ghdl.yml'
+    - project: 'kmila-9s/ci-templates'
+      file: '/yosys.yml'
 
 stages:
     - test
@@ -18,6 +23,9 @@ variables:
 host:
     stage: test
     image: mcr.microsoft.com/dotnet/sdk:10.0-noble
+    before_script:
+        # cmake and g++ build the virtual FPGA's native core (core/, libkvfpga.so) for the cosimulation tests.
+        - apt-get update -qq && apt-get install -y -qq --no-install-recommends cmake g++ make > /dev/null
     script:
         # Siblings at the layout the ProjectReferences expect (../App/Kmila, ../<engine repo>), read only.
         - rm -rf ../Parser ../LibraryCompiler ../Interpreter ../TimeMachine ../Debugger ../App
@@ -50,3 +58,20 @@ firmware:
             - firmware/.pio/build/esp32dev_debug/firmware.bin
             - firmware/.pio/build/esp32dev_raw/firmware.bin
         expire_in: 2 weeks
+
+# The oracle of the virtual FPGA (HW-E4): yosys's evaluation of every cell (conformance/kvfpga/cells.txt) and the bench's
+# netlists and testbench traces (conformance/kvfpga/bench/) regenerated and compared with the committed data. A change
+# of GHDL, yosys, the script or the bench fails here, listing each case and what changed: review it, then run
+# tools/oracle.sh regen and commit (D-HW26).
+kvfpga-oracle:
+    stage: test
+    extends: .yosys
+    timeout: 1h
+    script:
+        - rm -rf ../Parser ../LibraryCompiler ../Interpreter ../TimeMachine ../Debugger ../App ../SimulatorBench
+        - for r in Parser LibraryCompiler Interpreter TimeMachine Debugger SimulatorBench; do git clone --depth 20 "http://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}:8083/${CI_PROJECT_NAMESPACE}/$r.git" ../$r; done
+        - mkdir -p ../App && git clone --depth 20 "http://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}:8083/${CI_PROJECT_NAMESPACE}/Kmila.git" ../App/Kmila
+        # The oracle only compiles netlists (managed code): the native core is not needed here.
+        - dotnet build host/Kmila.Hardware.Oracle -c Release -p:TargetFrameworks=net10.0 -p:KvfpgaSkip=true
+        - dotnet run --project host/Kmila.Hardware.Oracle -c Release -p:TargetFrameworks=net10.0 --no-build -- cells --check
+        - dotnet run --project host/Kmila.Hardware.Oracle -c Release -p:TargetFrameworks=net10.0 --no-build -- regen --cases ../SimulatorBench/Cases --parallel 2 --check

@@ -21,6 +21,9 @@ public static class BitstreamCompiler
 {
     public static FpgaCompileResult Compile(Netlist netlist, FpgaCompileOptions? options = null) =>
         new Compilation(netlist, options ?? new FpgaCompileOptions()).Run();
+
+    /// <summary>The combinational cells it runs (the oracle checks each against yosys eval, conformance/kvfpga/cells.txt).</summary>
+    public static IReadOnlyCollection<string> CombinationalCells => Compilation.CombinationalCells;
 }
 
 internal sealed class Compilation(Netlist n, FpgaCompileOptions options)
@@ -45,6 +48,9 @@ internal sealed class Compilation(Netlist n, FpgaCompileOptions options)
         ["$scopeinfo"] = Kind.Ignored,
     };
 
+    public static IReadOnlyCollection<string> CombinationalCells { get; } =
+        Cells.Where(c => c.Value == Kind.Combinational).Select(c => c.Key).Order(StringComparer.Ordinal).ToList();
+
     private readonly Bitstream _k = new();
     private readonly Dictionary<int, (int Vector, int Bit)> _driver = [];
     private readonly Dictionary<int, string> _drivenBy = [];
@@ -68,10 +74,12 @@ internal sealed class Compilation(Netlist n, FpgaCompileOptions options)
                 Drive(p.Bits[i], v, i, $"input {p.Name}");
             _k.Ports.Add(new FpgaSignal(p.Name, v, 0));
         }
+        // Vectors are ordered whole: a bitwise cell that loops only at the word level is split bit by bit first.
+        var cells = BitwiseLoops.Split(n.Cells, c => Cells.TryGetValue(c.Type, out var kind) && kind == Kind.Combinational);
         var outputs = new Dictionary<NetCell, int[]>(ReferenceEqualityComparer.Instance);
-        foreach (var c in n.Cells)
+        foreach (var c in cells)
             outputs[c] = Outputs(c);
-        foreach (var c in n.Cells)
+        foreach (var c in cells)
             Lower(c, outputs[c]);
         foreach (var p in n.Ports.Where(p => p.Direction == PortDirection.Output))
         {

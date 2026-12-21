@@ -87,6 +87,16 @@ public sealed class NativeFpga : IDisposable
         Check(Native.kvfpga_settle(Live(), ref error), error, _origin);
     }
 
+    /// <summary>
+    /// Like <see cref="Settle"/>, but the inputs set since opening or <see cref="Reset"/> are their power-up values: no
+    /// clock edge is taken (a testbench's values at time 0, a board's pins when it starts).
+    /// </summary>
+    public void PowerUp()
+    {
+        var error = default(Native.Error);
+        Check(Native.kvfpga_power_up(Live(), ref error), error, _origin);
+    }
+
     public uint[] Read(FpgaSignal signal)
     {
         var words = new uint[Bitstream.WordsOf(Width(signal))];
@@ -189,6 +199,7 @@ public sealed class NativeFpga : IDisposable
         [DllImport(Library)] public static extern int kvfpga_watch(IntPtr f, uint index, out SignalInfo info);
         [DllImport(Library)] public static extern int kvfpga_set_input(IntPtr f, uint port, uint[] words, uint wordCount, ref Error error);
         [DllImport(Library)] public static extern int kvfpga_settle(IntPtr f, ref Error error);
+        [DllImport(Library)] public static extern int kvfpga_power_up(IntPtr f, ref Error error);
         [DllImport(Library)] public static extern uint kvfpga_read(IntPtr f, uint vector, uint[]? words, uint wordCount);
         [DllImport(Library)] public static extern ulong kvfpga_edges(IntPtr f);
         [DllImport(Library)] public static extern uint kvfpga_describe(ref Error error, byte[] text, uint size);

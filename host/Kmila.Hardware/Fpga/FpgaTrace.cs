@@ -1,0 +1,225 @@
+using System.Globalization;
+using System.Text;
+
+namespace Kmila.Hardware.Fpga;
+
+public sealed record TracePort(string Name, PortDirection Direction, int Width);
+
+/// <summary>A port's new value: its bits, most significant first, as the reference wrote them (0, 1, U, X, Z, …).</summary>
+public readonly record struct TraceChange(int Port, string Bits);
+
+/// <summary>The ports that changed in one delta cycle of the reference: <paramref name="Delta"/> counts from 0 within the instant.</summary>
+public sealed record TraceStep(long TimeFs, int Delta, IReadOnlyList<TraceChange> Changes);
+
+/// <summary>
+/// The ports of a design under test along a run of its testbench (docs/KVFPGA.md «Comparación con GHDL»): every port at
+/// elaboration, before the deltas of time 0, then every delta cycle where some port changes, with the new values.
+/// Text, one item per line (<c>+&lt;delta&gt;</c> only after delta 0):
+/// <code>
+/// # comments
+/// port &lt;name&gt; in|out &lt;width&gt;
+/// i &lt;port index&gt; &lt;bits&gt;
+/// t &lt;femtoseconds&gt; [+&lt;delta&gt;]
+/// &lt;port index&gt; &lt;bits&gt;
+/// </code>
+/// </summary>
+public sealed class FpgaTrace(IReadOnlyList<string> comments, IReadOnlyList<TracePort> ports, IReadOnlyList<TraceChange> initial, IReadOnlyList<TraceStep> steps)
+{
+    public IReadOnlyList<string> Comments { get; } = comments;
+    public IReadOnlyList<TracePort> Ports { get; } = ports;
+
+    /// <summary>The ports at elaboration (empty when unknown): the inputs the FPGA powers up with, the outputs expected until they change.</summary>
+    public IReadOnlyList<TraceChange> Initial { get; } = initial;
+
+    public IReadOnlyList<TraceStep> Steps { get; } = steps;
+
+    public string ToText()
+    {
+        var s = new StringBuilder();
+        foreach (var c in Comments) s.Append("# ").Append(c).Append('\n');
+        foreach (var p in Ports)
+            s.Append(CultureInfo.InvariantCulture, $"port {p.Name} {(p.Direction == PortDirection.Input ? "in" : "out")} {p.Width}\n");
+        foreach (var c in Initial) s.Append(CultureInfo.InvariantCulture, $"i {c.Port} {c.Bits}\n");
+        foreach (var step in Steps)
+        {
+            if (step.Delta == 0) s.Append(CultureInfo.InvariantCulture, $"t {step.TimeFs}\n");
+            else s.Append(CultureInfo.InvariantCulture, $"t {step.TimeFs} +{step.Delta}\n");
+            foreach (var c in step.Changes) s.Append(CultureInfo.InvariantCulture, $"{c.Port} {c.Bits}\n");
+        }
+        return s.ToString();
+    }
+
+    public static FpgaTrace Parse(string text, string origin)
+    {
+        var comments = new List<string>();
+        var ports = new List<TracePort>();
+        var initial = new List<TraceChange>();
+        var steps = new List<TraceStep>();
+        List<TraceChange>? changes = null;
+        (long Fs, int Delta) time = (-1, 0);
+        var lines = text.Split('\n');
+        for (int i = 0; i < lines.Length; i++)
+        {
+            string line = lines[i].TrimEnd('\r');
+            if (line.Length == 0) continue;
+            string where = $"{origin}:{i + 1}";
+            if (line.StartsWith("# ", StringComparison.Ordinal)) { comments.Add(line[2..]); continue; }
+            var f = line.Split(' ');
+            if (f[0] == "port" && f.Length == 4 && steps.Count == 0 && changes is null)
+            {
+                var dir = f[2] switch
+                {
+                    "in" => PortDirection.Input,
+                    "out" => PortDirection.Output,
+                    _ => throw new FormatException($"{where}: port {f[1]}: expected in or out, got \"{f[2]}\"."),
+                };
+                ports.Add(new TracePort(f[1], dir, Number(f[3], where)));
+            }
+            else if (f[0] == "i" && f.Length == 3 && changes is null)
+            {
+                int port = int.Parse(f[1], NumberStyles.None, CultureInfo.InvariantCulture);
+                if (port >= ports.Count)
+                    throw new FormatException($"{where}: port {port} does not exist; the trace declares {ports.Count}.");
+                initial.Add(new TraceChange(port, f[2]));
+            }
+            else if (f[0] == "t" && (f.Length == 2 || f.Length == 3 && f[2].StartsWith('+')))
+            {
+                (long Fs, int Delta) t = (long.Parse(f[1], NumberStyles.None, CultureInfo.InvariantCulture),
+                    f.Length == 3 ? int.Parse(f[2][1..], NumberStyles.None, CultureInfo.InvariantCulture) : 0);
+                if (t.CompareTo(time) <= 0)
+                    throw new FormatException($"{where}: cycle {Cycle(t)} is not after {Cycle(time)}.");
+                if (changes is not null) steps.Add(new TraceStep(time.Fs, time.Delta, changes));
+                time = t;
+                changes = [];
+            }
+            else if (f.Length == 2 && changes is not null && int.TryParse(f[0], NumberStyles.None, CultureInfo.InvariantCulture, out int port))
+            {
+                if (port >= ports.Count)
+                    throw new FormatException($"{where}: port {port} does not exist; the trace declares {ports.Count}.");
+                changes.Add(new TraceChange(port, f[1]));
+            }
+            else
+                throw new FormatException($"{where}: expected 'port <name> in|out <width>', 'i <port> <bits>', 't <fs> [+<delta>]' or '<port> <bits>'; got \"{line}\".");
+        }
+        if (changes is not null) steps.Add(new TraceStep(time.Fs, time.Delta, changes));
+        return new FpgaTrace(comments, ports, initial, steps);
+    }
+
+    private static string Cycle((long Fs, int Delta) t) => $"{t.Fs} fs +{t.Delta}";
+
+    private static int Number(string text, string where) =>
+        int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out int v) && v > 0
+            ? v
+            : throw new FormatException($"{where}: expected a positive width, got \"{text}\".");
+}
+
+/// <summary>One output that differs from the reference at the end of an interval between input changes.</summary>
+public sealed record TraceMismatch(string Port, long TimeFs, int Interval, string Expected, string Got);
+
+/// <summary>
+/// The result of replaying a trace: intervals run, output values compared, reference values that were not 0/1 (not
+/// compared, D-HW25), input bits that were not 0/1 (fed as 0), and every mismatch.
+/// </summary>
+public sealed record TraceReport(int Intervals, int Compared, int Unknown, int UnknownInputs, IReadOnlyList<TraceMismatch> Mismatches)
+{
+    public bool Matches => Mismatches.Count == 0;
+
+    /// <summary>The report in words: counts, the first <paramref name="limit"/> mismatches and the usual causes.</summary>
+    public string Describe(int limit = 20)
+    {
+        var s = new StringBuilder().Append(CultureInfo.InvariantCulture,
+            $"{Intervals} intervals, {Compared} output values compared, {Unknown} reference values not 0/1 (not compared), " +
+            $"{UnknownInputs} input values not 0/1 (fed as 0); {Mismatches.Count} differ");
+        foreach (var m in Mismatches.Take(limit))
+            s.Append(CultureInfo.InvariantCulture, $"\n  {m.Port} at {m.TimeFs / 1_000_000.0:0.###} ns (interval {m.Interval}): expected {m.Expected}, got {m.Got}");
+        if (Mismatches.Count > limit)
+            s.Append(CultureInfo.InvariantCulture, $"\n  … and {Mismatches.Count - limit} more");
+        if (!Matches)
+            s.Append("\n  Usual causes of simulation ≠ synthesis: an incomplete sensitivity list, an initial value the synthesis drops, " +
+                     "an 'after' longer than the interval, an unintended latch, generics the testbench sets.");
+        return s.ToString();
+    }
+}
+
+/// <summary>
+/// Replays a trace's inputs on the virtual FPGA and compares its outputs with the trace's at the end of each interval
+/// between instants with input changes (docs/KVFPGA.md «Comparación con GHDL»): the values within an instant, and an
+/// 'after' shorter than the interval, do not count. The inputs of each delta cycle are applied in order, each settled
+/// before the next: a data change one delta after a clock edge comes after the edge, as in the reference. The FPGA
+/// powers up with the inputs at elaboration, so a change at time 0 from a known value is an edge; a bit that is not
+/// 0/1 then (U) powers up at its first value at time 0, since rising_edge needs a known value before. A trace without
+/// elaboration values powers up with its first inputs (no edge).
+/// </summary>
+public static class TraceReplay
+{
+    public static TraceReport Run(NativeFpga fpga, FpgaTrace trace, string origin)
+    {
+        var map = trace.Ports.Select(p => fpga.Ports.FirstOrDefault(q => string.Equals(q.Name, p.Name, StringComparison.OrdinalIgnoreCase))
+            ?? throw new KvfpgaException($"{origin}: the trace has port {p.Name}, the design does not (it has {string.Join(", ", fpga.Ports.Select(q => q.Name))}).")).ToList();
+        var outputs = Enumerable.Range(0, trace.Ports.Count).Where(i => trace.Ports[i].Direction == PortDirection.Output).ToList();
+        var expected = new string?[trace.Ports.Count];
+        var mismatches = new List<TraceMismatch>();
+        int intervals = 0, compared = 0, unknown = 0, unknownInputs = 0;
+        bool started = false;
+        bool poweredUp = trace.Initial.Count > 0;
+        if (poweredUp) PowerUp(fpga, trace, map, ref unknownInputs);
+        foreach (var c in trace.Initial.Where(c => trace.Ports[c.Port].Direction == PortDirection.Output))
+            expected[c.Port] = c.Bits;
+        long instant = -1;
+
+        void Compare(long time)
+        {
+            foreach (int o in outputs)
+            {
+                if (expected[o] is not { } want) continue;
+                int width = trace.Ports[o].Width;
+                string reference = FpgaBits.ToText(FpgaBits.FromText(want, width, out bool notBinary), width);
+                if (notBinary) { unknown++; continue; }
+                compared++;
+                string got = FpgaBits.ToText(fpga.Read(map[o]), width);
+                if (got != reference) mismatches.Add(new TraceMismatch(trace.Ports[o].Name, time, intervals, reference, got));
+            }
+        }
+
+        foreach (var step in trace.Steps)
+        {
+            bool inputs = step.Changes.Any(c => trace.Ports[c.Port].Direction == PortDirection.Input);
+            bool next = inputs && step.TimeFs != instant;
+            if (next && started) Compare(step.TimeFs);  // the end of the interval before this instant
+            foreach (var c in step.Changes)
+            {
+                var port = trace.Ports[c.Port];
+                if (port.Direction == PortDirection.Output) { expected[c.Port] = c.Bits; continue; }
+                fpga.Set(map[c.Port], FpgaBits.FromText(c.Bits, port.Width, out bool unknownInput));
+                if (unknownInput) unknownInputs++;
+            }
+            if (inputs)
+            {
+                if (!poweredUp) fpga.PowerUp();
+                else fpga.Settle();
+                poweredUp = true;
+                started = true;
+                if (next) intervals++;
+                instant = step.TimeFs;
+            }
+        }
+        if (started) Compare(trace.Steps.Count > 0 ? trace.Steps[^1].TimeFs : 0);
+        return new TraceReport(intervals, compared, unknown, unknownInputs, mismatches);
+    }
+
+    private static void PowerUp(NativeFpga fpga, FpgaTrace trace, IReadOnlyList<FpgaSignal> map, ref int unknownInputs)
+    {
+        // Each input's first value at time 0, in whichever delta it comes.
+        var atZero = new Dictionary<int, string>();
+        foreach (var c in trace.Steps.TakeWhile(s => s.TimeFs == 0).SelectMany(s => s.Changes))
+            atZero.TryAdd(c.Port, c.Bits);
+        foreach (var c in trace.Initial.Where(c => trace.Ports[c.Port].Direction == PortDirection.Input))
+        {
+            string after = atZero.GetValueOrDefault(c.Port) ?? c.Bits;
+            var bits = c.Bits.Select((b, i) => b is '0' or '1' or 'L' or 'H' or 'l' or 'h' || i >= after.Length ? b : after[i]).ToArray();
+            fpga.Set(map[c.Port], FpgaBits.FromText(new string(bits), trace.Ports[c.Port].Width, out bool unknownInput));
+            if (unknownInput) unknownInputs++;
+        }
+        fpga.PowerUp();
+    }
+}

@@ -1,6 +1,4 @@
 using System.ComponentModel;
-using System.Diagnostics;
-using System.Text;
 
 namespace Kmila.Hardware.Oracle;
 
@@ -22,7 +20,7 @@ public sealed class YosysRunner(string yosys = "yosys")
     {
         try
         {
-            var (rc, output) = await RunAsync(["-V"], Path.GetTempPath(), TimeSpan.FromSeconds(30), ct);
+            var (rc, output) = await ToolRun.RunAsync(yosys, ["-V"], Path.GetTempPath(), TimeSpan.FromSeconds(30), ct);
             return (rc == 0, output.Trim());
         }
         catch (Win32Exception ex)
@@ -37,20 +35,32 @@ public sealed class YosysRunner(string yosys = "yosys")
     /// </summary>
     public async Task<(string? Json, string Log)> NetlistAsync(string verilog, string top, TimeSpan timeout, CancellationToken ct = default)
     {
-        string work = Path.Combine(Path.GetTempPath(), "kvfpga-oracle", Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(work);
+        string script = $"read_verilog design.v; {Script.Replace("{top}", top, StringComparison.Ordinal)}; write_json design.json";
+        var (rc, log, outputs) = await ScriptAsync(new Dictionary<string, string> { ["design.v"] = verilog }, script, ["design.json"], timeout, ct);
+        return rc == 0 && outputs["design.json"] is { } json ? (json, log) : (null, $"yosys exit {rc}: {Tail(log)}");
+    }
+
+    /// <summary>
+    /// Runs <paramref name="script"/> (yosys commands, separated by ';' or new lines) in a fresh folder holding
+    /// <paramref name="files"/>; returns the exit code, the log and the text of each of <paramref name="outputs"/> the
+    /// script wrote (null when it did not).
+    /// </summary>
+    public async Task<(int ExitCode, string Log, IReadOnlyDictionary<string, string?> Outputs)> ScriptAsync(
+        IReadOnlyDictionary<string, string> files, string script, IReadOnlyList<string> outputs, TimeSpan timeout, CancellationToken ct = default)
+    {
+        string work = ToolRun.NewFolder();
         try
         {
-            File.WriteAllText(Path.Combine(work, "design.v"), verilog);
-            string script = $"read_verilog design.v; {Script.Replace("{top}", top, StringComparison.Ordinal)}; write_json design.json";
-            var (rc, log) = await RunAsync(["-p", script], work, timeout, ct);
-            string json = Path.Combine(work, "design.json");
-            return rc == 0 && File.Exists(json) ? (File.ReadAllText(json), log) : (null, $"yosys exit {rc}: {Tail(log)}");
+            foreach (var (name, text) in files)
+                File.WriteAllText(Path.Combine(work, name), text);
+            File.WriteAllText(Path.Combine(work, "script.ys"), script);
+            var (rc, log) = await ToolRun.RunAsync(yosys, ["-s", "script.ys"], work, timeout, ct);
+            var texts = outputs.ToDictionary(o => o, o => File.Exists(Path.Combine(work, o)) ? File.ReadAllText(Path.Combine(work, o)) : null);
+            return (rc, log, texts);
         }
         finally
         {
-            try { Directory.Delete(work, recursive: true); }
-            catch (IOException ex) { Console.Error.WriteLine($"[oracle] could not delete {work}: {ex.Message} (left in the temporary folder)"); }
+            ToolRun.DeleteFolder(work);
         }
     }
 
@@ -62,33 +72,4 @@ public sealed class YosysRunner(string yosys = "yosys")
     }
 
     private static string Tail(string log) => log.Length <= 600 ? log.Trim() : "…" + log[^600..].Trim();
-
-    private async Task<(int ExitCode, string Output)> RunAsync(string[] args, string work, TimeSpan timeout, CancellationToken ct)
-    {
-        var start = new ProcessStartInfo(yosys)
-        {
-            WorkingDirectory = work,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-        };
-        foreach (var a in args)
-            start.ArgumentList.Add(a);
-        using var process = Process.Start(start) ?? throw new InvalidOperationException($"{yosys} did not start.");
-        var output = process.StandardOutput.ReadToEndAsync(ct);
-        var errors = process.StandardError.ReadToEndAsync(ct);
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        limit.CancelAfter(timeout);
-        try
-        {
-            await process.WaitForExitAsync(limit.Token);
-        }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        {
-            process.Kill(entireProcessTree: true);
-            return (-1, $"gave up after {timeout.TotalSeconds:0} s (--timeout)");
-        }
-        var text = new StringBuilder(await output).Append(await errors).ToString();
-        return (process.ExitCode, text);
-    }
 }

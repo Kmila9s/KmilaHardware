@@ -2,7 +2,9 @@
 # The virtual FPGA's oracle (host/Kmila.Hardware.Oracle) in a container with GHDL 6 and yosys, like the CI's
 # kvfpga-oracle job (D-HW6: development and CI only). Runs where docker is (the homelab); the tree above KmilaHardware
 # must hold its read-only siblings (App/Kmila, Interpreter, …) and SimulatorBench, as in ~/Documents/Kmila-9s/wt-hw.
-#   tools/oracle.sh census --cases ../SimulatorBench/cases --out census.tsv
+#   tools/oracle.sh census --cases ../SimulatorBench/Cases --out census.tsv
+#   tools/oracle.sh cells --out conformance/kvfpga/cells.txt
+#   tools/oracle.sh regen --cases ../SimulatorBench/Cases [--check]     (conformance/kvfpga/bench/)
 # Arguments go to the oracle as they are; paths are relative to KmilaHardware.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -18,4 +20,7 @@ mkdir -p "$cache/nuget" "$cache/artifacts"
 # are kept between runs.
 exec docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e DOTNET_CLI_TELEMETRY_OPTOUT=1 -e NUGET_PACKAGES=/nuget \
     -v "$cache/nuget:/nuget" -v "$cache/artifacts:/artifacts" -v "$tree:/w" -w /w/KmilaHardware \
-    kmila-hw-oracle sh -c 'dotnet run -c Release -p:TargetFrameworks=net10.0 --artifacts-path /artifacts --project host/Kmila.Hardware.Oracle -- "$@"' oracle "$@"
+    kmila-hw-oracle sh -c '
+        # The siblings build with their own warnings: only errors are shown here.
+        dotnet build -c Release -p:TargetFrameworks=net10.0 --artifacts-path /artifacts -v q -clp:ErrorsOnly -nologo host/Kmila.Hardware.Oracle &&
+        dotnet run -c Release -p:TargetFrameworks=net10.0 --artifacts-path /artifacts --no-build --project host/Kmila.Hardware.Oracle -- "$@"' oracle "$@"

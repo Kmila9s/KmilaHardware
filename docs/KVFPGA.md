@@ -1,7 +1,7 @@
 # FPGA virtual `kvfpga` y «bitstream Kmila» (`.kbit`), versión 1 (HW-E4, 2026-12-20)
 
 El núcleo `kvfpga` ejecuta un diseño **sintetizado**: lo que haría una FPGA con él, no lo que hace el simulador RTL.
-Es uno solo, en C++17, y corre en tres lugares (D-HW8):
+Es uno solo, en C++11 sin memoria dinámica (compila igual como C++17), y corre en tres lugares (D-HW8):
 - **M-FPGA-Kmila (V3):** librería nativa dentro de Kmila (P/Invoke).
 - **M-FPGA-placa (V6):** firmware de la ESP32; el diseño corre solo y persiste (HW-E5).
 - **A futuro:** Wasm para el demo y un motor en una FPGA real (P-HW-puente-FPGA); por eso el formato es de tamaño fijo,
@@ -34,6 +34,13 @@ write_json design.json
 El script vive en `host/Kmila.Hardware.Oracle/YosysRunner.cs` (`Script`). Cambiarlo cambia los datos del oráculo: el
 job `kvfpga-oracle` falla hasta que se regeneran y se revisa la diferencia.
 
+**Valores iniciales detrás de un alias.** GHDL escribe el valor inicial de una señal cuyo registro está detrás de ella
+sobre el alias combinacional (`always @* state = n63; // (isignal)` y `initial state = 2'b10;`), y el `proc` de
+yosys borra el `init` de una señal manejada por `always @*`. El registro arrancaría en 0 y no en el valor del VHDL.
+`GhdlVerilog.InitialValuesOnRegisters` da ese mismo valor inicial también al registro (`initial n63 = 2'b10;`):
+solo toca el Verilog que genera GHDL, nunca el VHDL del autor. Si el alias no se alimenta de un nombre simple, el caso
+lo dice en el `detail` de `index.tsv`.
+
 ## Semántica de FPGA (D-HW24)
 - **Valor inicial:** cada registro arranca en su `init` (el valor inicial del VHDL, si la síntesis lo conservó), o
   en 0. Las memorias arrancan en su `INIT` o en 0.
@@ -57,10 +64,23 @@ Un **asentamiento** (`settle`), después de cambiar entradas:
    confirman juntos, como en una FPGA (muestreo no bloqueante). Vuelve a 1, porque un FF puede ser el reloj de otro.
 5. Si no hubo flancos ni cambios, guarda los relojes y termina.
 
-Más de 64 vueltas en un asentamiento es una oscilación (un lazo combinacional a través de un latch, un reloj
-derivado que no se estabiliza): error con las señales involucradas.
+Más de `KVFPGA_MAX_PASSES` (256) vueltas en un asentamiento es una oscilación (un lazo a través de un latch, un reloj
+derivado que no se estabiliza): error `OSCILLATION` con el registro que cambió último. Un contador de rizo de N
+flip-flops necesita N + 1 vueltas.
+
+Un **reset de flanco**: si el reset asíncrono de un FF está activo, su flanco de reloj no captura (el reset gana).
+
+**Arranque** (`kvfpga_power_up`): las entradas que se fijan después de abrir (o de `kvfpga_reset`) son sus valores al
+encender: se asienta sin tomar flancos, porque un reloj que arranca en 1 no subió. Es lo que hace GHDL en el instante
+0 y lo que verá una placa al leer sus pines al arrancar. `kvfpga_reset` vuelve al estado inicial, entradas incluidas.
 
 Los lazos combinacionales sin registro ni latch se rechazan **al compilar**, nombrando las señales del lazo.
+
+**Lazos de palabra.** El compilador ordena vectores enteros, así que una celda cuya salida alimenta *otros* bits de
+su propia entrada parece un lazo sin serlo. Pasa, por ejemplo, con el Gray a binario `b(i) = b(i+1) xor g(i)`, que
+yosys deja como un solo `$xor` de 3 bits. Antes de ordenar, `BitwiseLoops` busca los grupos de celdas
+combinacionales que se alcanzan entre sí (Tarjan) y parte por bit las celdas bit a bit del grupo (`$not $pos $and $or
+$xor $xnor $mux` de más de un bit). Si el lazo sigue, es real y se rechaza nombrando el bit de cada celda.
 
 ## Formato `.kbit` v1
 Todo en little-endian; cada sección empieza alineada a 4 bytes.
@@ -70,21 +90,21 @@ Todo en little-endian; cada sección empieza alineada a 4 bytes.
 |---|---|---|
 | 0 | 4 | `KBIT` |
 | 4 | 2 | versión del formato (1) |
-| 6 | 2 | banderas: bit 0 = hay nombres de watches |
+| 6 | 2 | banderas: reservadas, 0 |
 | 8 | 4 | largo total del archivo, en bytes |
 | 12 | 4 | CRC32 (IEEE 802.3, como zlib) de los bytes `[16, largo)` |
 | 16 | 4 | palabras de estado (W) |
 | 20 | 4 | vectores (V) |
 | 24 | 4 | instrucciones (I) |
-| 28 | 4 | flip-flops (F) |
-| 32 | 4 | latches (L) |
-| 36 | 4 | memorias (M) |
-| 40 | 4 | puertos de escritura de memoria (WP) |
-| 44 | 4 | palabras de memoria (MW) |
-| 48 | 4 | puertos del diseño (P) |
-| 52 | 4 | watches (K) |
-| 56 | 4 | bytes de nombres (NB) |
-| 60 | 4 | pines de placa (PN) |
+| 28 | 4 | registros: flip-flops y latches (R) |
+| 32 | 4 | memorias (M) |
+| 36 | 4 | puertos de escritura de memoria (WP) |
+| 40 | 4 | palabras de memoria (MW) |
+| 44 | 4 | puertos del diseño (P) |
+| 48 | 4 | watches (K) |
+| 52 | 4 | bytes de nombres (NB) |
+| 56 | 4 | pines de placa (PN) |
+| 60 | 4 | reservado, 0 |
 
 ### Secciones, en este orden
 | Sección | Entradas | Contenido |
@@ -92,17 +112,19 @@ Todo en little-endian; cada sección empieza alineada a 4 bytes.
 | Vectores | V × 8 B | `palabra:u32, ancho:u32` |
 | Imagen inicial | W × 4 B | el estado al arrancar (constantes, `init` de registros) |
 | Instrucciones | I × 32 B | `op:u8, banderas:u8, 0:u16, y, a, b, c, p0, p1, p2 : u32` |
-| Flip-flops | F × 32 B | `reloj:u32 (vector), bit_reloj:u32, d, q, banderas, arst (vector), bit_arst, valor_arst (vector)` |
-| Latches | L × 16 B | `en (vector), bit_en, d, q` y la polaridad en el bit 31 de `bit_en` |
+| Registros | R × 32 B | `disparo (vector), bit_disparo, d, q, banderas, arst (vector), bit_arst, valor_arst (vector)` |
 | Memorias | M × 16 B | `ancho:u32, filas:u32, desplazamiento:u32, palabra_inicial:u32` (en el área de memoria) |
-| Escrituras | WP × 32 B | `memoria, reloj, bit_reloj, banderas, en, dirección, dato, 0` |
+| Escrituras | WP × 32 B | `memoria, reloj, bit_reloj, banderas (bit 0 = flanco de subida), en, dirección, dato, 0` |
 | Imagen de memoria | MW × 4 B | contenido inicial de todas las memorias |
 | Puertos | P × 16 B | `vector, dirección (0 entrada, 1 salida), nombre_off, nombre_len` |
-| Watches | K × 12 B | `vector, nombre_off, nombre_len` (solo con la bandera 0) |
-| Nombres | NB B | UTF-8, sin terminador |
+| Watches | K × 12 B | `vector, nombre_off, nombre_len`: señales internas a la vista (el firmware debug) |
+| Nombres | NB B | UTF-8, sin terminador, rellenado con ceros hasta múltiplo de 4 |
 | Pines | PN × 16 B | `puerto, bit, gpio, banderas` (bit 0 activo en bajo); solo en un `.kbit` para una placa |
 
-Banderas de un FF: bit 0 = flanco de subida; bit 1 = tiene reset asíncrono; bit 2 = reset activo en alto.
+Banderas de un registro: bit 0 = flanco de subida (en un latch: transparente con el disparo en 1); bit 1 = tiene reset
+asíncrono; bit 2 = reset activo en alto; bit 3 = es un latch (el disparo es su enable, por nivel).
+
+La imagen se lee en su lugar: debe estar alineada a 4 bytes, y el arena que da quien llama, a 8.
 
 ### Instrucciones
 Los operandos `y`, `a`, `b` y `c` son índices de vector. Salvo que se diga otra cosa, `a`, `b` e `y` tienen el mismo
@@ -118,20 +140,60 @@ que el núcleo no conoce esas reglas.
 | 0x24–0x29 | DIVU, DIVS, MODU, MODS, DIVFLOOR, MODFLOOR | división truncada o al piso; entre 0, 0 |
 | 0x30–0x35 | EQ, NE, LTU, LTS, LEU, LES | `y` de 1 bit |
 | 0x40–0x42 | REDAND, REDOR, REDXOR | `y` de 1 bit |
-| 0x50–0x53 | SHL, SHRU, SHRS, SHIFT | desplazamiento por `b` sin signo; SHIFT: `b` con signo (bandera 0), negativo a la izquierda |
+| 0x50–0x53 | SHL, SHRU, SHRS, SHIFT | desplazamiento por `b` sin signo; SHIFT: `b` con signo (bandera 0), negativo a la izquierda, y relleno con el signo de `a` con la bandera 1 |
+| 0x54 | SEL | `y ← a[b·p0 +: ancho(y)]`, 0 fuera de `a`; `b` con signo con la bandera 0 (`$shiftx`, `$bmux`) |
 | 0x60 | MUX | `y ← c[0] ? b : a` |
 | 0x70 | MEMRD | `y ← memoria p0 [a − desplazamiento]`; fuera de rango, 0 |
 
-El conjunto final de celdas de yosys que se aceptan se fija con el censo de la bench (E4.1, abajo).
+Banderas de una instrucción: bit 0 = operando con signo (`a` de EXT, `b` de SHIFT y SEL); bit 1 = SHIFT rellena con el
+signo de `a`. Un desplazamiento de más del ancho satura (todo 0 o todo signo); los montos se acotan a ±2^40.
+
+Celdas de yosys que el compilador acepta (`BitstreamCompiler.CombinationalCells` y los registros):
+- combinacionales: `$not $pos $neg $and $or $xor $xnor $add $sub $mul $div $mod $divfloor $modfloor $eq $ne $eqx $nex
+  $lt $le $gt $ge $reduce_and $reduce_or $reduce_bool $reduce_xor $reduce_xnor $logic_not $logic_and $logic_or $shl
+  $sshl $shr $sshr $shift $shiftx $bmux $mux`;
+- registros: `$dff $adff $aldff $dlatch $adlatch`;
+- memoria: `$mem_v2` con lecturas asíncronas y escrituras por flanco (el orden de los puertos es su prioridad);
+- `$scopeinfo` se ignora.
+
+Cualquier otra celda (`$tribuf`, `$pow`, `$dffsr`, `$sr`, …) se rechaza al compilar con su tipo, su nombre y su
+lugar en el VHDL.
+
+### Errores del núcleo
+`kvfpga_describe` convierte cada error en una frase con qué, dónde y por qué (regla 25):
+`SHORT, MAGIC, VERSION, CRC, LAYOUT` (el archivo), `VECTOR, OPERAND, WIDTH, OPCODE, BITFIELD, OVERLAP, MEMORY, NAME`
+(un elemento: su sección, índice y campo, con el valor esperado y el obtenido), `ALIGN, ARENA` (la memoria que dio
+quien llama), `PORT, DIRECTION` (el uso de la API) y `OSCILLATION` (la ejecución). Todo lo que protege la memoria se
+revisa al abrir: un `.kbit` que abre no puede hacer que el núcleo lea o escriba fuera de su arena.
+
+### Vectores de conformidad
+- `conformance/kvfpga/cells.txt`: cada celda combinacional con parámetros y valores al azar (semilla fija, anchos de 1
+  a 70, divisores en 0), evaluada por `yosys eval`, la semántica exacta de yosys. Lo escribe
+  `tools/oracle.sh cells`; `--check` lo regenera y compara. La prueba `FpgaCellTests` corre cada vector en el núcleo
+  (una `x` de yosys vale 0 aquí, D-HW24).
+- `firmware/test/test_kvfpga`: el núcleo solo, con imágenes hechas a mano (formato, errores, flancos, latches,
+  memoria, arranque), en la PC (`pio test -e native`).
 
 ## Comparación con GHDL (D-HW25)
-- **Estímulos y esperado:** el VCD que GHDL escribe al correr el **testbench del autor, tal cual**. Los puertos del
-  DUT se toman del nivel más bajo de la jerarquía donde estén todos los de `case.json`; si hay dos instancias con esos
-  puertos, el caso queda fuera con esa causa.
-- **Instantes:** cada vez que cambia alguna entrada, el núcleo aplica todos los cambios de ese instante y se asienta.
-  Sus salidas se comparan con el valor de GHDL **al final del intervalo**, justo antes del siguiente cambio de
-  entradas (o al final de la simulación). Así no dependen de los ciclos delta ni de los `after`, que la síntesis
-  ignora.
+- **Estímulos y esperado:** GHDL corre el **testbench del autor, tal cual** (las mismas fuentes, opciones y tiempo
+  de parada que la corrida de referencia de la bench) con `--trace-signals`, que imprime cada señal al elaborar y
+  después de cada ciclo delta (`Now is 5ns +1`). El VCD no sirve para esto: su `#0` guarda el valor *después* de los
+  deltas del instante 0 (un reloj declarado `'0'` que sube en el instante 0 parece uno declarado `'1'`) y junta los
+  deltas de un instante (un dato que cambia un delta después del flanco parece cambiar en el mismo delta).
+- **El DUT:** la instancia del testbench cuyos puertos son los de la red, elemento por elemento
+  (`.tb(arq).uut@entidad(arq).d(3)`): la menos profunda. Si hay dos a esa profundidad, o el ancho de un puerto no
+  coincide (genéricos del testbench), el caso queda fuera con esa causa.
+- **Traza (`FpgaTrace`):** los puertos al elaborar (líneas `i`) y, por cada ciclo delta en que cambia alguno, sus
+  valores nuevos (`t <fs> [+<delta>]`).
+- **Encendido:** la FPGA enciende con las entradas de la elaboración (`kvfpga_power_up`, sin flancos), así que un
+  cambio en el instante 0 desde un valor conocido es un flanco, como en GHDL. Un bit que no es 0/1 al elaborar (`U`)
+  enciende con su primer valor del instante 0: `U → 1` no es `rising_edge`.
+- **Deltas:** las entradas de cada ciclo delta se aplican en orden, y el núcleo se asienta tras cada uno. Un dato que
+  cambia en el mismo delta que el flanco (`wait for` alineado con el reloj) entra con el flanco; uno que cambia un
+  delta después (`wait until rising_edge(clk); d <= …`) llega después del flanco, como en GHDL.
+- **Intervalos:** las salidas se comparan con el valor de GHDL **al final del intervalo**, justo antes del siguiente
+  instante con cambios de entradas (o al final de la simulación). Así no cuentan los valores de paso dentro de un
+  instante ni un `after` más corto que el intervalo, que la síntesis ignora.
 - **Valores que no son 0/1** en la referencia (`U` antes del reset, `X`): no se comparan, se cuentan e informan. Una
   entrada que no es 0/1 vale 0 en el núcleo (un pin real lee 0 o 1).
 - **Diferencias:** cada una da puerto, instante, valor esperado y obtenido, y pistas de las causas típicas entre
@@ -139,9 +201,40 @@ El conjunto final de celdas de yosys que se aceptan se fija con el censo de la b
   latch). Un error del núcleo se arregla (regla 33); en `conformance/kvfpga/known-diffs.tsv` solo entra una
   divergencia real entre simulación y síntesis, con su causa.
 
+### Datos versionados (D-HW26)
+`tools/oracle.sh regen --cases ../SimulatorBench/Cases` escribe en `conformance/kvfpga/bench/`:
+- `index.tsv`: una fila por caso de la bench (`case, top, status, detail`) y, arriba, las versiones de GHDL y yosys y
+  el script. `status` es `ok` o la causa de que no haya datos: `skip` (el caso no tiene variante VHDL o se salta),
+  `n/a:ghdl` (GHDL no lo sintetiza), `n/a:yosys`, `n/a:netlist` (la red trae algo fuera de esta versión, D-HW24),
+  `n/a:compile`, `n/a:reference` (el testbench no corre en GHDL) y `n/a:ports` (el DUT no se encuentra en la
+  jerarquía con los puertos de la red).
+- `<caso>.json.gz`: la red de yosys, tal cual.
+- `<caso>.trace.gz`: los puertos del DUT al elaborar y en cada ciclo delta en que cambian (`FpgaTrace`).
+
+`regen --check` regenera en memoria y lista, caso por caso, lo que cambió (estado, línea de la red o de la traza);
+el job `kvfpga-oracle` del CI lo corre. La prueba `FpgaBenchTests` usa estos datos sin GHDL ni yosys.
+
 ## Genéricos
 GHDL sintetiza con los valores por omisión de la entidad. Un testbench que asigna genéricos al DUT (`generic map`)
-necesita esos valores en `ghdl synth`; hasta tenerlos, el caso queda fuera con esa causa (el censo los cuenta).
+necesita esos valores en `ghdl synth -gNOMBRE=VALOR`. `GhdlReferenceSimulator.SynthAsync` (TestKit) aún no acepta
+opciones, así que hoy la red de esos casos lleva los valores por omisión; la traza lo dice en su comentario y, si el
+caso difiere por eso, `known-diffs.tsv` lo explica. El pedido va a la cola del motor (`--latches` también, abajo).
 
-## Censo de la bench (E4.1)
-Pendiente: tipos de celda y de puerto que usa la bench, con el script de arriba.
+## Tipos de puerto
+Se comparan los puertos que la síntesis codifica con un bit por elemento, de izquierda a derecha como los imprime
+GHDL: `std_logic(_vector)`, `bit(_vector)`, `signed`, `unsigned` y `boolean`. En la bench, todos los casos
+sintetizables usan solo `std_logic` (314 puertos) y `std_logic_vector` (204). Un puerto con otro número de elementos
+en GHDL que de bits en la red, o con elementos de otro tipo (un entero), deja el caso en `n/a:ports`, con su causa.
+
+## Censo de la bench (E4.1, 2026-12-20)
+`tools/oracle.sh census` sobre los 149 casos de SimulatorBench, con GHDL 6.0.0 y Yosys 0.33:
+- **136 sintetizan** con el script de arriba. 12 no pasan `ghdl synth` (`n/a:ghdl`): 4 con latches (GHDL pide
+  `--latches`: `015-encoder-16to4`, `081-latch-d`, `082-latch-sr`, `112-ser-fsm`) y 8 que no son sintetizables a
+  propósito (`wait` en procesos, `'last_value`, `'stable(t)`, subprogramas con `wait`). 1 no pasa yosys
+  (`049-grey`: el Verilog de GHDL redeclara un `wire`).
+- **Celdas** (casos que la usan, celdas en total): `$mux` 75/353, `$dff` 49/73, `$or` 48/109, `$eq` 45/389, `$not`
+  42/80, `$and` 34/204, `$logic_not` 33/33, `$add` 24/59, `$adff` 19/26, `$reduce_or` 18/28, `$xor` 15/52,
+  `$reduce_bool` 6/8, `$reduce_and` 6/8, `$ne` 6/8, `$mem_v2` 6/6, `$lt` 3/3, `$aldff` 2/2, `$sub` 1/2, `$gt` 1/1,
+  `$shiftx` 1/1, `$mul` 1/1. Todas están en el conjunto de arriba; el resto del conjunto cubre lo que yosys produce
+  para el VHDL de los alumnos y de las prácticas.
+- 19 testbenches asignan genéricos; 3 diseños tienen avisos de `check` (bits sin fuente, que `setundef` pone en 0).

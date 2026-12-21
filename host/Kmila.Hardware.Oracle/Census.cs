@@ -1,5 +1,4 @@
 using System.Globalization;
-using Kmila.TestKit.Reference;
 
 namespace Kmila.Hardware.Oracle;
 
@@ -11,39 +10,15 @@ public static class Census
 {
     public static async Task<int> RunAsync(string casesDir, string? only, string output, TimeSpan timeout, int parallel)
     {
-        var ghdl = new GhdlReferenceSimulator();
-        var yosys = new YosysRunner();
-        if (await ghdl.VersionAsync() is (false, _))
-            return Program.Fail("ghdl is not on the PATH: the census runs where GHDL 6 and yosys are (tools/oracle.sh or the CI's kvfpga-oracle job).");
-        if (await yosys.VersionAsync() is (false, var why))
-            return Program.Fail($"yosys cannot run ({why}): the census runs where GHDL 6 and yosys are (tools/oracle.sh or the CI's kvfpga-oracle job).");
-
+        if (await BenchCorpus.ToolsAsync("the census") is not (var ghdl, var yosys, _)) return 2;
         var cases = BenchCorpus.Load(casesDir, only).ToList();
-        var rows = new string?[cases.Count];
-        var results = new BenchNetlist?[cases.Count];
-        using var gate = new SemaphoreSlim(parallel);
-        await Task.WhenAll(cases.Select(async (c, i) =>
-        {
-            if (c.Design is null)
-            {
-                rows[i] = $"{c.CaseId}\t\t{c.Skip}\t\t\t\t\t";
-                return;
-            }
-            await gate.WaitAsync();
-            try
-            {
-                var r = await BenchCorpus.SynthesizeAsync(c.Design, ghdl, yosys, timeout, CancellationToken.None);
-                results[i] = r;
-                rows[i] = Row(r);
-                Console.Error.WriteLine($"[census] {c.CaseId}: {r.Status}");
-            }
-            finally
-            {
-                gate.Release();
-            }
-        }));
-        File.WriteAllLines(output, ["case\tentity\tstatus\tcells\tports\tgenerics\tcheck\tdetail", .. rows!]);
-        Summary(cases.Count, results.Where(r => r is not null).Select(r => r!).ToList());
+        var designs = cases.Where(c => c.Design is not null).Select(c => c.Design!).ToList();
+        var results = await BenchCorpus.ForEachAsync(designs, parallel, "census",
+            d => BenchCorpus.SynthesizeAsync(d, ghdl, yosys, timeout, CancellationToken.None), r => r.Status);
+        var byCase = results.ToDictionary(r => r.Design.CaseId, StringComparer.Ordinal);
+        File.WriteAllLines(output, ["case\tentity\tstatus\tcells\tports\tgenerics\tcheck\tdetail",
+            .. cases.Select(c => byCase.TryGetValue(c.CaseId, out var r) ? Row(r) : $"{c.CaseId}\t\t{c.Skip}\t\t\t\t\t")]);
+        Summary(cases.Count, results);
         Console.WriteLine($"[census] {cases.Count} cases written to {output}");
         return 0;
     }
@@ -60,7 +35,7 @@ public static class Census
             r.CheckWarnings.ToString(CultureInfo.InvariantCulture), r.Detail);
     }
 
-    private static void Summary(int total, List<BenchNetlist> results)
+    private static void Summary(int total, IReadOnlyList<BenchNetlist> results)
     {
         Console.WriteLine($"[census] {total} cases; synthesized: {results.Count(r => r.Status == "ok")}; " +
                           string.Join(", ", results.Where(r => r.Status != "ok").GroupBy(r => r.Status).Select(g => $"{g.Key}: {g.Count()}")));

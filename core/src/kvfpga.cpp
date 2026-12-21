@@ -868,6 +868,8 @@ int32_t kvfpga_set_input(kvfpga* f, uint32_t port, const uint32_t* words, uint32
 
 int32_t kvfpga_settle(kvfpga* f, kvfpga_error* error) { return settle(f, true, error); }
 
+int32_t kvfpga_power_up(kvfpga* f, kvfpga_error* error) { return settle(f, false, error); }
+
 uint32_t kvfpga_read(const kvfpga* f, uint32_t vector, uint32_t* words, uint32_t word_count) {
   if (vector >= f->h->vectors) return 0;
   uint32_t w = width(f, vector), n = words_of(w);

@@ -11,7 +11,8 @@ namespace Kmila.Hardware.Fpga.Yosys;
 /// </summary>
 public sealed class YosysJsonSource(string json, string origin) : INetlistSource
 {
-    public Netlist Read(string top)
+    /// <summary>The netlist of <paramref name="top"/>; with null, of the only module (a flattened design has one).</summary>
+    public Netlist Read(string? top)
     {
         JsonDocument doc;
         try
@@ -25,9 +26,13 @@ public sealed class YosysJsonSource(string json, string origin) : INetlistSource
         using (doc)
         {
             var modules = Object(doc.RootElement, "modules", origin);
+            var names = modules.EnumerateObject().Select(m => m.Name).ToList();
+            if (top is null)
+                top = names.Count == 1
+                    ? names[0]
+                    : throw new FormatException($"{origin}: it has {(names.Count == 0 ? "no modules" : $"the modules {string.Join(", ", names)}")}: say which is the top.");
             if (!modules.TryGetProperty(top, out var module))
             {
-                var names = modules.EnumerateObject().Select(m => m.Name).ToList();
                 throw new FormatException($"{origin}: no module {top}; it has {(names.Count == 0 ? "none" : string.Join(", ", names))}. " +
                                           "The top is the entity's name in lower case (GHDL writes it so).");
             }

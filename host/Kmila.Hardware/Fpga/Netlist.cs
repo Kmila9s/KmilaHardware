@@ -38,14 +38,7 @@ public sealed record CellParam(string? Text, int Width, uint[] Words)
     public static CellParam FromText(string text) => new(text, 0, []);
 
     /// <summary>From bits written most significant first, as yosys does; <c>x</c> and <c>z</c> are 0 (D-HW24).</summary>
-    public static CellParam FromBits(string msbFirst)
-    {
-        var words = new uint[(msbFirst.Length + 31) / 32];
-        for (int i = 0; i < msbFirst.Length; i++)
-            if (msbFirst[msbFirst.Length - 1 - i] == '1')
-                words[i / 32] |= 1u << (i % 32);
-        return new CellParam(null, msbFirst.Length, words);
-    }
+    public static CellParam FromBits(string msbFirst) => new(null, msbFirst.Length, FpgaBits.FromText(msbFirst, msbFirst.Length, out _));
 
     public static CellParam FromInt(int value) => new(null, 32, [unchecked((uint)value)]);
 
@@ -120,6 +113,6 @@ public sealed record Netlist(string Top, string Origin, IReadOnlyList<NetPort> P
 /// <summary>Where a <see cref="Netlist"/> comes from (D-HW28): yosys's JSON today, Kmila's synthesizer later.</summary>
 public interface INetlistSource
 {
-    /// <summary>The netlist of <paramref name="top"/>, the design's top module or entity; a clear error otherwise.</summary>
-    Netlist Read(string top);
+    /// <summary>The netlist of <paramref name="top"/>, the design's top module or entity (null: the only one); a clear error otherwise.</summary>
+    Netlist Read(string? top);
 }

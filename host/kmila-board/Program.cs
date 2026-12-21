@@ -1,6 +1,7 @@
 using System.Globalization;
 using Kmila.Hardware.Boards;
 using Kmila.Hardware.Bridge;
+using Kmila.Hardware.Fpga;
 using Kmila.Hardware.Secrets;
 using Kmila.Hardware.Transport;
 
@@ -33,6 +34,14 @@ public static class Program
           kmila-board wifi pair --port P [--name PC] [--via "ssh HOST kmila-board"] [--key-stdin]
                                                                 empareja esta PC con la placa (la clave, al llavero)
           kmila-board wifi unpair --port P (--name PC | --all)  olvida una PC o todas
+          kmila-board fpga build --netlist F.json[.gz] [--top T] [--watches] --out F.kbit
+                                                                compila la red de yosys a un «bitstream Kmila»
+          kmila-board fpga sim (--kbit F.kbit | --netlist F.json[.gz] [--top T]) --trace T.trace[.gz]
+                                                                la FPGA virtual con las entradas del testbench, contra GHDL
+          kmila-board fpga sim (--kbit F.kbit | --netlist F.json[.gz] [--top T]) [--cycles N] [--clock C]
+                          [--set PUERTO=VALOR …] [--every K]   la FPGA virtual con el reloj C (sin la opción: la entrada
+                                                                de un bit que se llama como un reloj) N ciclos; las
+                                                                salidas tras cada K flancos (0: solo la velocidad)
 
         --board: dónde está la placa. Un puerto serie (/dev/ttyUSB0, COM3), su nombre (kmila-a1b2c3 o
           kmila-a1b2c3.local, como lo muestran find y wifi status) o tcp:DIRECCIÓN[:PUERTO]. Por Wi-Fi la PC se
@@ -58,6 +67,8 @@ public static class Program
         bench --clock fake: el mismo motor con la compuerta del reloj de la placa y una placa en memoria sin atraso
           (el techo del reloj de la placa en esta máquina).
         Ctrl+C detiene la corrida, para el reloj de la placa y devuelve los pines a entradas.
+        fpga: el núcleo nativo de la FPGA virtual (docs/KVFPGA.md). --set: bits de mayor a menor peso, o 0x y dígitos
+          hexadecimales. --watches: toda señal con nombre queda legible (depuración).
         """;
 
     public static async Task<int> Main(string[] args)
@@ -78,6 +89,8 @@ public static class Program
         {
             if (args[0] == "wifi")
                 return await WifiCommands.RunAsync(args.ElementAtOrDefault(1), Options.Parse(args.Skip(2)), cts.Token);
+            if (args[0] == "fpga")
+                return FpgaCommands.Run(args.ElementAtOrDefault(1), Options.Parse(args.Skip(2)));
             var options = Options.Parse(args.Skip(1));
             return args[0] switch
             {
@@ -96,7 +109,8 @@ public static class Program
             return 2;
         }
         catch (Exception ex) when (ex is BoardException or BridgeException or DesignLoadException or SecretStoreException
-                                       or InvalidDataException or KeyNotFoundException or DirectoryNotFoundException)
+                                       or InvalidDataException or KeyNotFoundException or DirectoryNotFoundException
+                                       or FileNotFoundException or FormatException or FpgaCompileException or KvfpgaException)
         {
             Console.Error.WriteLine($"kmila-board: {ex.Message}");
             if (Environment.GetEnvironmentVariable("KMILA_BOARD_TRACE") == "1")
@@ -253,7 +267,7 @@ public sealed class UsageException(string message) : Exception(message);
 internal sealed class Options
 {
     // Options that take no value.
-    private static readonly HashSet<string> FlagNames = new(StringComparer.Ordinal) { "--password-stdin", "--key-stdin", "--all", "--open", "--auto" };
+    private static readonly HashSet<string> FlagNames = new(StringComparer.Ordinal) { "--password-stdin", "--key-stdin", "--all", "--open", "--auto", "--watches" };
 
     private readonly Dictionary<string, List<string>> _values = new(StringComparer.Ordinal);
     private readonly HashSet<string> _flags = new(StringComparer.Ordinal);

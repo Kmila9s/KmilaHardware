@@ -129,6 +129,57 @@ public class FpgaTests
             $"the loop names both signals and their cells: {e.Message}");
     }
 
+    [Fact]
+    public void A_cell_feeding_other_bits_of_itself_is_not_a_loop_and_converts_gray_to_binary()
+    {
+        // GHDL + yosys for b(3) = g(3); b(i) = b(i+1) xor g(i): one 3-bit $xor whose A is {g3, its own Y[2:1]}.
+        const string gray = """
+            {"modules": {"gray2bin": {
+              "ports": {"g": {"direction": "input", "bits": [2, 3, 4, 5]}, "b": {"direction": "output", "bits": [6, 7, 8, 5]}},
+              "cells": {
+                "$xor$1": {"type": "$xor", "attributes": {"src": "gray2bin.vhdl:12.10-12.30"},
+                  "parameters": {"A_SIGNED": "0", "A_WIDTH": "3", "B_SIGNED": "0", "B_WIDTH": "3", "Y_WIDTH": "3"},
+                  "connections": {"A": [7, 8, 5], "B": [2, 3, 4], "Y": [6, 7, 8]}}
+              },
+              "netnames": {"b": {"hide_name": 0, "bits": [6, 7, 8, 5]}}
+            }}}
+            """;
+        using var f = Run(gray, "gray2bin");
+        var failures = new List<string>();
+        for (uint binary = 0; binary < 16; binary++)
+        {
+            uint g = binary ^ (binary >> 1);
+            f.Set(f.Port("g"), [g]);
+            f.Settle();
+            uint got = f.Read(f.Port("b"))[0];
+            if (got != binary) failures.Add($"g={g:X}: expected b={binary:X}, got {got:X}");
+        }
+        Assert.True(failures.Count == 0, $"Gray to binary through a word-level self loop:\n{string.Join("\n", failures)}");
+    }
+
+    [Fact]
+    public void A_real_loop_through_a_wide_cell_is_still_refused_bit_by_bit()
+    {
+        // y = not y, 2 bits wide: split bit by bit, each bit still reads itself.
+        const string loop = """
+            {"modules": {"lazo2": {
+              "ports": {"y": {"direction": "output", "bits": [2, 3]}},
+              "cells": {
+                "$not$1": {"type": "$not", "attributes": {"src": "lazo2.vhdl:7.3-7.14"},
+                  "parameters": {"A_SIGNED": "0", "A_WIDTH": "2", "Y_WIDTH": "2"},
+                  "connections": {"A": [2, 3], "Y": [2, 3]}}
+              },
+              "netnames": {"y": {"hide_name": 0, "bits": [2, 3]}}
+            }}}
+            """;
+        var netlist = new YosysJsonSource(loop, "lazo2.json").Read("lazo2");
+        var e = Assert.Throws<FpgaCompileException>(() => BitstreamCompiler.Compile(netlist));
+        Assert.True(e.Message.Contains("a combinational loop: ", StringComparison.Ordinal)
+                    && e.Message.Contains("$not $not$1[", StringComparison.Ordinal)
+                    && e.Message.Contains("(lazo2.vhdl:7.3-7.14)", StringComparison.Ordinal),
+            $"the loop names the bit of the cell and its source: {e.Message}");
+    }
+
     [Theory]
     [InlineData("$tribuf", "the virtual FPGA has no $tribuf cell")]
     [InlineData("$pow", "the virtual FPGA has no $pow cell")]
