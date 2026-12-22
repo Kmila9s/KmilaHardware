@@ -185,6 +185,23 @@ public class FpgaBlockTests
     }
 
     [Fact]
+    public void The_simulation_models_declare_every_block_as_the_package_does()
+    {
+        // kmila_hw_models.vhd is written by hand: each block's entity must have the generics and ports of its component,
+        // or a design that simulates with the models would not synthesize with the package, or the reverse.
+        static Dictionary<string, string> Units(string vhdl, string kind) =>
+            System.Text.RegularExpressions.Regex.Matches(System.Text.RegularExpressions.Regex.Replace(vhdl, "--[^\n]*", ""),
+                    $@"\b{kind}\s+(\w+)\s+is\b(.*?)\bend\s+{kind}\b", System.Text.RegularExpressions.RegexOptions.Singleline)
+                .ToDictionary(m => m.Groups[1].Value, m => string.Join(" ", m.Groups[2].Value.Split((char[])[' ', '\n', '\r', '\t'], StringSplitOptions.RemoveEmptyEntries)));
+        var components = Units(HardBlockSources.Vhdl, "component");
+        var entities = Units(HardBlockSources.Models, "entity");
+        var wrong = HardBlocks.All.Select(b => b.Type).Where(t => !entities.TryGetValue(t, out var e) || e != components[t])
+            .Select(t => entities.TryGetValue(t, out var e) ? $"{t}:\n  package: {components[t]}\n  models:  {e}" : $"{t}: no entity in the models").ToList();
+        Assert.True(wrong.Count == 0, $"hdl/kmila_hw/{HardBlockSources.ModelsFile} must declare each block as {HardBlockSources.VhdlFile} does " +
+                                      $"(generics and ports; layout and comments aside):\n{string.Join("\n", wrong)}");
+    }
+
+    [Fact]
     public void A_design_without_blocks_is_still_written_as_format_1()
     {
         var k = new Bitstream();

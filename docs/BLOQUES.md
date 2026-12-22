@@ -11,8 +11,11 @@ Así se describe en HDL lo que en C/C++ se haría con sus drivers.
   esa red y BLE convive con el Wi-Fi.
 
 ## Cómo se usa
-1. **Obtener la librería:** `kmila-board fpga library --out DIR` escribe `kmila_hw.vhd` (el paquete) y `kmila_hw.v`
-   (las cajas negras para yosys). La misma copia está en `hdl/kmila_hw/`.
+1. **Obtener la librería:** `kmila-board fpga library --out DIR` escribe tres archivos. La misma copia está en
+   `hdl/kmila_hw/`.
+   - `kmila_hw.vhd`: el paquete.
+   - `kmila_hw.v`: las cajas negras para yosys.
+   - `kmila_hw_models.vhd`: los modelos para simular (ver «En un simulador»).
 2. **En el diseño:** `use work.kmila_hw.all;` y una instancia con `port map`.
    - El `clk` del bloque va al **puerto de reloj del diseño**, el que da `FPGA_RUN`.
    - Una salida que no se usa va a `open`; una entrada que no se usa va a `'0'`.
@@ -114,6 +117,25 @@ Todos tienen además `clk : in std_logic`. Los anchos son los de la tabla; `duty
 ## En la PC
 `kmila-board fpga sim --block <instancia>=<transporte>` corre los bloques con transportes virtuales (HW-E6 E6.4): el
 mismo C++ de la placa, con otro transporte.
+
+## En un simulador: `kmila_hw_models.vhd`
+Para simular un diseño con bloques (Kmila, GHDL), se analiza `kmila_hw_models.vhd` junto con el paquete. Tiene una
+entidad por bloque, con los mismos genéricos y puertos que su componente.
+- **Hacen lo que el transporte `loop` de la PC:**
+  - lo que el bloque envía le vuelve, un paquete a la vez;
+  - cada envío se confirma en el mismo flanco (`tx_done` y `tx_ok` en 1);
+  - el enlace (`link_up`, `connected`) vale 1 desde el primer flanco;
+  - ESP-NOW oye todo lo que envía, sea cual sea `tx_dest`, con `rx_src` en 0.
+- **Siguen la misma lógica de flanco que el núcleo** (`core/src/kvfpga_blocks.cpp`):
+  - en cada flanco, primero el envío, luego los eventos y al final la recepción;
+  - `tx_ready` vale 1 desde el principio;
+  - un paquete más largo que el máximo del bloque se descarta entero, con `tx_done` y sin `tx_ok`.
+- **Dicen con `report` lo que el diseño envía:** cada byte de la UART, cada paquete y cada cambio del PWM.
+- **No son para síntesis.** En la placa, los bloques son sus periféricos: cajas negras para la red.
+- **Cosimulación:** cada caso de `conformance/kvfpga/blocks/` corre en GHDL bajo su testbench (`tb/CASO_tb.vhd`), con los
+  modelos. El oráculo guarda la traza de sus puertos (`tools/oracle.sh blocks`, `CASO.trace.gz`).
+  `FpgaBlockCosimTests` la repite en la FPGA virtual con transportes `loop` y exige los mismos valores en cada
+  intervalo.
 
 ## Lo que esta librería todavía no tiene
 ADC, I2C, SPI y el resto de los periféricos se suman con el mismo mecanismo. Grabar lo que llega por radio y repetirlo

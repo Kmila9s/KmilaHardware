@@ -52,12 +52,13 @@ internal static class FpgaCommands
         return 0;
     }
 
-    /// <summary>Writes the board's blocks library, kmila_hw (VHDL package and yosys's Verilog stubs), into --out.</summary>
+    /// <summary>Writes the board's blocks library, kmila_hw (VHDL package, yosys's Verilog stubs and the simulation models), into --out.</summary>
     private static int Library(Options o)
     {
         string folder = o.Require("--out");
         Directory.CreateDirectory(folder);
-        foreach (var (name, text) in new[] { (HardBlockSources.VhdlFile, HardBlockSources.Vhdl), (HardBlockSources.VerilogFile, HardBlockSources.Verilog) })
+        foreach (var (name, text) in new[] { (HardBlockSources.VhdlFile, HardBlockSources.Vhdl), (HardBlockSources.VerilogFile, HardBlockSources.Verilog),
+                                             (HardBlockSources.ModelsFile, HardBlockSources.Models) })
         {
             string path = Path.Combine(folder, name);
             File.WriteAllText(path, text);

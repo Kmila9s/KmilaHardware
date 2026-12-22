@@ -7,11 +7,28 @@ namespace Kmila.Hardware.Fpga;
 /// The library <c>kmila_hw</c> as source, written from <see cref="HardBlocks"/> (its one description): the VHDL package
 /// a design uses (<c>use work.kmila_hw.all;</c>, the recommended way; a design may declare the components itself, D-HW30)
 /// and the Verilog stubs yosys reads as black boxes (<c>read_verilog -lib</c>), so synthesis keeps each block as a cell.
-/// <c>kmila-board fpga library --out DIR</c> writes both; <c>hdl/kmila_hw/</c> holds them.
+/// Beside them, the blocks' simulation models (<see cref="Models"/>), which are written by hand.
+/// <c>kmila-board fpga library --out DIR</c> writes the three; <c>hdl/kmila_hw/</c> holds them.
 /// </summary>
 public static class HardBlockSources
 {
-    public const string VhdlFile = "kmila_hw.vhd", VerilogFile = "kmila_hw.v";
+    public const string VhdlFile = "kmila_hw.vhd", VerilogFile = "kmila_hw.v", ModelsFile = "kmila_hw_models.vhd";
+
+    /// <summary>
+    /// The blocks for a simulator (hdl/kmila_hw/kmila_hw_models.vhd, embedded in this assembly): an entity per block with
+    /// the shared edge logic and the PC's loop transport, analyzed with the package so that a design with blocks simulates
+    /// (Run, VCD) as the virtual FPGA runs it with <c>--block NAME=loop</c>. Not for synthesis.
+    /// </summary>
+    public static string Models => field ??= ReadModels();
+
+    private static string ReadModels()
+    {
+        using var stream = typeof(HardBlockSources).Assembly.GetManifestResourceStream(ModelsFile)
+            ?? throw new InvalidOperationException($"{typeof(HardBlockSources).Assembly.GetName().Name} was built without {ModelsFile} " +
+                                                   "(hdl/kmila_hw/, an EmbeddedResource of Kmila.Hardware.csproj): build it again from the KmilaHardware checkout.");
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd();
+    }
 
     private const string Header = "kmila_hw: the board's blocks (docs/BLOQUES.md). Written by kmila-board fpga library: do not edit.";
 

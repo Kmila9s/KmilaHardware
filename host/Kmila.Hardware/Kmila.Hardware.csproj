@@ -10,6 +10,10 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Kmila.Hardware.Tests" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- The blocks' simulation models, written by hand next to the package (Fpga/HardBlockSources.cs, Models). -->
+    <EmbeddedResource Include="../../hdl/kmila_hw/kmila_hw_models.vhd" LogicalName="kmila_hw_models.vhd" />
+  </ItemGroup>
 
   <!-- The virtual FPGA's native core (../../core, docs/KVFPGA.md): built with CMake into obj/kvfpga and copied next to
        this assembly and every project that references it (Fpga/NativeFpga.cs loads it from there). Without CMake the

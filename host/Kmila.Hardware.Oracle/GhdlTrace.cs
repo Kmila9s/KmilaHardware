@@ -18,16 +18,30 @@ namespace Kmila.Hardware.Oracle;
 public static partial class GhdlTrace
 {
     /// <summary>The trace, or why there is none: the run failed (<c>n/a:reference</c>) or the ports are not found as the netlist has them (<c>n/a:ports</c>).</summary>
-    public static async Task<(FpgaTrace? Trace, string Status, string Problem)> RunAsync(BenchDesign d, Netlist netlist, IReadOnlyList<string> comments, TimeSpan timeout)
+    public static Task<(FpgaTrace? Trace, string Status, string Problem)> RunAsync(BenchDesign d, Netlist netlist, IReadOnlyList<string> comments, TimeSpan timeout)
     {
         var request = CaseSimulation.Reference(d.Spec, d.Vhdl);
+        // Judged as the bench judges its golden: a clean run, or the failure the case expects. The trace stands for the
+        // dump this run does not write ("").
+        return RunAsync(request.Sources, request.Top, request.Standard ?? "08", request.DurationNs, netlist, comments, timeout,
+            (rc, log) => CaseSimulation.Golden(d.Spec, new ReferenceRun(rc == 0, "", log, rc)).Problem);
+    }
+
+    /// <summary>
+    /// The same for any sources (analyzed in their order) and testbench <paramref name="top"/>: GHDL runs until
+    /// <paramref name="stopTimeNs"/>, or with null until the testbench ends; <paramref name="judge"/> says what is wrong
+    /// with GHDL's run (its exit code and log), or null.
+    /// </summary>
+    public static async Task<(FpgaTrace? Trace, string Status, string Problem)> RunAsync(IReadOnlyList<string> sources, string top,
+        string standard, long? stopTimeNs, Netlist netlist, IReadOnlyList<string> comments, TimeSpan timeout, Func<int, string, string?> judge)
+    {
         string work = ToolRun.NewFolder();
         try
         {
-            string[] common = [$"--std={request.Standard ?? "08"}", "-fsynopsys", "-frelaxed"];
+            string[] common = [$"--std={standard}", "-fsynopsys", "-frelaxed"];
             var copies = new List<string>();
             string? architecture = null;
-            foreach (var source in request.Sources)
+            foreach (var source in sources)
             {
                 // The copy GhdlReferenceSimulator analyzes for the bench: time literals spaced, nothing else.
                 string name = Path.GetFileName(source), text = await File.ReadAllTextAsync(source);
@@ -39,11 +53,9 @@ public static partial class GhdlTrace
             if (rc != 0) return (null, "n/a:reference", $"ghdl -a failed (exit {rc}): {BenchCorpus.OneLine(log)}");
 
             var reader = new Reader(netlist, architecture);
-            (rc, log) = await ToolRun.RunAsync("ghdl", ["--elab-run", .. common, request.Top, "--trace-signals", $"--stop-time={request.DurationNs}ns"],
-                work, timeout, reader.Line);
-            // Judged as the bench judges its golden: a clean run, or the failure the case expects. The trace stands for
-            // the dump this run does not write ("").
-            if (CaseSimulation.Golden(d.Spec, new ReferenceRun(rc == 0, "", log, rc)).Problem is { } problem)
+            string[] stop = stopTimeNs is { } ns ? [$"--stop-time={ns}ns"] : [];
+            (rc, log) = await ToolRun.RunAsync("ghdl", ["--elab-run", .. common, top, "--trace-signals", .. stop], work, timeout, reader.Line);
+            if (judge(rc, log) is { } problem)
                 return (null, "n/a:reference", $"ghdl --elab-run: {problem}");
             return (reader.Trace(comments), "ok", "");
         }
