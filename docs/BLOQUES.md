@@ -116,7 +116,8 @@ Todos tienen además `clk : in std_logic`. Los anchos son los de la tabla; `duty
 
 ## En la PC
 `kmila-board fpga sim --block <instancia>=<transporte>` corre los bloques con transportes virtuales (HW-E6 E6.4): el
-mismo C++ de la placa, con otro transporte.
+mismo C++ de la placa, con otro transporte. `fpga record` y `fpga replay` (HW-E7, [`GRABACION.md`](GRABACION.md))
+repiten en la PC lo que los bloques recibieron en la placa.
 
 ## En un simulador: `kmila_hw_models.vhd`
 Para simular un diseño con bloques (Kmila, GHDL), se analiza `kmila_hw_models.vhd` junto con el paquete. Tiene una
@@ -139,4 +140,4 @@ entidad por bloque, con los mismos genéricos y puertos que su componente.
 
 ## Lo que esta librería todavía no tiene
 ADC, I2C, SPI y el resto de los periféricos se suman con el mismo mecanismo. Grabar lo que llega por radio y repetirlo
-igual en la PC queda para HW-E7.
+igual en la PC se hizo en HW-E7: [`GRABACION.md`](GRABACION.md).

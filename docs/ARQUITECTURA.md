@@ -57,6 +57,16 @@ temporizadores, PWM y ADC. Lo que Kmila use se declara aquí y, si es un pin, en
   - Con la regla, a 10 kHz el contador da unos 10 000 ciclos/s y el PING máximo se queda en unos 14 ms
     (`MEDICIONES.md`).
 
+## Grabar y reproducir (HW-E7)
+- **La grabadora y la reproducción están una sola vez** (`core/src/kvfpga_record.cpp`): la placa graba con ella, y la
+  PC graba (`fpga sim --record`) y reproduce (`fpga replay`, `FpgaReplay`) con ella. No hay una copia en C#.
+- **Se graba en los dos puntos por donde entra todo al diseño** (D-HW35): las entradas que `FpgaRunner` escribe y las
+  respuestas del transporte de cada bloque (`kvfpga_block_io`, envuelto por la grabadora).
+- **El flanco no espera a la PC** (D-HW36): la grabadora escribe en un búfer en RAM; si se llena, se detiene y la corrida
+  sigue. La tarea del puente lo vacía con `FPGA_RECORD_READ` bajo el mismo candado que la corrida.
+- **Leer por posición:** la placa guarda lo enviado hasta la siguiente lectura, porque el enlace USB a 921 600 baudios
+  pierde o retiene tramas (`GRABACION.md`).
+
 ## Variantes de firmware
 - **debug:** bus de depuración propio (mensajes `LOG` y `STATS`, eco de cada orden); más didáctico; cuesta tiempo de
   la placa.
@@ -84,6 +94,7 @@ La variante se compila con `-DKMILA_VARIANT_DEBUG=1` o `-DKMILA_VARIANT_DEBUG=0`
 | Núcleo de FPGA virtual | `core/` en C/C++ (`kvfpga`): el mismo código en el firmware (`lib_deps = symlink://../core`) y en la librería nativa de la PC (`NativeFpga`) |
 | La FPGA en la placa: carga por trozos, corrida, pines del `.kbit`, watches, estado, arranque automático | `firmware/lib/kmila_fpga` (lógica pura, con pruebas nativas); `firmware/src/fpga.cpp` solo pone la flash (LittleFS), la tarea del núcleo 1, el temporizador y los pads; en la PC, `BoardSession.Fpga` y `kmila-board fpga` |
 | Pines del `.kbit` (mapa → sección «Pines») | `Fpga/BoardLink` sobre `PinMap`, `PinMapValidator` y `BoardModel` (los mismos del puente) |
+| Grabar una corrida y reproducirla | `core/src/kvfpga_record.cpp` (placa y PC); en la PC, `Fpga/FpgaRecorder`, `FpgaReplay`, `KrecFile` y `Transport/FpgaRecordingReader` |
 
 ## Flujo de M-Puente
 ```

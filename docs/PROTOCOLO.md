@@ -1,4 +1,4 @@
-# Protocolo Kmila ↔ placa, versión 0 (revisión 4, 2026-12-21)
+# Protocolo Kmila ↔ placa, versión 0 (revisión 5, 2026-12-22)
 
 Transportes:
 - **USB serie:** 8N1; arranca a 115 200 baudios (`KMILA_BAUD` en la placa) y la PC puede subir la velocidad con
@@ -18,8 +18,10 @@ Todo número multibyte va en little-endian.
   arranque automático, borrado y watches (debug). Ver «FPGA en la placa».
 - **Revisión 4 (2026-12-21, HW-E6):** los bloques de la placa (PWM, UART, UDP, ESP-NOW y BLE) en el `.kbit` v2. No
   agrega tramas: solo los problemas 15–18 de `FPGA_STATUS_REPLY`. Ver «Bloques de la placa (rev. 4)».
+- **Revisión 5 (2026-12-22, HW-E7):** grabar la corrida en la placa para reproducirla en la PC: el byte «grabar» de
+  `FPGA_RUN` y `FPGA_RECORD_READ`/`FPGA_RECORD_REPLY`. Ver «Grabación (rev. 5)» y `GRABACION.md`.
 
-Las revisiones 1, 2, 3 y 4 son **aditivas**:
+Las revisiones 1, 2, 3, 4 y 5 son **aditivas**:
 - el marco, los tipos y los cuerpos de la revisión 0 no cambian, y sus vectores siguen válidos;
 - el byte de versión del saludo sigue en 0;
 - la placa anuncia en su saludo qué sabe hacer (capacidades). Una placa con firmware 0.1, sin capacidades, sigue
@@ -65,12 +67,13 @@ El byte de versión solo cambia si un cambio deja de ser compatible.
 | 0x16 | `FPGA_LOAD_BEGIN` | `tamaño:u32, crc32:u32` | `ACK` | 3 |
 | 0x17 | `FPGA_LOAD` | `offset:u32, datos:1–246 bytes` | `ACK` | 3 |
 | 0x18 | `FPGA_LOAD_END` | — | `ACK` (con `OK`, el `.kbit` quedó guardado) | 3 |
-| 0x19 | `FPGA_RUN` | `modo:u8, puerto_reloj:u8, frec_mhz:u32, ciclos:u32` (10 bytes) | `ACK` | 3 |
+| 0x19 | `FPGA_RUN` | `modo:u8, puerto_reloj:u8, frec_mhz:u32, ciclos:u32` (10 bytes), y en la rev. 5 `grabar:u8` opcional | `ACK` | 3 (5) |
 | 0x1A | `FPGA_STOP` | — | `ACK` | 3 |
 | 0x1B | `FPGA_STATUS` | — | `FPGA_STATUS_REPLY` | 3 |
 | 0x1C | `FPGA_AUTORUN` | `activo:u8` y, si es 1, los 10 bytes de `FPGA_RUN` | `ACK` | 3 |
 | 0x1D | `FPGA_ERASE` | — | `ACK` | 3 |
 | 0x1E | `FPGA_WATCH` | `n:u8, n × señal:u16` | `FPGA_WATCH_REPLY` | 3, solo debug |
+| 0x1F | `FPGA_RECORD_READ` | `desde:u64` | `FPGA_RECORD_REPLY` | 5 |
 
 Al configurar un pin como entrada (modos 0–2) la placa responde el `ACK` y enseguida un `INPUT` con su nivel actual,
 para que el diseño arranque con el valor real. Después manda un `INPUT` por cada flanco (con antirrebote de 5 ms en la
@@ -104,9 +107,10 @@ polaridad aplicada por la PC).
 | 0x8B | `AUTH_OK` | `etiqueta_placa:32` | 2 |
 | 0x8C | `FPGA_STATUS_REPLY` | ver «FPGA en la placa» (85 bytes) | 3 |
 | 0x8D | `FPGA_WATCH_REPLY` | ver «FPGA en la placa» — **solo variante debug** | 3 |
+| 0x8E | `FPGA_RECORD_REPLY` | `estado:u8, ciclos:u64, pendientes:u32, datos:0–237 bytes` — ver «Grabación» | 5 |
 
-Las respuestas `WIFI_SCAN_REPLY`, `WIFI_STATUS_REPLY`, `AUTH_OK`, `FPGA_STATUS_REPLY` y `FPGA_WATCH_REPLY` llevan en
-`seq` el de la orden que contestan.
+Las respuestas `WIFI_SCAN_REPLY`, `WIFI_STATUS_REPLY`, `AUTH_OK`, `FPGA_STATUS_REPLY`, `FPGA_WATCH_REPLY` y
+`FPGA_RECORD_REPLY` llevan en `seq` el de la orden que contestan.
 `STATS` (debug) agrega en la revisión 2 `firmas_malas:u32, reconexiones:u32` (24 bytes).
 
 `variante`: 0 raw, 1 debug.
@@ -418,6 +422,31 @@ bloques se sigue escribiendo como formato 1, byte a byte igual, y lo corren tamb
 - **La sesión no se detiene con los bloques:** el flanco de la FPGA solo toca colas; la radio y los drivers corren en
   sus propias tareas (`ARQUITECTURA.md`).
 
+## Grabación (rev. 5)
+Firmware 0.7.0 (HW-E7, `docs/GRABACION.md`): la placa graba lo que entra al diseño durante una corrida y la PC lo baja
+mientras corre, para reproducirla igual con el mismo núcleo. Sirve en debug y en raw, por USB y por Wi-Fi.
+- **`FPGA_RUN` con 11 bytes:** el último es «grabar» (1: grabar, 0: no; otro valor, `BAD_ARGUMENT`). Con los 10 de
+  siempre no graba, y los vectores de la revisión 3 siguen válidos.
+- **`FPGA_RECORD_READ` `desde:u64`:** el byte del flujo desde el que la PC lee: cuántos ya tiene.
+  - La placa libera los anteriores y contesta `FPGA_RECORD_REPLY` con los que siguen (hasta 237).
+  - Los que envía los guarda hasta la siguiente lectura: si la respuesta se pierde o llega tarde, la PC pide de nuevo
+    desde el mismo byte.
+  - Un `desde` fuera de lo que guarda (antes de lo liberado o después de lo escrito) recibe `BAD_ARGUMENT`, y la
+    variante debug dice el rango en su log.
+- **`FPGA_RECORD_REPLY`:**
+  - `estado`: 0, ninguna grabación desde el arranque; 1, grabando; 2, terminada (la corrida terminó o se detuvo);
+    3, llena (el búfer se llenó y la grabación se detuvo; la corrida sigue);
+  - `ciclos`: los de la corrida;
+  - `pendientes`: los bytes que quedan después de los que lleva. La PC lee hasta que el estado no es 1 y `pendientes`
+    es 0;
+  - `datos`: el flujo de registros (`GRABACION.md`, «Registros»).
+- **Cómo sabe la PC si la placa graba:** por la versión del firmware del saludo (≥ 0.7.0), como con los bloques en la
+  revisión 4. `BoardSession.FpgaRunRecordedAsync` lo rechaza con un firmware anterior y dice que se flashee 0.7.0; un
+  firmware anterior contestaría `BAD_LENGTH` al `FPGA_RUN` de 11 bytes.
+- **El enlace a 921 600 baudios:** el puente USB del DevKit (CP2102, sin control de flujo) a veces retiene tramas de
+  la placa varios segundos o pierde bytes cuando ella envía sin pausa. La lectura por posición lo cubre: la PC pide de
+  nuevo y la grabación llega entera (`FpgaRecordingReader`).
+
 ## Estados (`ACK.estado`)
 | Código | Nombre | Significado | Rev. |
 |---|---|---|---|
@@ -453,6 +482,10 @@ La PC traduce cada estado a un mensaje claro con la placa, el puerto del diseño
 `tipo | seq | cuerpo`; la trama COBS incluye el `0x00` final). La prueba de C++ (`pio test -e native`) y la de .NET
 (`dotnet test`) leen el mismo archivo. Los vectores de cada revisión se agregan al final: los anteriores no
 cambian.
+
+La revisión 5 cambió uno de sus propios vectores antes de publicarse: `fpga_record_read` era sin cuerpo y ahora lleva
+`desde:u64` (con `fpga_record_read_from_237` al lado), porque las pruebas con la placa mostraron que una lectura que
+libera lo que envía pierde bytes cuando una respuesta no llega. Ningún vector de las revisiones 0–4 cambió.
 
 `conformance/auth.txt` (revisión 2) trae una sesión firmada completa, calculada con `hmac` de Python:
 - **`handshake`:** clave, los dos nonces, las dos etiquetas y `Ks`;
