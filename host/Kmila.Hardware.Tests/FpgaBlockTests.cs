@@ -142,6 +142,26 @@ public class FpgaBlockTests
     }
 
     [Fact]
+    public void An_input_may_read_the_pin_its_block_drives_and_an_output_may_not_take_it()
+    {
+        // conformance/kvfpga/blocks/pwm_probe: its PWM drives `out`, and its input `pad` reads that pin back.
+        string path = Path.Combine(AppContext.BaseDirectory, "conformance", "kvfpga", "blocks", "pwm_probe.json.gz");
+        Bitstream Probe() => BitstreamCompiler.Compile(new YosysJsonSource(FpgaFiles.ReadText(path), path).Read("pwm_probe")).Bitstream;
+        PinMap Map(params PinBinding[] bindings) => new()
+        {
+            Board = "esp32-devkitc",
+            Bindings = bindings,
+            Blocks = new Dictionary<string, IReadOnlyDictionary<string, string>> { ["u_pwm"] = new Dictionary<string, string> { ["out"] = "GPIO16" } },
+            Source = "pwm.json",
+        };
+        var reads = BoardLink.Apply(Probe(), Map(new PinBinding { Port = "pad", Pin = "GPIO16", Dir = BindingDirection.In }), Esp32);
+        Assert.True(reads.Count == 0, $"the input pad reads GPIO16, which u_pwm drives: {string.Join(" | ", reads)}");
+        var drives = BoardLink.Apply(Probe(), Map(new PinBinding { Port = "samples[0]", Pin = "GPIO16", Dir = BindingDirection.Out }), Esp32);
+        Assert.True(drives.Any(p => p.Contains("blocks: u_pwm (kmila_pwm): pin GPIO16 is already used by binding #1", StringComparison.Ordinal)),
+            $"an output binding and the PWM cannot both drive GPIO16: {string.Join(" | ", drives)}");
+    }
+
+    [Fact]
     public void The_native_cores_block_types_have_the_ports_of_the_catalogue()
     {
         static string Shape(HardBlock b) =>

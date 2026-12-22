@@ -5,7 +5,8 @@ namespace Kmila.Hardware.Boards;
 /// <summary>
 /// Every reason a <see cref="PinMap"/> cannot drive a board with a design, one line each, naming the map file, the
 /// section (binding, clock, display, block), the port, the pin and why (rule 25). A board pin has one owner: a binding,
-/// the clock (its pin or its echo), a display or a block (a UART's tx and rx may share one: a loopback).
+/// the clock (its pin or its echo), a display or a block (a UART's tx and rx may share one: a loopback; and an input
+/// binding may read the pin a block drives, as the design reading its own PWM or TX).
 /// </summary>
 internal sealed class PinMapValidator(PinMap map, BoardModel board, IReadOnlyList<DesignPort> ports, IReadOnlyList<DesignBlock> blocks)
 {
@@ -17,6 +18,8 @@ internal sealed class PinMapValidator(PinMap map, BoardModel board, IReadOnlyLis
     private readonly List<string> _problems = [];
     // Board pin → who uses it, as written in messages; binding owners keep the «binding #n» wording.
     private readonly Dictionary<string, string> _owner = new(StringComparer.OrdinalIgnoreCase);
+    // Board pins of input bindings: a block may drive one of them, and the design reads it back.
+    private readonly HashSet<string> _inputBindingPins = new(StringComparer.OrdinalIgnoreCase);
 
     public IReadOnlyList<string> Problems()
     {
@@ -65,6 +68,9 @@ internal sealed class PinMapValidator(PinMap map, BoardModel board, IReadOnlyLis
                 if (shared is not null && string.Equals(shared, pin.Name, StringComparison.OrdinalIgnoreCase) && b.Type == "kmila_uart")
                     continue;
                 shared = pin.Name;
+                // The design reads the pad its block drives (an input binding on it): the pad stays the block's output.
+                if (role.Output && _inputBindingPins.Contains(pin.Name))
+                    continue;
                 Claim(at, pin, $"block {b.Name} ({role.Role})");
             }
         }
@@ -119,6 +125,8 @@ internal sealed class PinMapValidator(PinMap map, BoardModel board, IReadOnlyLis
                 _problems.Add($"{at}: pin {pin.Name} is already used by {other}; one pin, one binding.");
             else
                 _owner[pin.Name] = $"binding #{i + 1}";
+            if (b.Dir == BindingDirection.In)
+                _inputBindingPins.Add(pin.Name);
         }
     }
 

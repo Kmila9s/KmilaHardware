@@ -103,7 +103,7 @@ AckStatus plan_pins(const kvfpga* f, FpgaPinAllowed allowed, FpgaPin* out, size_
   return kOk;
 }
 
-AckStatus plan_block_pins(const kvfpga* f, FpgaPinAllowed allowed, const FpgaPin* pins, size_t pin_count,
+AckStatus plan_block_pins(const kvfpga* f, FpgaPinAllowed allowed, FpgaPin* pins, size_t pin_count,
                           FpgaBlockPin* out, size_t& count, FpgaProblemRecord& p) {
   count = 0;
   const uint32_t blocks = kvfpga_block_count(f);
@@ -115,7 +115,11 @@ AckStatus plan_block_pins(const kvfpga* f, FpgaPinAllowed allowed, const FpgaPin
       if (kvfpga_param(f, k, &param) != KVFPGA_OK || param.kind != KVFPGA_PARAM_PIN) continue;
       const bool input = (param.flags & KVFPGA_PIN_INPUT) != 0;
       bool taken = false;
-      for (size_t i = 0; i < pin_count; i++) taken = taken || pins[i].gpio == param.value;
+      for (size_t i = 0; i < pin_count; i++) {
+        if (pins[i].gpio != param.value) continue;
+        taken = taken || input || pins[i].output();
+        pins[i].raw = !input && !pins[i].output();  // the design reads the pad its block drives
+      }
       for (size_t i = 0; i < count; i++) taken = taken || (out[i].gpio == param.value && out[i].block != b);
       if (count >= kFpgaMaxBlockPins || param.value < 0 || param.value > 0xFF || taken ||
           !allowed(uint8_t(param.value), input ? uint8_t(kModeInput) : uint8_t(kModeOutput)))
@@ -148,7 +152,7 @@ int32_t FpgaRunner::start(kvfpga* f, const FpgaPin* pins, size_t count, const Fp
       slot_[i] = slot_of(pins[i], outputs_, output_ports_);
       continue;
     }
-    debounce_[i].reset(io.read(pins[i].gpio), now_us, debounce_us);
+    debounce_[i].reset(io.read(pins[i].gpio), now_us, pins[i].raw ? 0 : debounce_us);
     slot_[i] = slot_of(pins[i], inputs_, input_ports_);
   }
   if (run_.clocked()) {

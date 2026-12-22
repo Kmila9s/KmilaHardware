@@ -66,6 +66,7 @@ public class FpgaBoardLinkTests
     [InlineData("uart_probe", "uart-probe-fpga-esp32.json")]
     [InlineData("uart_probe_fast", "uart-probe-fast-fpga-esp32.json")]
     [InlineData("pwm_probe", "pwm-probe-fpga-esp32.json")]
+    [InlineData("pwm_probe_slow", "pwm-probe-slow-fpga-esp32.json")]
     [InlineData("espnow_probe", "espnow-probe-fpga-esp32.json")]
     [InlineData("espnow_probe_nobody", "espnow-probe-fpga-esp32.json")]
     [InlineData("udp_echo", "net-echo-fpga-esp32.json")]

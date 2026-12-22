@@ -74,6 +74,8 @@ TaskHandle_t task = nullptr;
 SemaphoreHandle_t task_go = nullptr;    // given by start_run: a run begins
 SemaphoreHandle_t task_exit = nullptr;  // given by the task when its run ends (its cycles, a core error, or a stop)
 volatile bool stop_requested = false;
+// Passes of the bridge's loop (fpga_loop counts them on loopTask); the timer mode reads them to leave the loop its turn.
+volatile uint32_t loop_passes = 0;
 bool running = false;  // the loop's view: a run started and not yet ended by fpga_loop or stop_run
 // The design's clock in timer mode: a hardware timer (GPTimer) whose interrupt is on core 1, the FPGA's core. Not an
 // esp_timer: its callbacks run in one task on core 0, shared with the Wi-Fi and mDNS, which held it up to 5 s while the
@@ -225,16 +227,30 @@ void run_design() {
   int32_t status = KVFPGA_OK;
   kvfpga_error e = {};
   bool high = false;
+  uint32_t window_start = micros(), passes_seen = loop_passes;
   while (!stop_requested && status == KVFPGA_OK && !runner.done()) {
     if (run.mode == kFpgaTimer) {
       // The timer notifies each half period; with none in a tick, the inputs are read (an asynchronous reset acts).
       const uint32_t halves = ulTaskNotifyTake(pdTRUE, 1);
-      Locked l;
-      const uint32_t now = micros();  // the half periods that piled up are a few µs apart: one instant for the debounce
-      if (halves == 0) status = runner.poll(pads, now, &e);
-      for (uint32_t i = 0; i < halves && status == KVFPGA_OK && !runner.done() && !stop_requested; i++) {
-        high = !high;
-        status = runner.edge(high, pads, now, &e);
+      uint32_t now;
+      {
+        Locked l;
+        now = micros();  // the half periods that piled up are a few µs apart: one instant for the debounce
+        if (halves == 0) status = runner.poll(pads, now, &e);
+        for (uint32_t i = 0; i < halves && status == KVFPGA_OK && !runner.done() && !stop_requested; i++) {
+          high = !high;
+          status = runner.edge(high, pads, now, &e);
+        }
+      }
+      // D-HW29: the bridge's loop keeps its turn, as in the other modes. A clock the design cannot keep (counter8's edge
+      // measured 50-75 µs per wake here, against 9 µs back to back in the fastest mode) leaves the task no time blocked
+      // but the interrupt's own, and loopTask, which serves the session on this core, would never run (from 4 kHz). A slice without one
+      // pass of the loop rests the task a tick; the half periods that pile up meanwhile run when it wakes, so the
+      // clock runs slower than asked, as the run's cycles show.
+      if (now - window_start >= kSliceUs) {
+        if (loop_passes == passes_seen) vTaskDelay(1);
+        window_start = micros();
+        passes_seen = loop_passes;
       }
       continue;
     }
@@ -568,6 +584,7 @@ void fpga_begin() {
 }
 
 void fpga_loop() {
+  loop_passes = loop_passes + 1;
   if (!running || xSemaphoreTake(task_exit, 0) != pdTRUE) return;  // the run is still going
   end_run();
   DEBUG_LOG(1, "fpga: the run ended by itself after %lu cycles: its pins back to input", (unsigned long)runner.cycles());

@@ -108,6 +108,7 @@ struct FpgaPin {
   uint32_t port;
   uint32_t vector;
   uint32_t bit;
+  bool raw = false;  // an input on a pad the design's block drives (plan_block_pins): read as it is, no debounce
   bool output() const { return mode == kModeOutput; }
 };
 constexpr size_t kFpgaMaxPins = 64;
@@ -130,8 +131,9 @@ constexpr size_t kFpgaMaxBlockPins = 16;
 
 // The pins of the open design's blocks into out[kFpgaMaxBlockPins]: kOk, or kPinNotAllowed with problem 16 (the block,
 // its GPIO) for one the board does not allow in its role, one a port's pin (`pins`, plan_pins's) or another block has,
-// or more than out holds. A block's own two pins on one GPIO are its loopback (UART tx = rx) and pass.
-AckStatus plan_block_pins(const kvfpga* f, FpgaPinAllowed allowed, const FpgaPin* pins, size_t pin_count,
+// or more than out holds. A block's own two pins on one GPIO are its loopback (UART tx = rx) and pass, and so does a
+// port's input pin on a GPIO the block drives: the design reads its block's pad (that pin becomes `raw`).
+AckStatus plan_block_pins(const kvfpga* f, FpgaPinAllowed allowed, FpgaPin* pins, size_t pin_count,
                           FpgaBlockPin* out, size_t& count, FpgaProblemRecord& p);
 
 // Runs an open design on the board's pins: each input pin feeds its bit (debounced when debounce_us > 0, as the

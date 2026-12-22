@@ -163,9 +163,39 @@ void test_block_pins_are_planned_with_their_role() {
   snprintf(message, sizeof message, "problem %u (block %lu, GPIO%lu); expected 16 (block 0, GPIO4)", p.problem,
            (unsigned long)p.expected, (unsigned long)p.got);
   TEST_ASSERT_TRUE_MESSAGE(p.problem == kProblemBlockPin && p.expected == 0 && p.got == 4, message);
-  const FpgaPin port_on_gpio4 = {4, kModeOutput, false, 0, 0, 0};
+  FpgaPin port_on_gpio4 = {4, kModeOutput, false, 0, 0, 0};
   TEST_ASSERT_EQUAL_MESSAGE(kPinNotAllowed, plan_block_pins(f, any_pin, &port_on_gpio4, 1, block_pins, block_count, p),
                             "a port's pin on GPIO4 leaves it to no block");
+}
+
+// pwm_probe-esp32.kbit: its PWM drives GPIO16, and its port `pad` reads GPIO16 back (enable on GPIO13).
+void test_a_port_may_read_the_pad_its_block_drives_without_debounce() {
+  std::vector<uint32_t> words;
+  uint32_t bytes = 0;
+  read_kbit("pwm_probe-esp32.kbit", words, bytes);
+  uint32_t need = 0;
+  kvfpga_error e = {};
+  TEST_ASSERT_EQUAL_MESSAGE(KVFPGA_OK, kvfpga_measure(reinterpret_cast<const uint8_t*>(words.data()), bytes, &need, &e),
+                            "kvfpga_measure of pwm_probe-esp32.kbit");
+  std::vector<uint64_t> a((need + 7) / 8, 0);
+  kvfpga* f = kvfpga_open(reinterpret_cast<const uint8_t*>(words.data()), bytes, a.data(), need, &e);
+  TEST_ASSERT_NOT_NULL_MESSAGE(f, "kvfpga_open of pwm_probe-esp32.kbit");
+  FpgaPin pins[kFpgaMaxPins];
+  FpgaBlockPin block_pins[kFpgaMaxBlockPins];
+  size_t count = 0, block_count = 0;
+  FpgaProblemRecord p;
+  TEST_ASSERT_EQUAL_MESSAGE(kOk, plan_pins(f, any_pin, pins, count, p), "pwm_probe's port pins");
+  TEST_ASSERT_EQUAL_MESSAGE(kOk, plan_block_pins(f, any_pin, pins, count, block_pins, block_count, p),
+                            "an input port on the PWM's own pad passes");
+  bool pad_raw = false, enable_raw = true;
+  for (size_t i = 0; i < count; i++) {
+    if (pins[i].gpio == 16) pad_raw = pins[i].raw;
+    if (pins[i].gpio == 13) enable_raw = pins[i].raw;
+  }
+  snprintf(message, sizeof message, "GPIO16 (pad) raw %d, GPIO13 (enable) raw %d; expected 1 and 0: only the block's pad "
+           "skips the debounce", int(pad_raw), int(enable_raw));
+  TEST_ASSERT_TRUE_MESSAGE(pad_raw && !enable_raw && block_count == 1 && block_pins[0].gpio == 16 && !block_pins[0].input,
+                           message);
 }
 
 void test_a_design_with_blocks_needs_a_clock() {
@@ -565,6 +595,7 @@ int main() {
   RUN_TEST(test_status_bodies_match_the_vectors);
   RUN_TEST(test_autorun_record_round_trips);
   RUN_TEST(test_block_pins_are_planned_with_their_role);
+  RUN_TEST(test_a_port_may_read_the_pad_its_block_drives_without_debounce);
   RUN_TEST(test_a_design_with_blocks_needs_a_clock);
   RUN_TEST(test_runner_runs_the_blocks_edge_by_edge);
   return UNITY_END();

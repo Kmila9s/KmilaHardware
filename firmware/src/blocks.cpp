@@ -155,6 +155,7 @@ esp_err_t start_pwm(Driver& d, const kvfpga* f, const kvfpga_block_info& b) {
   c.timer_sel = d.timer;
   c.duty = 0;
   err = ledc_channel_config(&c);
+  if (err == ESP_OK) err = gpio_input_enable(gpio_num_t(c.gpio_num));  // a design may read its PWM's pad
   if (err != ESP_OK) return err;
   ledc_timers_used++;
   ledc_channels_used++;
@@ -180,6 +181,7 @@ esp_err_t start_uart(Driver& d, const kvfpga* f, const kvfpga_block_info& b) {
   c.source_clk = UART_SCLK_DEFAULT;
   err = uart_param_config(d.uart, &c);
   if (err == ESP_OK && tx != rx) err = uart_set_pin(d.uart, tx, rx, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
+  if (err == ESP_OK && tx != rx) err = gpio_input_enable(gpio_num_t(tx));  // a design may read its TX pad
   if (err == ESP_OK && tx == rx) {
     // tx and rx on one pad, the UART's loopback: the pad drives TX and also feeds RX through the GPIO matrix.
     err = uart_set_pin(d.uart, tx, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
