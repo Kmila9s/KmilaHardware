@@ -354,6 +354,10 @@ public sealed class NativeFpga : IDisposable
         [DllImport(Library)] public static extern int kvfpga_measure(IntPtr image, uint length, out uint arenaBytes, ref Error error);
         [DllImport(Library)] public static extern IntPtr kvfpga_open(IntPtr image, uint length, IntPtr arena, uint arenaBytes, ref Error error);
         [DllImport(Library)] public static extern int kvfpga_reset(IntPtr f, ref Error error);
+        // The board's blocks (kvfpga_blocks.h, NativeBlocks).
+        [DllImport(Library)] public static extern uint kvfpga_blocks_measure(IntPtr f);
+        [DllImport(Library)] public static extern IntPtr kvfpga_blocks_open(IntPtr f, IntPtr arena, uint arenaBytes, ref Error error);
+        [DllImport(Library)] public static extern int kvfpga_blocks_edge(IntPtr b, uint clockPort, ref NativeBlocks.Io io, ref Error error);
         [DllImport(Library)] public static extern uint kvfpga_port_count(IntPtr f);
         [DllImport(Library)] public static extern int kvfpga_port(IntPtr f, uint index, out SignalInfo info);
         [DllImport(Library)] public static extern uint kvfpga_watch_count(IntPtr f);

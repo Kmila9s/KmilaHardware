@@ -783,14 +783,10 @@ struct WithBlocks {
     TEST_ASSERT_NOT_NULL_MESSAGE(b, fpga.describe());
     fpga.settle();
   }
-  // One clock cycle, the way the board and the PC run it (kvfpga_blocks.h, steps 1 to 4).
+  // One clock cycle, the way the board and the PC run it (kvfpga_blocks_edge, then the falling edge).
   void cycle(Wire& w) {
     kvfpga_block_io io = w.io();
-    kvfpga_blocks_sample(b);
-    fpga.set(0, {1});
-    fpga.settle();
-    TEST_ASSERT_EQUAL_INT32_MESSAGE(KVFPGA_OK, kvfpga_blocks_update(b, &io, &fpga.error), fpga.describe());
-    fpga.settle();
+    TEST_ASSERT_EQUAL_INT32_MESSAGE(KVFPGA_OK, kvfpga_blocks_edge(b, 0, &io, &fpga.error), fpga.describe());
     fpga.set(0, {0});
     fpga.settle();
   }

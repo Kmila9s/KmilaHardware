@@ -43,73 +43,8 @@ begin
   end process;
 end architecture;
 
-library ieee;
-use ieee.std_logic_1164.all;
-use ieee.numeric_std.all;
-
-entity kmila_uart is
-  generic (
-    BAUD : integer range 300 to 5000000 := 115200);
-  port (
-    clk : in std_logic;
-    tx_data : in std_logic_vector(7 downto 0);
-    tx_valid : in std_logic;
-    tx_ready : out std_logic;
-    rx_data : out std_logic_vector(7 downto 0);
-    rx_valid : out std_logic;
-    rx_ready : in std_logic;
-    rx_overrun : out std_logic);
-end entity;
-
-architecture loopback of kmila_uart is
-  signal shown_data : std_logic_vector(7 downto 0) := x"00";
-  signal shown_valid : std_logic := '0';
-begin
-  process (clk)
-    constant DEPTH : natural := 4096;
-    type byte_queue is array (0 to DEPTH - 1) of std_logic_vector(7 downto 0);
-    variable queue : byte_queue;
-    variable head, count : natural := 0;
-    variable shown : boolean := false;
-  begin
-    if rising_edge(clk) then
-      -- The design → block stream: a byte passes when tx_valid and tx_ready are 1 (tx_ready is always 1: the loop
-      -- takes every byte at once). It goes back to the block's own input.
-      if tx_valid = '1' then
-        assert count < DEPTH
-          report "kmila_uart: " & integer'image(DEPTH) & " bytes are waiting for the design to read them (rx_ready); " &
-                 "the model holds no more"
-          severity failure;
-        queue((head + count) mod DEPTH) := tx_data;
-        count := count + 1;
-        report "kmila_uart: sent 0x" & to_hstring(tx_data);
-      end if;
-      -- The block → design stream: the byte shown passes when rx_valid and rx_ready are 1; then the next one shows.
-      if shown and rx_ready = '1' then
-        shown := false;
-      end if;
-      if not shown and count > 0 then
-        shown_data <= queue(head);
-        head := (head + 1) mod DEPTH;
-        count := count - 1;
-        shown := true;
-      elsif not shown then
-        shown_data <= x"00";
-      end if;
-      if shown then
-        shown_valid <= '1';
-      else
-        shown_valid <= '0';
-      end if;
-    end if;
-  end process;
-  tx_ready <= '1';
-  rx_data <= shown_data;
-  rx_valid <= shown_valid;
-  rx_overrun <= '0';
-end architecture;
-
--- The packet blocks share one edge logic: kmila_packet_loop, a byte stream with `last` and a queue of packets.
+-- The blocks with a byte stream share one edge logic: kmila_packet_loop, bytes with `last` and a queue of packets (a
+-- UART's are one byte each).
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
@@ -138,15 +73,14 @@ architecture loopback of kmila_packet_loop is
 begin
   process (clk)
     constant DEPTH : natural := 16384;  -- bytes waiting, in all the packets the design has not read yet
-    constant PACKETS : natural := 1024;
-    type byte_array is array (natural range <>) of std_logic_vector(7 downto 0);
-    type length_array is array (0 to PACKETS - 1) of natural;
-    variable building : byte_array(0 to MAX_PACKET - 1);
-    variable building_len : natural := 0;
-    variable too_long : boolean := false;
-    variable queue : byte_array(0 to DEPTH - 1);
+    type byte_array is array (0 to DEPTH - 1) of std_logic_vector(7 downto 0);
+    type length_array is array (0 to DEPTH - 1) of natural;  -- as many packets as bytes: a UART's are one byte each
+    variable queue : byte_array;
     variable lengths : length_array;
     variable byte_head, byte_count, packet_head, packet_count : natural := 0;
+    -- the packet the design is writing: its bytes go to the queue after the waiting ones, counted when it ends
+    variable building_len : natural := 0;
+    variable too_long : boolean := false;
     -- the packet shown to the design: its first byte in the queue, its length, the byte shown now
     variable rx_start, rx_len, rx_at : natural := 0;
     variable sent, dropped : boolean;
@@ -157,7 +91,11 @@ begin
       -- The design → block stream (tx_ready is always 1): bytes up to `last` make a packet.
       if tx_valid = '1' then
         if building_len < MAX_PACKET then
-          building(building_len) := tx_data;
+          assert byte_count + building_len < DEPTH and packet_count < DEPTH
+            report KIND & ": " & integer'image(packet_count) & " packets (" & integer'image(byte_count) &
+                   " bytes) are waiting for the design to read them (rx_ready); the model holds no more"
+            severity failure;
+          queue((byte_head + byte_count + building_len) mod DEPTH) := tx_data;
           building_len := building_len + 1;
         else
           too_long := true;
@@ -167,17 +105,11 @@ begin
             report KIND & ": a packet longer than " & integer'image(MAX_PACKET) & " bytes was dropped whole";
             dropped := true;
           else
-            assert byte_count + building_len <= DEPTH and packet_count < PACKETS
-              report KIND & ": " & integer'image(packet_count) & " packets (" & integer'image(byte_count) &
-                     " bytes) are waiting for the design to read them (rx_ready); the model holds no more"
-              severity failure;
-            for i in 0 to building_len - 1 loop
-              queue((byte_head + byte_count + i) mod DEPTH) := building(i);
-            end loop;
-            lengths((packet_head + packet_count) mod PACKETS) := building_len;
+            report KIND & ": sent a packet of " & integer'image(building_len) & " bytes, the first 0x" &
+                   to_hstring(queue((byte_head + byte_count) mod DEPTH));
+            lengths((packet_head + packet_count) mod DEPTH) := building_len;
             byte_count := byte_count + building_len;
             packet_count := packet_count + 1;
-            report KIND & ": sent a packet of " & integer'image(building_len) & " bytes, the first 0x" & to_hstring(building(0));
             sent := true;
           end if;
           building_len := 0;
@@ -185,16 +117,8 @@ begin
         end if;
       end if;
       -- The loop confirms a send at once; a dropped packet is done and not ok.
-      if sent or dropped then
-        done <= '1';
-      else
-        done <= '0';
-      end if;
-      if sent then
-        ok <= '1';
-      else
-        ok <= '0';
-      end if;
+      done <= '1' when sent or dropped else '0';
+      ok <= '1' when sent else '0';
       up <= '1';
       -- The block → design stream: the byte shown passes when rx_valid and rx_ready are 1.
       if rx_len > 0 and rx_ready = '1' then
@@ -210,22 +134,12 @@ begin
         rx_start := byte_head;
         rx_len := lengths(packet_head);
         rx_at := 0;
-        packet_head := (packet_head + 1) mod PACKETS;
+        packet_head := (packet_head + 1) mod DEPTH;
         packet_count := packet_count - 1;
       end if;
-      if rx_len > 0 then
-        shown_valid <= '1';
-        shown_data <= queue((rx_start + rx_at) mod DEPTH);
-        if rx_at + 1 = rx_len then
-          shown_last <= '1';
-        else
-          shown_last <= '0';
-        end if;
-      else
-        shown_valid <= '0';
-        shown_data <= x"00";
-        shown_last <= '0';
-      end if;
+      shown_valid <= '1' when rx_len > 0 else '0';
+      shown_data <= queue((rx_start + rx_at) mod DEPTH) when rx_len > 0 else x"00";
+      shown_last <= '1' when rx_len > 0 and rx_at + 1 = rx_len else '0';
     end if;
   end process;
   tx_done <= done;
@@ -234,6 +148,36 @@ begin
   rx_last <= shown_last;
   rx_valid <= shown_valid;
   link <= up;
+end architecture;
+
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+
+entity kmila_uart is
+  generic (
+    BAUD : integer range 300 to 5000000 := 115200);
+  port (
+    clk : in std_logic;
+    tx_data : in std_logic_vector(7 downto 0);
+    tx_valid : in std_logic;
+    tx_ready : out std_logic;
+    rx_data : out std_logic_vector(7 downto 0);
+    rx_valid : out std_logic;
+    rx_ready : in std_logic;
+    rx_overrun : out std_logic);
+end entity;
+
+architecture loopback of kmila_uart is
+begin
+  -- A byte is a one-byte packet: what the design sends comes back to its own input, as a UART on one pad (tx_ready
+  -- is always 1, and nothing is ever lost: rx_overrun stays 0).
+  stream : entity work.kmila_packet_loop
+    generic map (KIND => "kmila_uart", MAX_PACKET => 1)
+    port map (clk => clk, tx_data => tx_data, tx_last => '1', tx_valid => tx_valid, tx_done => open, tx_ok => open,
+              rx_data => rx_data, rx_last => open, rx_valid => rx_valid, rx_ready => rx_ready, link => open);
+  tx_ready <= '1';
+  rx_overrun <= '0';
 end architecture;
 
 library ieee;

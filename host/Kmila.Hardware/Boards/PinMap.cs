@@ -177,10 +177,26 @@ public sealed record PinMap
     public IReadOnlyList<MapDisplay> Displays { get; init; } = [];
     /// <summary>
     /// The pins of the design's board blocks, by instance and role (<c>"blocks": {"u_pwm": {"out": "LED"}}</c>; HW-E6,
-    /// docs/BLOQUES.md). Only the board's FPGA runs blocks; the bridge has none.
+    /// docs/BLOQUES.md). Only the board's FPGA runs blocks; the bridge has none. Instances and roles ignore case, as in
+    /// VHDL.
     /// </summary>
-    public IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Blocks { get; init; } =
-        new Dictionary<string, IReadOnlyDictionary<string, string>>();
+    public IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Blocks
+    {
+        get;
+        init => field = IgnoreCase(value, "blocks", inner => (IReadOnlyDictionary<string, string>)IgnoreCase(inner, "a block's pins", v => v));
+    } = new Dictionary<string, IReadOnlyDictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+
+    // A copy whose keys ignore case; two keys that differ only in case are one name written twice.
+    private static Dictionary<string, TOut> IgnoreCase<TIn, TOut>(IReadOnlyDictionary<string, TIn> given, string what, Func<TIn, TOut> copy)
+    {
+        var result = new Dictionary<string, TOut>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, value) in given)
+            if (!result.TryAdd(key, copy(value)))
+                throw new InvalidDataException(
+                    $"{what}: '{result.Keys.First(k => string.Equals(k, key, StringComparison.OrdinalIgnoreCase))}' and '{key}' are the same name " +
+                    "(case is ignored, as in VHDL): keep one.");
+        return result;
+    }
 
     /// <summary>The file it was read from (for messages).</summary>
     [JsonIgnore] public string Source { get; init; } = "<map>";
@@ -198,6 +214,10 @@ public sealed record PinMap
         catch (JsonException ex)
         {
             throw new InvalidDataException($"{path}: not a valid map file at line {ex.LineNumber + 1}: {ex.Message}", ex);
+        }
+        catch (InvalidDataException ex)
+        {
+            throw new InvalidDataException($"{path}: {ex.Message}", ex);
         }
         return (map ?? throw new InvalidDataException($"{path}: empty map file.")) with { Source = path };
     }

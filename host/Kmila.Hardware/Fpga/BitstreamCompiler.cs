@@ -55,6 +55,8 @@ internal sealed class Compilation(Netlist n, FpgaCompileOptions options)
     private readonly Bitstream _k = new();
     private readonly Dictionary<int, (int Vector, int Bit)> _driver = [];
     private readonly Dictionary<int, string> _drivenBy = [];
+    // A block cell's generics and parameters, checked once when its outputs are made (BlockOutputs) and used by Block.
+    private readonly Dictionary<NetCell, (Dictionary<string, long> Generics, List<FpgaBlockParam> Parameters)> _blockGenerics = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<string, int> _operands = new(StringComparer.Ordinal);
     private readonly Dictionary<(int, int, bool), int> _extended = [];
     private readonly Dictionary<string, int> _constants = new(StringComparer.Ordinal);
@@ -150,7 +152,8 @@ internal sealed class Compilation(Netlist n, FpgaCompileOptions options)
     /// <summary>What the block drives into the design: a vector for each of its out ports, in the library's order.</summary>
     private int[] BlockOutputs(NetCell c, HardBlock block)
     {
-        var generics = Generics(c, block, out _);
+        var generics = Generics(c, block, out var parameters);
+        _blockGenerics[c] = (generics, parameters);
         var outs = block.Ports.Where(p => p.Direction == BlockPortDirection.Out).ToList();
         var vectors = new int[outs.Count];
         for (int k = 0; k < outs.Count; k++)
@@ -170,7 +173,7 @@ internal sealed class Compilation(Netlist n, FpgaCompileOptions options)
     /// </summary>
     private void Block(NetCell c, HardBlock block, int[] outputs)
     {
-        var generics = Generics(c, block, out var parameters);
+        var (generics, parameters) = _blockGenerics[c];
         foreach (var name in c.Connections.Keys.Where(k => k != HardBlock.Clock && block.Ports.All(p => p.Name != k)))
             throw new FpgaCompileException($"{n.Origin}: {c.Where}: {block.Type} has no port {name}; its ports are " +
                                            $"{HardBlock.Clock}, {string.Join(", ", block.Ports.Select(p => p.Name))} (docs/BLOQUES.md).");

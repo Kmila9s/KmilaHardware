@@ -13,8 +13,7 @@ namespace Kmila.Hardware.Tests;
 /// </summary>
 public class FpgaBlockTransportTests
 {
-    private static NativeFpga Design(string json, string top) =>
-        NativeFpga.Open(BitstreamCompiler.Compile(new YosysJsonSource(json, top + ".json").Read(top)).Bitstream.ToBytes(), top + ".kbit");
+    private static NativeFpga Design(string json, string top) => TestDesigns.Open(json, top, top + ".json");
 
     private static string Bits(long value, int width) =>
         string.Join(", ", Enumerable.Range(0, width).Select(i => (value >> i & 1) == 1 ? "\"1\"" : "\"0\""));
@@ -23,13 +22,13 @@ public class FpgaBlockTransportTests
     // real time).
     private static void Run(Func<bool> done, TimeSpan limit, params (NativeBlocks Blocks, NativeFpga Fpga)[] designs)
     {
-        uint[] low = [0], high = [1];
+        uint[] low = [0];
         var watch = Stopwatch.StartNew();
         while (!done() && watch.Elapsed < limit)
             foreach (var (blocks, fpga) in designs)
             {
                 var clock = fpga.Port("clk");
-                blocks.RisingEdge(clock, high);
+                blocks.RisingEdge(clock);
                 fpga.Set(clock, low);
                 fpga.Settle();
             }
@@ -119,8 +118,7 @@ public class FpgaBlockTransportTests
     {
         // conformance/kvfpga/blocks: GHDL + yosys's netlist of the design the board's test runs (tools/oracle.sh blocks).
         string path = Path.Combine(AppContext.BaseDirectory, "conformance", "kvfpga", "blocks", probe + ".json.gz");
-        using var fpga = NativeFpga.Open(BitstreamCompiler.Compile(new YosysJsonSource(FpgaFiles.ReadText(path), path).Read(probe))
-            .Bitstream.ToBytes(), probe + ".kbit");
+        using var fpga = TestDesigns.OpenFile(path, probe);
         using var blocks = new NativeBlocks(fpga, new Dictionary<string, IBlockTransport> { [block] = new LoopTransport() });
         fpga.Set(fpga.Port("clk"), [0]);
         fpga.PowerUp();

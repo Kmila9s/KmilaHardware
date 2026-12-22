@@ -225,12 +225,10 @@ int32_t FpgaRunner::edge(bool rising, PinIo& io, uint32_t now_us, kvfpga_error* 
   bool changed = false;
   if (int32_t s = read_inputs(io, now_us, changed, error)) return s;
   const uint32_t level = rising ? 1u : 0u;
-  const bool blocks = rising && blocks_;
-  if (blocks) kvfpga_blocks_sample(blocks_);
-  if (kvfpga_set_input(f_, run_.clock_port, &level, 1, error) != KVFPGA_OK) return error->code;
-  if (int32_t s = kvfpga_settle(f_, error)) return s;
-  if (blocks) {
-    if (int32_t s = kvfpga_blocks_update(blocks_, block_io_, error)) return s;
+  if (rising && blocks_) {
+    if (int32_t s = kvfpga_blocks_edge(blocks_, run_.clock_port, block_io_, error)) return s;
+  } else {
+    if (kvfpga_set_input(f_, run_.clock_port, &level, 1, error) != KVFPGA_OK) return error->code;
     if (int32_t s = kvfpga_settle(f_, error)) return s;
   }
   clock_high_ = rising;

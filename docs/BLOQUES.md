@@ -28,8 +28,8 @@ Así se describe en HDL lo que en C/C++ se haría con sus drivers.
    ```json
    "blocks": { "u_pwm": { "out": "LED" }, "u_uart": { "tx": "GPIO17", "rx": "GPIO16" } }
    ```
-   Se revisan como los demás: que el pin exista, no esté reservado y sirva para eso, con un solo dueño por pin. La UART
-   puede usar el mismo pin para `tx` y `rx`: es su bucle de prueba.
+   Se revisan como los demás: que el pin exista, no esté reservado y sirva para eso, con un solo dueño por pin. Los pines
+   de un mismo bloque sí pueden compartir uno: la UART con `tx` y `rx` en el mismo pin es su bucle de prueba.
 5. **Cargar y correr:** `fpga load` y `fpga run` en modo temporizador o lo más rápido posible. En modo libre, sin reloj,
    los bloques no corren y `FPGA_RUN` lo rechaza diciendo por qué.
 

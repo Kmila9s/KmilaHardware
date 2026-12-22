@@ -43,6 +43,9 @@ public sealed class NativeBlocks : IDisposable
     private readonly StatusFn _status;
     private readonly PwmFn _pwm;
     private Io _io;  // passed by reference to the core
+    // What crosses to and from a transport, reused at every edge: it grows to the longest packet the core asks for.
+    private byte[] _packet = [];
+    private readonly byte[] _mac = new byte[6];
     private Exception? _failure;
     private bool _disposed;
 
@@ -68,10 +71,10 @@ public sealed class NativeBlocks : IDisposable
             Status = Marshal.GetFunctionPointerForDelegate(_status),
             Pwm = Marshal.GetFunctionPointerForDelegate(_pwm),
         };
-        uint bytes = kvfpga_blocks_measure(fpga.Handle);
+        uint bytes = NativeFpga.Native.kvfpga_blocks_measure(fpga.Handle);
         _arena = Marshal.AllocHGlobal((nint)Math.Max(bytes, 8));
         var error = default(NativeFpga.Native.Error);
-        _handle = kvfpga_blocks_open(fpga.Handle, _arena, bytes, ref error);
+        _handle = NativeFpga.Native.kvfpga_blocks_open(fpga.Handle, _arena, bytes, ref error);
         if (_handle == IntPtr.Zero)
         {
             Marshal.FreeHGlobal(_arena);
@@ -79,22 +82,21 @@ public sealed class NativeBlocks : IDisposable
         }
     }
 
-    /// <summary>One rising edge of <paramref name="clock"/>: sample the blocks, the design's edge, the blocks' edge, settle.</summary>
-    public void RisingEdge(FpgaSignal clock, uint[] high)
+    /// <summary>
+    /// One rising edge of the input <paramref name="clock"/> as the board takes it (kvfpga_blocks_edge): the blocks
+    /// sample the design, the design takes its edge, then the blocks take theirs. The falling edge is the caller's.
+    /// </summary>
+    public void RisingEdge(FpgaSignal clock)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        kvfpga_blocks_sample(_handle);
-        _fpga.Set(clock, high);
-        _fpga.Settle();
         var error = default(NativeFpga.Native.Error);
-        int status = kvfpga_blocks_update(_handle, ref _io, ref error);
+        int status = NativeFpga.Native.kvfpga_blocks_edge(_handle, (uint)_fpga.IndexOf(clock), ref _io, ref error);
         if (_failure is { } failure)
         {
             _failure = null;
             throw new KvfpgaException($"{_fpga.Origin}: {failure.Message}") { Source = failure.Source };
         }
         if (status != 0) throw new KvfpgaException($"{_fpga.Origin}: {NativeFpga.Describe(error)}");
-        _fpga.Settle();
     }
 
     public void Dispose()
@@ -107,45 +109,82 @@ public sealed class NativeBlocks : IDisposable
 
     // ---- From the core ----
 
-    private uint Guard(uint block, string what, Func<IBlockTransport, uint> call)
+    // A transport that throws does not cross into the core: RisingEdge throws it, with the block and the call.
+    private uint Fail(uint block, string what, Exception ex)
     {
-        if (_failure is not null || _transports[block] is not { } t) return 0;
+        _failure = new InvalidOperationException($"block {_fpga.Blocks[(int)block].Name}: its transport failed to {what}: {ex.Message}", ex);
+        return 0;
+    }
+
+    private void Room(uint bytes)
+    {
+        if (_packet.Length < bytes) _packet = new byte[bytes];
+    }
+
+    private IBlockTransport? Transport(uint block) => _failure is null ? _transports[block] : null;
+
+    private uint Send(IntPtr user, uint block, IntPtr data, uint length, IntPtr dest)
+    {
+        if (_failure is null && _transports[block] is null) return 1;  // nobody listens: taken and dropped
+        if (Transport(block) is not { } t) return 0;
         try
         {
-            return call(t);
+            Room(length);
+            Marshal.Copy(data, _packet, 0, (int)length);
+            int mac = dest == IntPtr.Zero ? 0 : 6;
+            if (mac > 0) Marshal.Copy(dest, _mac, 0, 6);
+            return t.Send(_packet.AsSpan(0, (int)length), _mac.AsSpan(0, mac)) ? 1u : 0u;
         }
         catch (Exception ex)
         {
-            // Not across the native boundary: RisingEdge throws it, with the block and the call.
-            _failure = new InvalidOperationException($"block {_fpga.Blocks[(int)block].Name}: its transport failed to {what}: {ex.Message}", ex);
-            return 0;
+            return Fail(block, "send", ex);
         }
     }
 
-    private uint Send(IntPtr user, uint block, IntPtr data, uint length, IntPtr dest) =>
-        _transports[block] is null ? 1u : Guard(block, "send", t =>
+    private uint Receive(IntPtr user, uint block, IntPtr data, uint capacity, IntPtr src)
+    {
+        if (Transport(block) is not { } t) return 0;
+        try
         {
-            var bytes = new byte[length];
-            Marshal.Copy(data, bytes, 0, (int)length);
-            var mac = new byte[dest == IntPtr.Zero ? 0 : 6];
-            if (mac.Length > 0) Marshal.Copy(dest, mac, 0, 6);
-            return t.Send(bytes, mac) ? 1u : 0u;
-        });
-
-    private uint Receive(IntPtr user, uint block, IntPtr data, uint capacity, IntPtr src) =>
-        Guard(block, "receive", t =>
-        {
-            var bytes = new byte[capacity];
-            var mac = new byte[6];
-            int n = Math.Clamp(t.Receive(bytes, mac), 0, (int)capacity);
-            Marshal.Copy(bytes, 0, data, n);
-            Marshal.Copy(mac, 0, src, 6);
+            Room(capacity);
+            Array.Clear(_mac);
+            int n = Math.Clamp(t.Receive(_packet.AsSpan(0, (int)capacity), _mac), 0, (int)capacity);
+            if (n == 0) return 0;
+            Marshal.Copy(_packet, 0, data, n);
+            Marshal.Copy(_mac, 0, src, 6);
             return (uint)n;
-        });
+        }
+        catch (Exception ex)
+        {
+            return Fail(block, "receive", ex);
+        }
+    }
 
-    private uint Status(IntPtr user, uint block) => Guard(block, "report its state", t => t.Status());
+    private uint Status(IntPtr user, uint block)
+    {
+        if (Transport(block) is not { } t) return 0;
+        try
+        {
+            return t.Status();
+        }
+        catch (Exception ex)
+        {
+            return Fail(block, "report its state", ex);
+        }
+    }
 
-    private void Pwm(IntPtr user, uint block, uint duty, uint enable) => Guard(block, "set the PWM", t => { t.Pwm(duty, enable != 0); return 0; });
+    private void Pwm(IntPtr user, uint block, uint duty, uint enable)
+    {
+        if (Transport(block) is not { } t) return;
+        try
+        {
+            t.Pwm(duty, enable != 0);
+        }
+        catch (Exception ex)
+        {
+            Fail(block, "set the PWM", ex);
+        }
+    }
 
     // ---- Native ----
 
@@ -155,14 +194,8 @@ public sealed class NativeBlocks : IDisposable
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate void PwmFn(IntPtr user, uint block, uint duty, uint enable);
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct Io
+    internal struct Io
     {
         public IntPtr User, Send, Receive, Status, Pwm;
     }
-
-    private const string Library = "kvfpga";
-    [DllImport(Library)] private static extern uint kvfpga_blocks_measure(IntPtr f);
-    [DllImport(Library)] private static extern IntPtr kvfpga_blocks_open(IntPtr f, IntPtr arena, uint arenaBytes, ref NativeFpga.Native.Error error);
-    [DllImport(Library)] private static extern void kvfpga_blocks_sample(IntPtr b);
-    [DllImport(Library)] private static extern int kvfpga_blocks_update(IntPtr b, ref Io io, ref NativeFpga.Native.Error error);
 }

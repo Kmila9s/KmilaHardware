@@ -169,7 +169,6 @@ public static class TraceReplay
                 throw new KvfpgaException($"{origin}: the blocks take their edge with the clock, and the trace has no 1-bit input '{clock}' " +
                                           $"(its inputs are {string.Join(", ", trace.Ports.Where(p => p.Direction == PortDirection.Input).Select(p => p.Name))}).");
         }
-        uint[] high = [1];
         var outputs = Enumerable.Range(0, trace.Ports.Count).Where(i => trace.Ports[i].Direction == PortDirection.Output).ToList();
         // Per output: the reference as words, or null when it is not 0/1 (or not known yet); and a buffer to read into.
         var expected = new uint[]?[trace.Ports.Count];
@@ -247,7 +246,7 @@ public static class TraceReplay
             }
             if (inputs)
             {
-                if (rising) blocks!.RisingEdge(map[clockPort], high);
+                if (rising) blocks!.RisingEdge(map[clockPort]);
                 else fpga.Settle();
                 started = true;
                 if (next) intervals++;

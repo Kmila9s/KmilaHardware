@@ -117,6 +117,12 @@ public sealed class Bitstream
 {
     public const int FormatVersion = 1;
     public const int BlocksFormatVersion = 2;
+
+    /// <summary>The format a .kbit's header gives (after its magic "KBIT"); null when the bytes are not a .kbit.</summary>
+    public static int? FormatOf(ReadOnlySpan<byte> image) =>
+        image.Length >= 6 && image[..4].SequenceEqual(Magic) ? BinaryPrimitives.ReadUInt16LittleEndian(image[4..]) : null;
+
+    private static ReadOnlySpan<byte> Magic => "KBIT"u8;
     public const int HeaderBytes = 64;
     public const int BlocksHeaderBytes = 72;
 
@@ -262,7 +268,7 @@ public sealed class Bitstream
         uint[] tail = [.. blockWords, .. paramWords];
         for (int i = 0; i < tail.Length; i++)
             BinaryPrimitives.WriteUInt32LittleEndian(span[(blocksAt + i * 4)..], tail[i]);
-        "KBIT"u8.CopyTo(span);
+        Magic.CopyTo(span);
         BinaryPrimitives.WriteUInt16LittleEndian(span[4..], (ushort)(withBlocks ? BlocksFormatVersion : FormatVersion));
         if (withBlocks)
         {

@@ -33,7 +33,7 @@ const kvfpga_block_port_info kBle[] = {{"connected", 0, 1, nullptr}, {"rx_data",
 // so the board's RAM holds a few of them. The UART's bytes come in chunks of up to 64.
 const kvfpga_block_type_info kTypes[] = {
     {"kmila_pwm", KV_COUNT(kPwm), kPwm, 0},           {"kmila_uart", KV_COUNT(kUart), kUart, 64},
-    {"kmila_udp", KV_COUNT(kUdp), kUdp, 512},         {"kmila_espnow", KV_COUNT(kEspNow), kEspNow, 250},
+    {"kmila_udp", KV_COUNT(kUdp), kUdp, KVFPGA_BLOCK_MAX_PACKET},         {"kmila_espnow", KV_COUNT(kEspNow), kEspNow, 250},
     {"kmila_ble", KV_COUNT(kBle), kBle, 244},
 };
 
@@ -177,18 +177,18 @@ uint64_t mac_value(const uint8_t (&m)[6]) {
 
 // The design → block stream: a byte passes when tx_valid (sampled) and tx_ready (what the block drove) are both 1.
 // Returns the TX_DONE/TX_OK events of a packet dropped here (too long).
-uint32_t transmit(Block* b, const kvfpga_block_io* io, void* user) {
+uint32_t transmit(Block* b, const kvfpga_block_io* io) {
   uint32_t events = 0;
   const bool packets = has(b, kTxLast);
   const uint8_t* dest = has(b, kTxDest) ? b->dest : nullptr;
   if (b->tx_pending) {
-    if (!io->send || io->send(user, b->index, b->tx, b->tx_len, dest)) b->tx_pending = false, b->tx_len = 0;
+    if (!io->send || io->send(io->user, b->index, b->tx, b->tx_len, dest)) b->tx_pending = false, b->tx_len = 0;
   } else if (in(b, kTxValid) && (b->out[kTxReady][0] & 1u)) {
     const uint8_t byte = (uint8_t)b->in[kTxData][0];
     if (!packets) {
       b->tx[0] = byte;
       b->tx_len = 1;
-      b->tx_pending = io->send && !io->send(user, b->index, b->tx, 1, nullptr);
+      b->tx_pending = io->send && !io->send(io->user, b->index, b->tx, 1, nullptr);
       if (!b->tx_pending) b->tx_len = 0;
     } else {
       if (b->tx_len == 0 && dest) mac(b->dest, value(b->in[kTxDest]));
@@ -203,7 +203,7 @@ uint32_t transmit(Block* b, const kvfpga_block_io* io, void* user) {
           b->tx_too_long = false;
           events = KVFPGA_IO_TX_DONE;
         } else {
-          b->tx_pending = io->send && !io->send(user, b->index, b->tx, b->tx_len, dest);
+          b->tx_pending = io->send && !io->send(io->user, b->index, b->tx, b->tx_len, dest);
           if (!b->tx_pending) b->tx_len = 0;
         }
       }
@@ -214,11 +214,11 @@ uint32_t transmit(Block* b, const kvfpga_block_io* io, void* user) {
 }
 
 // The block → design stream: the byte shown passes when rx_valid (driven) and rx_ready (sampled) are both 1.
-void receive(Block* b, const kvfpga_block_io* io, void* user) {
+void receive(Block* b, const kvfpga_block_io* io) {
   if ((b->out[kRxValid][0] & 1u) && in(b, kRxReady) && ++b->rx_at >= b->rx_len) b->rx_len = b->rx_at = 0;
   if (b->rx_len == 0 && io->receive) {
     memset(b->src, 0, sizeof b->src);
-    b->rx_len = io->receive(user, b->index, b->rx, b->type->max_packet, b->src);
+    b->rx_len = io->receive(io->user, b->index, b->rx, b->type->max_packet, b->src);
     if (b->rx_len > b->type->max_packet) b->rx_len = b->type->max_packet;  // a transport may not overrun the buffer
     b->rx_at = 0;
   }
@@ -227,6 +227,44 @@ void receive(Block* b, const kvfpga_block_io* io, void* user) {
   set(b, kRxData, shown ? b->rx[b->rx_at] : 0);
   if (has(b, kRxLast)) set(b, kRxLast, shown && b->rx_at + 1 == b->rx_len);
   if (has(b, kRxSrc)) set(b, kRxSrc, shown ? mac_value(b->src) : 0);
+}
+
+// Step 1: what the design drives into the blocks, settled before the edge.
+void sample(kvfpga_blocks* b) {
+  for (uint32_t i = 0; i < b->count; i++) {
+    Block* k = &b->blocks[i];
+    for (int r = 0; r < kRoles; r++)
+      if (k->port[r] != kNone && k->to_block[r]) kvfpga_read(b->f, k->vector[r], k->in[r], 2);
+  }
+}
+
+// Step 3, after the design's edge: each block takes its edge; `changed` when one of its outputs did.
+int32_t update(kvfpga_blocks* b, const kvfpga_block_io* io, bool& changed, kvfpga_error* error) {
+  static const kvfpga_block_io kNothing = {nullptr, nullptr, nullptr, nullptr, nullptr};
+  if (!io) io = &kNothing;
+  for (uint32_t i = 0; i < b->count; i++) {
+    Block* k = &b->blocks[i];
+    uint32_t before[kRoles][2];
+    memcpy(before, k->out, sizeof before);
+    if (has(k, kDuty)) {
+      const uint32_t duty = (uint32_t)value(k->in[kDuty]), enable = k->in[kEnable][0] & 1u;
+      if (io->pwm && (!k->pwm_known || duty != k->pwm_duty || enable != k->pwm_enable)) io->pwm(io->user, k->index, duty, enable);
+      k->pwm_known = true;
+      k->pwm_duty = duty;
+      k->pwm_enable = enable;
+    }
+    uint32_t events = has(k, kTxValid) ? transmit(k, io) : 0;
+    events |= io->status ? io->status(io->user, k->index) : 0;
+    if (has(k, kLink)) set(k, kLink, (events & KVFPGA_IO_LINK) != 0);
+    if (has(k, kTxDone)) set(k, kTxDone, (events & KVFPGA_IO_TX_DONE) != 0);
+    if (has(k, kTxOk)) set(k, kTxOk, (events & KVFPGA_IO_TX_DONE) && (events & KVFPGA_IO_TX_OK));
+    if (has(k, kRxOverrun)) set(k, kRxOverrun, (events & KVFPGA_IO_OVERRUN) != 0);
+    if (has(k, kRxValid)) receive(k, io);
+    if (memcmp(before, k->out, sizeof before) == 0) continue;  // the design already sees these outputs
+    changed = true;
+    if (int32_t s = write_outputs(b->f, k, error)) return s;
+  }
+  return KVFPGA_OK;
 }
 
 }  // namespace
@@ -277,36 +315,15 @@ kvfpga_blocks* kvfpga_blocks_open(kvfpga* f, void* arena, uint32_t arena_bytes, 
   return b;
 }
 
-void kvfpga_blocks_sample(kvfpga_blocks* b) {
-  for (uint32_t i = 0; i < b->count; i++) {
-    Block* k = &b->blocks[i];
-    for (int r = 0; r < kRoles; r++)
-      if (k->port[r] != kNone && k->to_block[r]) kvfpga_read(b->f, k->vector[r], k->in[r], 2);
-  }
-}
-
-int32_t kvfpga_blocks_update(kvfpga_blocks* b, const kvfpga_block_io* io, kvfpga_error* error) {
-  static const kvfpga_block_io kNothing = {nullptr, nullptr, nullptr, nullptr, nullptr};
-  if (!io) io = &kNothing;
-  for (uint32_t i = 0; i < b->count; i++) {
-    Block* k = &b->blocks[i];
-    if (has(k, kDuty)) {
-      const uint32_t duty = (uint32_t)value(k->in[kDuty]), enable = k->in[kEnable][0] & 1u;
-      if (io->pwm && (!k->pwm_known || duty != k->pwm_duty || enable != k->pwm_enable)) io->pwm(io->user, k->index, duty, enable);
-      k->pwm_known = true;
-      k->pwm_duty = duty;
-      k->pwm_enable = enable;
-    }
-    uint32_t events = has(k, kTxValid) ? transmit(k, io, io->user) : 0;
-    events |= io->status ? io->status(io->user, k->index) : 0;
-    if (has(k, kLink)) set(k, kLink, (events & KVFPGA_IO_LINK) != 0);
-    if (has(k, kTxDone)) set(k, kTxDone, (events & KVFPGA_IO_TX_DONE) != 0);
-    if (has(k, kTxOk)) set(k, kTxOk, (events & KVFPGA_IO_TX_DONE) && (events & KVFPGA_IO_TX_OK));
-    if (has(k, kRxOverrun)) set(k, kRxOverrun, (events & KVFPGA_IO_OVERRUN) != 0);
-    if (has(k, kRxValid)) receive(k, io, io->user);
-    if (int32_t s = write_outputs(b->f, k, error)) return s;
-  }
-  return KVFPGA_OK;
+int32_t kvfpga_blocks_edge(kvfpga_blocks* b, uint32_t clock_port, const kvfpga_block_io* io, kvfpga_error* error) {
+  static const uint32_t kHigh = 1;
+  sample(b);
+  if (int32_t s = kvfpga_set_input(b->f, clock_port, &kHigh, 1, error)) return s;
+  if (int32_t s = kvfpga_settle(b->f, error)) return s;
+  bool changed = false;
+  if (int32_t s = update(b, io, changed, error)) return s;
+  // The blocks' new outputs, when one changed; settling with nothing new would only walk the registers again.
+  return changed ? kvfpga_settle(b->f, error) : KVFPGA_OK;
 }
 
 }  // extern "C"

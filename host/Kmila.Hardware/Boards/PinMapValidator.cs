@@ -44,17 +44,15 @@ internal sealed class PinMapValidator(PinMap map, BoardModel board, IReadOnlyLis
         {
             var block = HardBlocks.Find(b.Type);
             if (block is null) continue;  // the compiler refused it already
-            var given = map.Blocks.FirstOrDefault(kv => string.Equals(kv.Key, b.Name, StringComparison.OrdinalIgnoreCase)).Value
-                        ?? new Dictionary<string, string>();
+            var given = map.Blocks.GetValueOrDefault(b.Name) ?? new Dictionary<string, string>();
             string at = $"{map.Source}: blocks: {b.Name} ({b.Type})";
-            foreach (var role in given.Keys.Where(r => block.Pins.All(p => !string.Equals(p.Role, r, StringComparison.OrdinalIgnoreCase))))
+            foreach (var role in given.Keys.Where(r => !block.Pins.Any(p => string.Equals(p.Role, r, StringComparison.OrdinalIgnoreCase))))
                 _problems.Add($"{at}: {b.Type} has no pin '{role}'; its pins are " +
                               (block.Pins.Count == 0 ? "none (it uses the radio)." : $"{string.Join(", ", block.Pins.Select(p => p.Role))}."));
             string? shared = null;
             foreach (var role in block.Pins)
             {
-                string? name = given.FirstOrDefault(kv => string.Equals(kv.Key, role.Role, StringComparison.OrdinalIgnoreCase)).Value;
-                if (name is null)
+                if (given.GetValueOrDefault(role.Role) is not { } name)
                 {
                     _problems.Add($"{at}: its pin '{role.Role}' is missing: add \"{role.Role}\": \"GPIOn\" (or a part, like LED) to \"blocks\".\"{b.Name}\".");
                     continue;
@@ -64,8 +62,9 @@ internal sealed class PinMapValidator(PinMap map, BoardModel board, IReadOnlyLis
                 var need = role.Output ? PinCapability.Out : PinCapability.In;
                 if (!pin.Can(need))
                     _problems.Add($"{at}: {role.Role} uses pin {pin.Name} of {board.Name}, which cannot be an {(role.Output ? "output" : "input")} ({DescribeCaps(pin)}).");
-                // A UART's tx and rx on one pin: the loopback the board's tests use.
-                if (shared is not null && string.Equals(shared, pin.Name, StringComparison.OrdinalIgnoreCase) && b.Type == "kmila_uart")
+                // A block's own pins on one pad (a UART's tx and rx: the loopback the board's tests use), as the board
+                // allows it (kmila_fpga plan_block_pins).
+                if (shared is not null && string.Equals(shared, pin.Name, StringComparison.OrdinalIgnoreCase))
                     continue;
                 shared = pin.Name;
                 // The design reads the pad its block drives (an input binding on it): the pad stays the block's output.

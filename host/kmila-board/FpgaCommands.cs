@@ -113,7 +113,7 @@ internal static class FpgaCommands
                 fpga.Settle();
             }
             else
-                blocks.RisingEdge(clock, high);
+                blocks.RisingEdge(clock);
             if (every > 0 && c % every == 0)
             {
                 output.Write(c.ToString(CultureInfo.InvariantCulture));

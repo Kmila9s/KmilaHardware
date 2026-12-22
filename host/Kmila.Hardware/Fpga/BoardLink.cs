@@ -52,10 +52,9 @@ public static class BoardLink
     /// </summary>
     private static FpgaBlock WithPins(FpgaBlock block, PinMap map, BoardModel board)
     {
-        var given = map.Blocks.FirstOrDefault(kv => string.Equals(kv.Key, block.Name, StringComparison.OrdinalIgnoreCase)).Value;
         var pins = (HardBlocks.Find(block.Type)?.Pins ?? []).Select(role =>
         {
-            string name = given!.First(kv => string.Equals(kv.Key, role.Role, StringComparison.OrdinalIgnoreCase)).Value;
+            string name = map.Blocks[block.Name][role.Role];  // the validator checked each pin is given
             var flags = new FpgaPin(0, 0, 0, board.Part(name) is { ActiveLow: true }).Flags | (role.Output ? 0u : FpgaBlockParam.PinInput);
             return FpgaBlockParam.OfPin(role.Role, board.Pin(name)!.Number, flags);
         });

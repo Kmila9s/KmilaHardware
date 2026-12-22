@@ -27,6 +27,7 @@
 
 #include "bridge.h"
 #include "kmila_fpga.h"
+#include "kmila_wifi_cfg.h"
 
 namespace bridge {
 
@@ -38,11 +39,11 @@ constexpr int kLedcTimers = 4, kLedcChannels = 8;
 constexpr int kUartRxBuffer = 1024, kUartEvents = 16;
 const uart_port_t kUarts[] = {UART_NUM_1, UART_NUM_2};  // UART0 is Kmila's (D-HW34)
 constexpr UBaseType_t kPacketDepth = 4;                  // packets queued each way, per block
-constexpr size_t kMaxPacket = 512;                       // UDP's (kvfpga_blocks: udp 512, espnow 250, ble 244)
+constexpr size_t kMaxPacket = KVFPGA_BLOCK_MAX_PACKET;   // any block type's longest packet (kvfpga_blocks.h)
 constexpr uint32_t kIoStack = 4096;
 constexpr UBaseType_t kIoPriority = 2;
 constexpr BaseType_t kIoCore = 0;  // the radio's core; the FPGA runs on core 1
-constexpr int64_t kKmilaTcpPort = 7269, kMdnsPort = 5353;
+constexpr int64_t kMdnsPort = 5353;  // Kmila's link port is kmila::kTcpPort (kmila_wifi_cfg.h)
 // The Nordic UART Service, which BLE terminals (nRF Connect, bleak scripts) know: the central writes RX, the board
 // notifies TX.
 const char* const kNusService = "6E400001-B5A3-F393-E0A9-E50E24DCCA9E";
@@ -94,30 +95,31 @@ NimBLECharacteristic* ble_tx = nullptr;
 
 // ---- Parameters ----
 
+bool named(const char* text, uint32_t len, const char* name) { return len == strlen(name) && memcmp(text, name, len) == 0; }
+
+// A block's parameter `name` into `p`; false when it has none.
+bool find_param(const kvfpga* f, const kvfpga_block_info& b, const char* name, kvfpga_param_info& p) {
+  for (uint32_t k = b.first_param; k < b.first_param + b.param_count; k++)
+    if (kvfpga_param(f, k, &p) == KVFPGA_OK && named(p.name, p.name_len, name)) return true;
+  return false;
+}
+
 // A block's parameter by name: its number (a generic) or its pin's GPIO; `fallback` when it has none.
 int64_t param(const kvfpga* f, const kvfpga_block_info& b, const char* name, int64_t fallback) {
-  for (uint32_t k = b.first_param; k < b.first_param + b.param_count; k++) {
-    kvfpga_param_info p;
-    if (kvfpga_param(f, k, &p) == KVFPGA_OK && p.name_len == strlen(name) && memcmp(p.name, name, p.name_len) == 0)
-      return p.value;
-  }
-  return fallback;
+  kvfpga_param_info p;
+  return find_param(f, b, name, p) ? p.value : fallback;
 }
 
 // A text generic into `out` (NUL-terminated, cut to its size); `fallback` when the block has none.
 void text_param(const kvfpga* f, const kvfpga_block_info& b, const char* name, char* out, size_t size, const char* fallback) {
-  snprintf(out, size, "%s", fallback);
-  for (uint32_t k = b.first_param; k < b.first_param + b.param_count; k++) {
-    kvfpga_param_info p;
-    if (kvfpga_param(f, k, &p) == KVFPGA_OK && p.kind == KVFPGA_PARAM_TEXT && p.name_len == strlen(name) &&
-        memcmp(p.name, name, p.name_len) == 0)
-      snprintf(out, size, "%.*s", int(p.text_len), p.text);
-  }
+  kvfpga_param_info p;
+  if (find_param(f, b, name, p) && p.kind == KVFPGA_PARAM_TEXT)
+    snprintf(out, size, "%.*s", int(p.text_len), p.text);
+  else
+    snprintf(out, size, "%s", fallback);
 }
 
-bool is(const kvfpga_block_info& b, const char* type) {
-  return b.type_len == strlen(type) && memcmp(b.type, type, b.type_len) == 0;
-}
+bool is(const kvfpga_block_info& b, const char* type) { return named(b.type, b.type_len, type); }
 
 // A block's packet queues (ESP-NOW sends without the tx one): ESP_ERR_NO_MEM when the RAM is not there.
 esp_err_t make_queues(Driver& d, bool with_tx) {
@@ -203,7 +205,7 @@ esp_err_t start_udp(Driver& d, const kvfpga* f, const kvfpga_block_info& b) {
   const int64_t local = param(f, b, "LOCAL_PORT", 0);
   d.remote_port = uint16_t(param(f, b, "REMOTE_PORT", 0));
   // Kmila's ports (D-HW34): the PC refuses them when it builds the .kbit; a hand-made .kbit meets the same refusal here.
-  if (local <= 0 || local > 0xFFFF || local == kKmilaTcpPort || local == kMdnsPort) return ESP_ERR_INVALID_ARG;
+  if (local <= 0 || local > 0xFFFF || local == kmila::kTcpPort || local == kMdnsPort) return ESP_ERR_INVALID_ARG;
   if (esp_err_t err = make_queues(d, true); err != ESP_OK) return err;
   d.kind = kUdp;  // from here stop_driver frees what it took
   d.socket = lwip_socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);

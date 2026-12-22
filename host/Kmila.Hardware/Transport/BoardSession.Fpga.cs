@@ -9,22 +9,21 @@ namespace Kmila.Hardware.Transport;
 /// </summary>
 public sealed partial class BoardSession
 {
-    /// <summary>
-    /// Sends <paramref name="image"/> in chunks of <see cref="Messages.FpgaMaxChunk"/> bytes, one ACK each, and waits for
-    /// the board to check and store it. <paramref name="progress"/> gets the bytes sent so far.
-    /// </summary>
     /// <summary>The first firmware that runs the board's blocks (.kbit format 2, HW-E6). The hello has no capability bit
     /// for them (its byte is full, and one more would break 0.5.0 hosts): the firmware version says it.</summary>
     public static readonly Version BlocksFirmware = new(0, 6, 0);
 
+    /// <summary>
+    /// Sends <paramref name="image"/> in chunks of <see cref="Messages.FpgaMaxChunk"/> bytes, one ACK each, and waits for
+    /// the board to check and store it. <paramref name="progress"/> gets the bytes sent so far.
+    /// </summary>
     public async Task FpgaLoadAsync(byte[] image, IProgress<int>? progress, TimeSpan timeout, CancellationToken ct = default)
     {
         var hello = RequireFpga();
-        // Only a .kbit's header ("KBIT", then its format) says it; other bytes go to the board, whose core says what they are.
-        if (image.Length >= 6 && image.AsSpan(0, 4).SequenceEqual("KBIT"u8) && BitConverter.ToUInt16(image, 4) >= Bitstream.BlocksFormatVersion &&
-            hello.Firmware < BlocksFirmware)
+        // Only a .kbit's header says it; other bytes go to the board, whose core says what they are.
+        if (Bitstream.FormatOf(image) is int format && format >= Bitstream.BlocksFormatVersion && hello.Firmware < BlocksFirmware)
             throw new BoardException(
-                $"{_where}: the bitstream uses the board's blocks (.kbit format {BitConverter.ToUInt16(image, 4)}, docs/BLOQUES.md), and " +
+                $"{_where}: the bitstream uses the board's blocks (.kbit format {format}, docs/BLOQUES.md), and " +
                 $"{hello.BoardId}'s firmware {hello.Firmware} does not run them: flash firmware {BlocksFirmware} or later " +
                 "(firmware/: pio run -e esp32dev_debug -t upload), then load it again.");
         uint crc = Crc32.Compute(image);

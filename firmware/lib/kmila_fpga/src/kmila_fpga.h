@@ -155,8 +155,8 @@ class FpgaRunner {
   // The inputs read; when one changed, the design settled and the outputs written. In the free mode each change counts
   // as a cycle (FPGA_STATUS_REPLY's cycles).
   int32_t poll(PinIo& io, uint32_t now_us, kvfpga_error* error);
-  // The design's board blocks (HW-E6, kvfpga_blocks.h), run at each rising edge with `io`: sampled before it, their
-  // edge after the design's, then settled again (D-HW31). start() opens them in `arena` (kvfpga_blocks_measure bytes)
+  // The design's board blocks (HW-E6, kvfpga_blocks.h), run at each rising edge with `io` by kvfpga_blocks_edge
+  // (D-HW31). start() opens them in `arena` (kvfpga_blocks_measure bytes)
   // after the design's reset, so every run starts with them at power-up. A null arena: none. Set before start();
   // `arena` and `io` outlive the runs.
   void set_blocks(void* arena, uint32_t arena_bytes, const kvfpga_block_io* io) {
