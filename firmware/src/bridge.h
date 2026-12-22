@@ -125,6 +125,11 @@ void blocks_stop();
 void wifi_begin();
 void wifi_loop();
 const PairingTable& paired_pcs();
+// Kmila's Wi-Fi has a network the design's UDP can use: joined (with an address) or its own network.
+bool wifi_has_network();
+// A design's ESP-NOW block needs the radio (true) or no longer does: the station stays on across Kmila's mode changes,
+// and Kmila's own mode comes back when it ends (D-HW34).
+void wifi_blocks_radio(bool on);
 void wifi_scan(const Frame& f);
 void wifi_config(const Frame& f);
 void wifi_status(const Frame& f);

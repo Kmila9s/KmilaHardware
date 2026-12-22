@@ -38,6 +38,14 @@ bool fell_back = false;  // auto mode created its own network until the next sta
 bool dropped = false;    // WIFI_DROP (debug): off the network until drop_until_ms
 uint32_t drop_until_ms = 0;
 bool mdns_on = false;
+bool blocks_radio = false;  // a design's ESP-NOW block runs: the station stays on, unjoined if need be (D-HW34)
+
+// Every radio mode change of Kmila's goes here: with an ESP-NOW block running, the station interface stays on (an
+// unjoined station when Kmila wants the radio off), so the design's ESP-NOW outlives Kmila's network changes.
+void set_mode(wifi_mode_t mode) {
+  if (blocks_radio && !(mode & WIFI_MODE_STA) && WiFi.isConnected()) WiFi.disconnect(false, false);
+  WiFi.mode(blocks_radio ? wifi_mode_t(mode | WIFI_MODE_STA) : mode);
+}
 bool busy_announced = false;
 
 // Set by the Wi-Fi task (events), read by loop().
@@ -126,7 +134,7 @@ void start_station() {
   // ASSOC_LEAVE this may raise is ignored in on_event.
   if (WiFi.getMode() & WIFI_MODE_STA) WiFi.disconnect(false, false);
   WiFi.setHostname(host);  // before the interface starts, or DHCP announces the default name
-  WiFi.mode(WIFI_STA);
+  set_mode(WIFI_STA);
   WiFi.setAutoReconnect(false);  // the board retries itself, with its own waits and reasons
   WiFi.begin(settings.ssid, settings.password[0] ? settings.password : nullptr);
   state = kStateConnecting;
@@ -137,7 +145,7 @@ void start_station() {
 }
 
 void start_own_network() {
-  WiFi.mode(WIFI_AP);
+  set_mode(WIFI_AP);
   if (!WiFi.softAP(own_ssid, settings.ap_password)) {
     state = kStateOff;
     reason = kReasonOther;
@@ -152,7 +160,7 @@ void start_own_network() {
 // Applies the saved mode from scratch: off, station, own network or auto.
 void apply_mode() {
   services(false);
-  WiFi.mode(WIFI_OFF);  // stops the station and the own network, whichever was on
+  set_mode(WIFI_OFF);  // stops the station and the own network, whichever was on
   uint8_t mac[6];
   esp_read_mac(mac, ESP_MAC_WIFI_STA);
   host_name(settings, mac, host);
@@ -266,7 +274,7 @@ void finish_scan() {
   }
   body[1] = carried;
   WiFi.scanDelete();
-  if (scan_turned_radio_on) WiFi.mode(WIFI_OFF);
+  if (scan_turned_radio_on) set_mode(WIFI_OFF);
   send_to(kUsb, kWifiScanReply, scan_seq, body, uint8_t(n));
 }
 
@@ -305,12 +313,21 @@ void wifi_loop() {
 
 const PairingTable& paired_pcs() { return pcs; }
 
+bool wifi_has_network() { return state == kStateConnected || state == kStateAccessPoint; }
+
+void wifi_blocks_radio(bool on) {
+  blocks_radio = on;
+  if (on && WiFi.getMode() == WIFI_OFF) set_mode(WIFI_STA);  // radio on, joined to nothing: ESP-NOW's channel 1
+  if (!on && !scan_pending && state == kStateOff) set_mode(WIFI_OFF);  // the radio back as Kmila had it
+  if (!on && !scan_pending && state == kStateAccessPoint) set_mode(WIFI_AP);
+}
+
 void wifi_scan(const Frame& f) {
   if (scan_pending) return ack(f.seq, kBusy);
   scan_turned_radio_on = WiFi.getMode() == WIFI_OFF;
-  if (scan_turned_radio_on) WiFi.mode(WIFI_STA);
+  if (scan_turned_radio_on) set_mode(WIFI_STA);
   if (WiFi.scanNetworks(true) == WIFI_SCAN_FAILED) {
-    if (scan_turned_radio_on) WiFi.mode(WIFI_OFF);
+    if (scan_turned_radio_on) set_mode(WIFI_OFF);
     // ESP-IDF refuses a scan while the station is joining a network: it is a matter of seconds.
     DEBUG_LOG(2, "Wi-Fi scan did not start (the board may be joining %s): try again in a few seconds", settings.ssid);
     return ack(f.seq, kBusy);
@@ -391,7 +408,7 @@ void wifi_drop(const Frame& f) {
   ack(f.seq, kOk);
   DEBUG_LOG(1, "Wi-Fi: WIFI_DROP for %lu ms", (unsigned long)ms);
   services(false);
-  WiFi.mode(WIFI_OFF);
+  set_mode(WIFI_OFF);
   dropped = true;
   drop_until_ms = millis() + ms;
   reason = kReasonLost;
