@@ -38,7 +38,8 @@ internal static class FpgaCommands
             var problems = BoardLink.Apply(b, map, model);
             if (problems.Count > 0)
                 throw new InvalidDataException($"{mapPath} cannot bind {netlist.Top} on {model.Name}:\n  - " + string.Join("\n  - ", problems));
-            board = $", {b.Pins.Count} pins of {model.Id}";
+            int blockPins = b.Blocks.Sum(k => k.Params.Count(p => p.Kind == FpgaParamKind.Pin));
+            board = $", {b.Pins.Count} pins{(blockPins > 0 ? $" and {blockPins} block pins" : "")} of {model.Id}";
             var unbound = BoardLink.UnboundInputs(b, map);
             if (unbound.Count > 0)
                 Console.WriteLine($"aviso: on the board these inputs have no pin and stay at 0 (unless one is the clock fpga run drives): {string.Join(", ", unbound)}");

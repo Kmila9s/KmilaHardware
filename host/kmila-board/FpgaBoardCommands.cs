@@ -58,7 +58,7 @@ internal static class FpgaBoardCommands
         string path = o.Require("--kbit");
         byte[] image = File.ReadAllBytes(path);
         using (var fpga = NativeFpga.Open(image, path))  // refused here, with the core's reason, before it travels
-            if (fpga.Pins.Count == 0)
+            if (fpga.Pins.Count == 0 && !fpga.Blocks.SelectMany(b => b.Params).Any(p => p.Kind == FpgaParamKind.Pin))
                 Console.WriteLine($"aviso: {path} has no board pins: on the board the design runs without touching any pin " +
                                   "(build it with fpga build --map for the board's pins).");
         var watch = System.Diagnostics.Stopwatch.StartNew();

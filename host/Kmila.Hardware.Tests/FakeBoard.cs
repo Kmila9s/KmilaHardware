@@ -118,6 +118,8 @@ internal sealed class FakeBoard
     /// <summary>The PINGs answered.</summary>
     public int Pings { get; private set; }
     public byte ProtocolVersion { get; init; } = Frame.ProtocolVersion;
+    /// <summary>The firmware version the hello announces (null: 0.1.0 without <see cref="Capabilities"/>, 0.2.0 with them).</summary>
+    public Version? Firmware { get; init; }
     /// <summary>Revision 1: what the hello announces (null: a revision-0 board, firmware 0.1.0).</summary>
     public BoardCapabilities? Capabilities { get; init; }
     /// <summary>Every CLOCK_START it accepted.</summary>
@@ -340,7 +342,8 @@ internal sealed class FakeBoard
                 if (!link.Tcp && !state.HasFlag(BoardLinkState.Busy))
                     _owner = link;
                 var id = Encoding.ASCII.GetBytes(BoardId);
-                byte[] body = [ProtocolVersion, 0, (byte)(Capabilities is null ? 1 : 2), 0, (byte)Variant, (byte)id.Length, .. id];
+                var firmware = Firmware ?? new Version(0, Capabilities is null ? 1 : 2, 0);
+                byte[] body = [ProtocolVersion, (byte)firmware.Major, (byte)firmware.Minor, (byte)firmware.Build, (byte)Variant, (byte)id.Length, .. id];
                 if (Capabilities is { } caps)
                 {
                     var tail = new byte[11];
