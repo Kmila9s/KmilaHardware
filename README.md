@@ -25,7 +25,8 @@ toda la placa para el diseño). Ver [`docs/ARQUITECTURA.md`](docs/ARQUITECTURA.m
 | `boards/` | Modelo de tarjeta: `schema.json` y una ficha por placa |
 | `maps/` | Mapas puerto del diseño → pin de la placa |
 | `designs/` | Diseños de demostración |
-| `conformance/` | Vectores del protocolo, los mismos para C++ y .NET; `kvfpga/`: semántica de cada celda (`cells.txt`, de `yosys eval`) y la bench contra GHDL (`bench/`, `known-diffs.tsv`) |
+| `conformance/` | Vectores del protocolo, los mismos para C++ y .NET; `kvfpga/`: semántica de cada celda (`cells.txt`, de `yosys eval`), la bench contra GHDL (`bench/`, `known-diffs.tsv`) y los casos con bloques de la placa (`blocks/`, con sus testbenches y trazas de GHDL) |
+| `hdl/kmila_hw/` | La librería de los bloques de la placa: el paquete VHDL, las cajas negras para yosys y los modelos de simulación ([`docs/BLOQUES.md`](docs/BLOQUES.md)) |
 | `firmware/` | PlatformIO: firmware de la placa (ESP32: el puente y la FPGA en la placa) y sus bibliotecas de lógica pura (`kmila_proto`, `kmila_clock`, `kmila_inputs`, `kmila_display`, `kmila_pins`, `kmila_link`, `kmila_auth`, `kmila_wifi_cfg`, `kmila_fpga`), probadas en la PC |
 | `host/` | .NET 10: `Kmila.Hardware` (protocolo, tarjetas, transporte USB y Wi-Fi, descubrimiento, secretos; `Fpga/`: red, compilador del `.kbit` y carga del núcleo nativo), `Kmila.Hardware.Bridge` (puente con el motor), `kmila-board` (herramienta), `Kmila.Hardware.Oracle` (solo desarrollo y CI: GHDL y yosys), pruebas |
 | `tools/` | `bench-all.sh` (la medición HW0 sobre todas las prácticas), `baud-soak.sh` y `wifi-soak.sh` (el enlace bajo carga), `fpga-bench.sh` y `fpga-board-bench.sh` (la FPGA virtual en la PC y en la placa), `firmware-tests.sh`, `oracle.sh` (el oráculo de la FPGA virtual en un contenedor con GHDL 6 y yosys) e `install-cli.sh` ([`docs/MEDICIONES.md`](docs/MEDICIONES.md)) |
@@ -120,6 +121,20 @@ kmila-board fpga erase   --port /dev/ttyUSB0                           # la plac
 - Mientras corre la FPGA, las órdenes de pines del puente reciben `FPGA_RUNNING`: primero `fpga stop` o `fpga erase`.
 - `Esp32FpgaHardwareTests` lo prueba en la placa real ([`docs/BANCO.md`](docs/BANCO.md)); el formato del `.kbit` está
   en [`docs/KVFPGA.md`](docs/KVFPGA.md) y las órdenes, en [`docs/PROTOCOLO.md`](docs/PROTOCOLO.md).
+
+**Los periféricos de la placa desde el HDL (HW-E6, firmware 0.6.0).** El diseño instancia PWM, UART, UDP, ESP-NOW y
+BLE como componentes de la librería `kmila_hw` (`use work.kmila_hw.all;`), y el mapa elige sus pines:
+
+```json
+"blocks": { "u_uart": { "tx": "GPIO4", "rx": "GPIO4" } }
+```
+
+- `kmila-board fpga library --out DIR` escribe la librería: el paquete, las cajas negras para yosys y los modelos para
+  simular con Kmila o GHDL.
+- `kmila-board fpga sim --block u_uart=loop` corre los bloques en la PC con transportes virtuales (`loop`, `udp:`,
+  `air:` y `tcp:`), con la misma lógica de flanco que la placa.
+- Kmila se reserva la UART0, el puerto TCP 7269, el UDP 5353 y su red Wi-Fi; lo demás es del diseño. Detalle,
+  puertos, tiempos y ejemplos: [`docs/BLOQUES.md`](docs/BLOQUES.md).
 
 ## Plataformas
 | Sistema | USB | Wi-Fi | Red propia |

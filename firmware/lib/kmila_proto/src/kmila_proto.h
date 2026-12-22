@@ -90,6 +90,10 @@ enum FpgaProblem : uint8_t {
   kProblemCore = 5, kProblemFlashFull = 6, kProblemRamFull = 7, kProblemFlash = 8, kProblemNothingStored = 9,
   kProblemPinNotAllowed = 10, kProblemClockPort = 11, kProblemPinInUse = 12, kProblemWatchTooLong = 13,
   kProblemRunFailed = 14,
+  // Revision 4 (firmware 0.6.0, the board's blocks): a run without a clock for a design with blocks (D-HW31); a
+  // block's pin the board does not allow in its role, or one another port or block has (the block, the GPIO); a block's
+  // driver that did not start (the block, the esp_err_t); a block's pin the bridge is using (the block, the GPIO).
+  kProblemBlocksNeedClock = 15, kProblemBlockPin = 16, kProblemBlockStart = 17, kProblemBlockPinInUse = 18,
 };
 constexpr size_t kFpgaRunBody = 10;      // mode, clock port, millihertz, cycles
 constexpr size_t kFpgaStatusBody = 85;

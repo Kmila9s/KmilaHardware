@@ -20,8 +20,9 @@ red JSON ──YosysJsonSource──► Netlist neutral ──BitstreamCompiler 
 
 ## Red de referencia (script de yosys)
 ```
+read_verilog -lib kmila_hw.v # solo si el diseño instancia un bloque de la placa (HW-E6, hdl/kmila_hw)
 read_verilog design.v
-hierarchy -check -top <entidad>
+hierarchy -check -purge_lib -top <entidad>   # -purge_lib: fuera las cajas negras que el diseño no usa
 proc; flatten; opt
 memory -nomap -nordff        # memorias como $mem_v2; lecturas asíncronas, sus registros quedan como $dff
 opt -full; wreduce
@@ -31,7 +32,9 @@ setundef -undriven -zero     # toda x o z constante, y todo bit sin fuente, vale
 opt_clean -purge; check
 write_json design.json
 ```
-El script vive en `host/Kmila.Hardware.Oracle/YosysRunner.cs` (`Script`). Cambiarlo cambia los datos del oráculo: el
+Leer la librería de bloques corre la numeración interna de yosys y, con ella, el orden de algunas celdas: por eso se
+lee solo para un diseño que usa un bloque, y las redes de la bench quedan iguales. El script vive en
+`host/Kmila.Hardware.Oracle/YosysRunner.cs` (`Script`). Cambiarlo cambia los datos del oráculo: el
 job `kvfpga-oracle` falla hasta que se regeneran y se revisa la diferencia.
 
 **Valores iniciales detrás de un alias.** GHDL escribe el valor inicial de una señal cuyo registro está detrás de ella
@@ -103,7 +106,8 @@ $xor $xnor $mux` de más de un bit). Si el lazo sigue, es real y se rechaza nomb
   antes de volverse salidas, así que un pin no pasa por un valor que el diseño no dio.
 
 ## Formato `.kbit` v1
-Todo en little-endian; cada sección empieza alineada a 4 bytes.
+Todo en little-endian; cada sección empieza alineada a 4 bytes. Un diseño con bloques de la placa se escribe en el
+formato 2 (ver «Formato 2: bloques de la placa»); uno sin bloques sigue en el 1, byte a byte igual.
 
 ### Encabezado (64 bytes)
 | Offset | Tamaño | Campo |
@@ -164,6 +168,46 @@ La imagen se lee en su lugar: debe estar alineada a 4 bytes, y el arena que da q
 - **El firmware revisa cada pin otra vez al cargar:** que exista, que no esté reservado y que sirva para su dirección
   (problema 10 de `FPGA_STATUS_REPLY`).
 
+## Formato 2: bloques de la placa (HW-E6, D-HW31/D-HW32)
+- **Cuándo se usa:** `Bitstream.ToBytes` escribe el formato 2 solo si el diseño instancia un bloque de `kmila_hw`
+  (`kmila_pwm`, `kmila_uart`, `kmila_udp`, `kmila_espnow`, `kmila_ble`; `docs/BLOQUES.md`). Sin bloques, escribe el
+  formato 1.
+- **El núcleo lee los dos.** Un firmware anterior a 0.6.0 rechaza el formato 2 con el error `VERSION`, que dice qué
+  hacer; el firmware 0.6.0 corre los bloques con sus drivers (`firmware/src/blocks.cpp`) y solo con reloj (problema 15
+  en modo libre).
+- **Encabezado de 72 bytes:** los 64 del formato 1 (versión 2) y una extensión de 8:
+
+| Offset | Tamaño | Campo |
+|---|---|---|
+| 64 | 4 | bloques (B) |
+| 68 | 4 | parámetros de bloque (BP) |
+
+- **Las secciones empiezan en el byte 72**, en el mismo orden, y después de los pines siguen:
+
+| Sección | Entradas | Contenido |
+|---|---|---|
+| Bloques | B × 32 B | `tipo_off, tipo_len, nombre_off, nombre_len, primer_puerto, puertos, primer_parámetro, parámetros` |
+| Parámetros | BP × 16 B | `nombre_off:u32, nombre_len:u16, clase:u16, a:u32, b:u32` |
+
+- **Clase de un parámetro:**
+  - 0, número: `a | b << 32`, con signo;
+  - 1, texto: `a` y `b` son su desplazamiento y largo en Nombres;
+  - 2, pin: `a` es el GPIO, `b` sus banderas, como en Pines, más el bit 3 (`KVFPGA_PIN_INPUT`): el bloque lee el pin
+    (el `rx` de la UART); sin él, lo maneja. El firmware revisa cada pin en su papel (problema 16) y deja pasar los dos
+    pines de un mismo bloque en un GPIO (la UART en bucle).
+- **El compilador agrega un parámetro `clk` a cada bloque:** el número del puerto de reloj del diseño (D-HW31).
+- **Puertos de un bloque:** son puertos de la sección Puertos con dirección 3 o 4, consecutivos, y cada uno pertenece a
+  un solo bloque. Su nombre es `instancia.puerto`.
+  - **3, del bloque al diseño:** el anfitrión lo escribe con `kvfpga_set_input`.
+  - **4, del diseño al bloque:** el anfitrión lo lee.
+  - Ningún pin de placa se liga a un puerto de bloque: los pines del bloque van en sus parámetros.
+- **El núcleo revisa al abrir:**
+  - nombres y textos dentro de Nombres;
+  - rangos de puertos y parámetros dentro de su sección y sin traslaparse;
+  - que todo puerto con dirección 3 o 4 tenga su bloque;
+  - errores `BLOCK_PORT`, `OPERAND` y `NAME`, con el bloque o parámetro y el campo.
+- **API:** `kvfpga_block_count`/`kvfpga_block` y `kvfpga_param_count`/`kvfpga_param`. En la PC, `NativeFpga.Blocks`.
+
 ### Instrucciones
 Los operandos `y`, `a`, `b` y `c` son índices de vector. Salvo que se diga otra cosa, `a`, `b` e `y` tienen el mismo
 ancho: el compilador extiende y recorta según las reglas de cada celda de yosys (`A_SIGNED`, `B_SIGNED`, anchos), así
@@ -199,7 +243,8 @@ lugar en el VHDL.
 
 ### Errores del núcleo
 `kvfpga_describe` convierte cada error en una frase con qué, dónde y por qué (regla 25):
-`SHORT, MAGIC, VERSION, CRC, LAYOUT` (el archivo), `VECTOR, OPERAND, WIDTH, OPCODE, BITFIELD, OVERLAP, MEMORY, NAME`
+`SHORT, MAGIC, VERSION, CRC, LAYOUT` (el archivo), `VECTOR, OPERAND, WIDTH, OPCODE, BITFIELD, OVERLAP, MEMORY, NAME,
+BLOCK_PORT`
 (un elemento: su sección, índice y campo, con el valor esperado y el obtenido), `ALIGN, ARENA` (la memoria que dio
 quien llama), `PORT, DIRECTION` (el uso de la API) y `OSCILLATION` (la ejecución). Todo lo que protege la memoria se
 revisa al abrir: un `.kbit` que abre no puede hacer que el núcleo lea o escriba fuera de su arena.

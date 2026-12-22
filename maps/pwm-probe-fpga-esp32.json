@@ -1,0 +1,9 @@
+{
+  "board": "esp32-devkitc",
+  "bindings": [
+    { "port": "enable", "pin": "GPIO13", "dir": "in", "pull": "up" },
+    { "port": "pad",    "pin": "GPIO16", "dir": "in" }
+  ],
+  "clock": { "port": "clk", "source": "timer", "hz": 1000 },
+  "blocks": { "u_pwm": { "out": "GPIO16" } }
+}

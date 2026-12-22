@@ -10,6 +10,7 @@
 
 #include <initializer_list>
 
+#include "kmila_fpga.h"
 #include "kmila_link.h"
 #include "kmila_pins.h"
 #include "kmila_proto.h"
@@ -113,10 +114,22 @@ bool fpga_running();
 // FPGA_LOAD_BEGIN … FPGA_WATCH.
 void fpga_handle(const Frame& f);
 
+// ---- blocks.cpp ----
+// The drivers of the design's board blocks (HW-E6, docs/BLOQUES.md), as the core's kvfpga_block_io: started for a run
+// (kOk, or problem 17 with the block and its esp_err_t) and stopped when it ends; the FPGA task calls the io.
+const kvfpga_block_io* blocks_io();
+AckStatus blocks_start(const kvfpga* f, FpgaProblemRecord& p);
+void blocks_stop();
+
 // ---- wifi.cpp ----
 void wifi_begin();
 void wifi_loop();
 const PairingTable& paired_pcs();
+// Kmila's Wi-Fi has a network the design's UDP can use: joined (with an address) or its own network.
+bool wifi_has_network();
+// A design's ESP-NOW block needs the radio (true) or no longer does: the station stays on across Kmila's mode changes,
+// and Kmila's own mode comes back when it ends (D-HW34).
+void wifi_blocks_radio(bool on);
 void wifi_scan(const Frame& f);
 void wifi_config(const Frame& f);
 void wifi_status(const Frame& f);

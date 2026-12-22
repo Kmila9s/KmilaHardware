@@ -28,7 +28,11 @@ void FpgaRun::write(uint8_t* p) const {
 
 AckStatus check_run(const FpgaRun& run, const kvfpga* f, uint32_t min_milli_hz, uint32_t max_milli_hz, FpgaProblemRecord& p) {
   if (run.mode > kFpgaFree) return kBadArgument;
-  if (!run.clocked()) return run.clock_port == kFpgaNoClock && run.cycles == 0 ? kOk : kBadArgument;
+  if (!run.clocked()) {
+    if (run.clock_port != kFpgaNoClock || run.cycles != 0) return kBadArgument;
+    // A block takes its edge with the design's clock (D-HW31): without one, its ports would never move.
+    return kvfpga_block_count(f) == 0 ? kOk : p.set(kProblemBlocksNeedClock, kvfpga_block_count(f), 0);
+  }
   if (run.mode == kFpgaTimer && (run.milli_hz < min_milli_hz || run.milli_hz > max_milli_hz)) return kBadFrequency;
   kvfpga_signal_info info;
   if (kvfpga_port(f, run.clock_port, &info) != KVFPGA_OK || info.direction != 0 || info.width != 1) {
@@ -99,9 +103,42 @@ AckStatus plan_pins(const kvfpga* f, FpgaPinAllowed allowed, FpgaPin* out, size_
   return kOk;
 }
 
+AckStatus plan_block_pins(const kvfpga* f, FpgaPinAllowed allowed, FpgaPin* pins, size_t pin_count,
+                          FpgaBlockPin* out, size_t& count, FpgaProblemRecord& p) {
+  count = 0;
+  const uint32_t blocks = kvfpga_block_count(f);
+  for (uint32_t b = 0; b < blocks; b++) {
+    kvfpga_block_info block;
+    kvfpga_block(f, b, &block);
+    for (uint32_t k = block.first_param; k < block.first_param + block.param_count; k++) {
+      kvfpga_param_info param;
+      if (kvfpga_param(f, k, &param) != KVFPGA_OK || param.kind != KVFPGA_PARAM_PIN) continue;
+      const bool input = (param.flags & KVFPGA_PIN_INPUT) != 0;
+      bool taken = false;
+      for (size_t i = 0; i < pin_count; i++) {
+        if (pins[i].gpio != param.value) continue;
+        taken = taken || input || pins[i].output();
+        pins[i].raw = !input && !pins[i].output();  // the design reads the pad its block drives
+      }
+      for (size_t i = 0; i < count; i++) taken = taken || (out[i].gpio == param.value && out[i].block != b);
+      if (count >= kFpgaMaxBlockPins || param.value < 0 || param.value > 0xFF || taken ||
+          !allowed(uint8_t(param.value), input ? uint8_t(kModeInput) : uint8_t(kModeOutput)))
+        return p.set(kProblemBlockPin, b, uint32_t(param.value));
+      out[count++] = FpgaBlockPin{uint8_t(param.value), input, b};
+    }
+  }
+  return kOk;
+}
+
 int32_t FpgaRunner::start(kvfpga* f, const FpgaPin* pins, size_t count, const FpgaRun& run, PinIo& io, uint32_t now_us,
                           uint32_t debounce_us, kvfpga_error* error) {
   if (kvfpga_reset(f, error) != KVFPGA_OK) return error->code;  // a new run starts from the design's power-up
+  blocks_ = nullptr;
+  if (block_arena_) {
+    // The reset put the blocks' outputs back to the image's values: the blocks open again at power-up (tx_ready 1).
+    blocks_ = kvfpga_blocks_open(f, block_arena_, block_arena_bytes_, error);
+    if (!blocks_) return error->code;
+  }
   f_ = f;
   pins_ = pins;
   count_ = count;
@@ -115,7 +152,7 @@ int32_t FpgaRunner::start(kvfpga* f, const FpgaPin* pins, size_t count, const Fp
       slot_[i] = slot_of(pins[i], outputs_, output_ports_);
       continue;
     }
-    debounce_[i].reset(io.read(pins[i].gpio), now_us, debounce_us);
+    debounce_[i].reset(io.read(pins[i].gpio), now_us, pins[i].raw ? 0 : debounce_us);
     slot_[i] = slot_of(pins[i], inputs_, input_ports_);
   }
   if (run_.clocked()) {
@@ -188,8 +225,12 @@ int32_t FpgaRunner::edge(bool rising, PinIo& io, uint32_t now_us, kvfpga_error* 
   bool changed = false;
   if (int32_t s = read_inputs(io, now_us, changed, error)) return s;
   const uint32_t level = rising ? 1u : 0u;
-  if (kvfpga_set_input(f_, run_.clock_port, &level, 1, error) != KVFPGA_OK) return error->code;
-  if (int32_t s = kvfpga_settle(f_, error)) return s;
+  if (rising && blocks_) {
+    if (int32_t s = kvfpga_blocks_edge(blocks_, run_.clock_port, block_io_, error)) return s;
+  } else {
+    if (kvfpga_set_input(f_, run_.clock_port, &level, 1, error) != KVFPGA_OK) return error->code;
+    if (int32_t s = kvfpga_settle(f_, error)) return s;
+  }
   clock_high_ = rising;
   if (rising) cycles_++;
   write_outputs(io, false);

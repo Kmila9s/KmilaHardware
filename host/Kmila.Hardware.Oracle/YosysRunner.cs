@@ -1,4 +1,6 @@
 using System.ComponentModel;
+using System.Text.RegularExpressions;
+using Kmila.Hardware.Fpga;
 
 namespace Kmila.Hardware.Oracle;
 
@@ -6,7 +8,10 @@ namespace Kmila.Hardware.Oracle;
 /// yosys over GHDL's Verilog, with the virtual FPGA's fixed script (docs/KVFPGA.md «Red de referencia»): word-level
 /// cells, hierarchy flattened, memories kept as <c>$mem_v2</c> with asynchronous read ports (their registers stay
 /// <c>$dff</c> cells: <c>-nordff</c>), <c>$pmux</c> turned into <c>$mux</c> trees, enables and synchronous resets of
-/// flip-flops as plain logic (<c>dffunmap</c>) and every undefined bit set to 0 (D-HW24). Development and CI only (D-HW6).
+/// flip-flops as plain logic (<c>dffunmap</c>) and every undefined bit set to 0 (D-HW24). The board's blocks
+/// (<see cref="HardBlockSources.Verilog"/>) are read first as black boxes when the design uses one, so a block stays one
+/// cell (HW-E6). Development
+/// and CI only (D-HW6).
 /// </summary>
 public sealed class YosysRunner
 {
@@ -14,7 +19,7 @@ public sealed class YosysRunner
     private const string Tool = "yosys";
 
     public const string Script =
-        "hierarchy -check -top {top}; proc; flatten; opt; memory -nomap -nordff; opt -full; wreduce; pmuxtree; dffunmap; " +
+        "hierarchy -check -purge_lib -top {top}; proc; flatten; opt; memory -nomap -nordff; opt -full; wreduce; pmuxtree; dffunmap; " +
         "setundef -undriven -zero; opt_clean -purge; check";
 
     /// <summary>yosys's version line, or why it cannot run.</summary>
@@ -37,8 +42,14 @@ public sealed class YosysRunner
     /// </summary>
     public async Task<(string? Json, string Log)> NetlistAsync(string verilog, string top, TimeSpan timeout)
     {
-        string script = $"read_verilog design.v; {Script.Replace("{top}", top, StringComparison.Ordinal)}; write_json design.json";
-        var (rc, log, outputs) = await ScriptAsync(new Dictionary<string, string> { ["design.v"] = verilog }, script, ["design.json"], timeout);
+        // The library is read only for a design that instantiates a block: reading it shifts yosys's internal numbering,
+        // and with it the order of some cells, which would change the bench's reference netlists (D-HW26).
+        bool blocks = HardBlocks.All.Any(b => Regex.IsMatch(verilog, $@"\b{b.Type}\b"));
+        string script = (blocks ? $"read_verilog -lib {HardBlockSources.VerilogFile}; " : "") + "read_verilog design.v; " +
+                        $"{Script.Replace("{top}", top, StringComparison.Ordinal)}; write_json design.json";
+        var files = new Dictionary<string, string> { ["design.v"] = verilog };
+        if (blocks) files[HardBlockSources.VerilogFile] = HardBlockSources.Verilog;
+        var (rc, log, outputs) = await ScriptAsync(files, script, ["design.json"], timeout);
         return rc == 0 && outputs["design.json"] is { } json ? (json, log) : (null, $"yosys exit {rc}: {BenchCorpus.OneLine(log)}");
     }
 

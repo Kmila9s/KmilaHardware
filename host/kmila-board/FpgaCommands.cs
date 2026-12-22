@@ -19,9 +19,10 @@ internal static class FpgaCommands
     {
         "build" => Build(o),
         "sim" => Sim(o),
+        "library" => Library(o),
         _ when FpgaBoardCommands.Names.Contains(sub) => await FpgaBoardCommands.RunAsync(sub!, o, ct),
-        null => throw new UsageException($"fpga needs what to do: build, sim, {string.Join(", ", FpgaBoardCommands.Names)}."),
-        _ => throw new UsageException($"unknown fpga command '{sub}' (build, sim, {string.Join(", ", FpgaBoardCommands.Names)})."),
+        null => throw new UsageException($"fpga needs what to do: build, sim, library, {string.Join(", ", FpgaBoardCommands.Names)}."),
+        _ => throw new UsageException($"unknown fpga command '{sub}' (build, sim, library, {string.Join(", ", FpgaBoardCommands.Names)})."),
     };
 
     private static int Build(Options o)
@@ -37,7 +38,8 @@ internal static class FpgaCommands
             var problems = BoardLink.Apply(b, map, model);
             if (problems.Count > 0)
                 throw new InvalidDataException($"{mapPath} cannot bind {netlist.Top} on {model.Name}:\n  - " + string.Join("\n  - ", problems));
-            board = $", {b.Pins.Count} pins of {model.Id}";
+            int blockPins = b.Blocks.Sum(k => k.Params.Count(p => p.Kind == FpgaParamKind.Pin));
+            board = $", {b.Pins.Count} pins{(blockPins > 0 ? $" and {blockPins} block pins" : "")} of {model.Id}";
             var unbound = BoardLink.UnboundInputs(b, map);
             if (unbound.Count > 0)
                 Console.WriteLine($"aviso: on the board these inputs have no pin and stay at 0 (unless one is the clock fpga run drives): {string.Join(", ", unbound)}");
@@ -47,6 +49,21 @@ internal static class FpgaCommands
         Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
             $"{output}: {image.Length} bytes, {netlist.Top}: {b.Ports.Count} ports, {b.Registers.Count} registers, " +
             $"{b.Memories.Count} memories, {b.Code.Count} instructions, {b.Watches.Count} watches{board}"));
+        return 0;
+    }
+
+    /// <summary>Writes the board's blocks library, kmila_hw (VHDL package, yosys's Verilog stubs and the simulation models), into --out.</summary>
+    private static int Library(Options o)
+    {
+        string folder = o.Require("--out");
+        Directory.CreateDirectory(folder);
+        foreach (var (name, text) in new[] { (HardBlockSources.VhdlFile, HardBlockSources.Vhdl), (HardBlockSources.VerilogFile, HardBlockSources.Verilog),
+                                             (HardBlockSources.ModelsFile, HardBlockSources.Models) })
+        {
+            string path = Path.Combine(folder, name);
+            File.WriteAllText(path, text);
+            Console.WriteLine($"{path}: {string.Join(", ", HardBlocks.All.Select(b => b.Type))}");
+        }
         return 0;
     }
 
@@ -80,6 +97,7 @@ internal static class FpgaCommands
         }
         uint[] low = [0], high = [1];
         fpga.Set(clock, low);
+        using var blocks = Blocks(fpga, o);
         fpga.PowerUp();
 
         var outputs = fpga.Ports.Where(p => p.Direction == 1).ToList();
@@ -89,8 +107,13 @@ internal static class FpgaCommands
         var watch = Stopwatch.StartNew();
         for (long c = 1; c <= cycles; c++)
         {
-            fpga.Set(clock, high);
-            fpga.Settle();
+            if (blocks is null)
+            {
+                fpga.Set(clock, high);
+                fpga.Settle();
+            }
+            else
+                blocks.RisingEdge(clock);
             if (every > 0 && c % every == 0)
             {
                 output.Write(c.ToString(CultureInfo.InvariantCulture));
@@ -112,6 +135,39 @@ internal static class FpgaCommands
         Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture,
             $"{cycles} cycles of {clock.Name} in {watch.Elapsed.TotalMilliseconds:0.###} ms: {cycles / seconds:0} cycles/s {what}"));
         return 0;
+    }
+
+    /// <summary>
+    /// The design's board blocks with their transports (--block INSTANCE=TRANSPORT, docs/BLOQUES.md «En la PC»); null when
+    /// it has none. A block without --block sends nowhere and receives nothing, and the run says so.
+    /// </summary>
+    private static NativeBlocks? Blocks(NativeFpga fpga, Options o)
+    {
+        var specs = o.Get("--block") is null ? [] : o.All("--block");
+        if (fpga.Blocks.Count == 0)
+            return specs.Count == 0 ? null : throw new UsageException($"--block: {fpga.Origin} has no board blocks.");
+        var transports = new Dictionary<string, IBlockTransport>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            foreach (var spec in specs)
+            {
+                int eq = spec.IndexOf('=', StringComparison.Ordinal);
+                var block = eq <= 0 ? null : fpga.Blocks.FirstOrDefault(b => string.Equals(b.Name, spec[..eq], StringComparison.OrdinalIgnoreCase));
+                if (block is null)
+                    throw new UsageException($"--block expects INSTANCE=TRANSPORT with an instance of {string.Join(", ", fpga.Blocks.Select(b => $"{b.Name} ({b.Type})"))}, got '{spec}'.");
+                transports[block.Name] = BlockTransports.Create(spec[(eq + 1)..], block);
+            }
+            var idle = fpga.Blocks.Where(b => !transports.ContainsKey(b.Name)).Select(b => b.Name).ToList();
+            if (idle.Count > 0)
+                Console.Error.WriteLine($"aviso: without --block, {string.Join(", ", idle)} send nowhere and receive nothing ({BlockTransports.Kinds}).");
+            return new NativeBlocks(fpga, transports);
+        }
+        catch
+        {
+            // The transports opened so far (sockets) are closed before the error travels on.
+            foreach (var t in transports.Values) t.Dispose();
+            throw;
+        }
     }
 
     private static NativeFpga Open(Options o)

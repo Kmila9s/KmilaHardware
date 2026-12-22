@@ -19,7 +19,7 @@ namespace Kmila.Hardware.Tests;
 /// </summary>
 [Trait("Category", "Hardware")]
 [Collection(Esp32Board.Collection)]
-public class Esp32FpgaHardwareTests(ITestOutputHelper output)
+public partial class Esp32FpgaHardwareTests(ITestOutputHelper output)
 {
     private static readonly TimeSpan Step = TimeSpan.FromSeconds(5);
 
@@ -49,13 +49,17 @@ public class Esp32FpgaHardwareTests(ITestOutputHelper output)
         public required SerialPort Serial { get; init; }
         public required BoardSession Session { get; init; }
         public required ITestOutputHelper Output { get; init; }
+        public BoardHello Hello { get; private set; } = null!;
         public ConcurrentQueue<string> Logs { get; } = new();
         private bool _closed;
 
-        /// <summary>The board over USB; with <paramref name="erase"/>, its FPGA erased first (no .kbit, no autorun, stopped).</summary>
-        public static async Task<Rig> OpenAsync(ITestOutputHelper output, bool erase = true)
+        /// <summary>
+        /// The board over USB (KMILA_HW_PORT, or <paramref name="port"/>); with <paramref name="erase"/>, its FPGA erased first
+        /// (no .kbit, no autorun, stopped).
+        /// </summary>
+        public static async Task<Rig> OpenAsync(ITestOutputHelper output, bool erase = true, string? port = null)
         {
-            string port = Environment.GetEnvironmentVariable(Esp32HardwareFactAttribute.PortVariable)!;
+            port ??= Environment.GetEnvironmentVariable(Esp32HardwareFactAttribute.PortVariable)!;
             var serial = SerialLink.OpenPort(port);
             serial.RtsEnable = false;
             serial.DtrEnable = false;
@@ -63,6 +67,7 @@ public class Esp32FpgaHardwareTests(ITestOutputHelper output)
             var rig = new Rig { Port = port, Serial = serial, Session = session, Output = output };
             session.Log += l => rig.Logs.Enqueue(l.Text);
             var hello = await session.HelloAsync(TimeSpan.FromSeconds(3));
+            rig.Hello = hello;
             Assert.True(hello.Capabilities.Has(BoardFeatures.Fpga) && hello.Variant == FirmwareVariant.Debug,
                 $"{port}: these tests need the debug firmware 0.5.0 or later (the FPGA on the board, and its watches); the board says " +
                 $"firmware {hello.Firmware} ({hello.Variant}), capabilities {hello.Capabilities.Features}. Flash it: cd firmware && " +

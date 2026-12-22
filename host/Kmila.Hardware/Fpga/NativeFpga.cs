@@ -38,6 +38,7 @@ public sealed class NativeFpga : IDisposable
             pins.Add(FpgaPin.FromFlags((int)p.Port, (int)p.Bit, (int)p.Gpio, p.Flags));
         }
         Pins = pins;
+        Blocks = ReadBlocks(handle);
         WatchSignals =
         [
             .. Ports.Concat(Watches).Select((s, k) => new FpgaWatchSignal((ushort)k, s.Name, Width(s))),
@@ -47,7 +48,9 @@ public sealed class NativeFpga : IDisposable
 
     ~NativeFpga() => Free();
 
-    /// <summary>Inputs and outputs, in the bitstream's order (<see cref="FpgaSignal.Direction"/> 0 or 1).</summary>
+    /// <summary>
+    /// The ports, in the bitstream's order: inputs and outputs, and a board block's ports (<see cref="FpgaDirection"/>).
+    /// </summary>
     public IReadOnlyList<FpgaSignal> Ports { get; }
 
     public IReadOnlyList<FpgaSignal> Watches { get; }
@@ -55,11 +58,37 @@ public sealed class NativeFpga : IDisposable
     /// <summary>The board pins of the image (a .kbit built for a board with <c>fpga build --map</c>; none otherwise).</summary>
     public IReadOnlyList<FpgaPin> Pins { get; }
 
+    /// <summary>The board's blocks of the image (format 2; none in format 1), each over its ports in <see cref="Ports"/>.</summary>
+    public IReadOnlyList<FpgaBlock> Blocks { get; }
+
     /// <summary>
     /// FPGA_WATCH's numbering on the board (docs/PROTOCOLO.md): the ports, then the watches, then the pads of the pins
     /// (named GPIOn, one bit each).
     /// </summary>
     public IReadOnlyList<FpgaWatchSignal> WatchSignals { get; }
+
+    /// <summary>
+    /// The block types the native core runs (kvfpga_blocks.h), with their ports in .kbit order: what
+    /// <see cref="HardBlocks"/> must say too (a test compares them).
+    /// </summary>
+    public static IReadOnlyList<HardBlock> NativeBlockTypes()
+    {
+        var types = new List<HardBlock>();
+        for (uint i = 0, n = Native.kvfpga_block_type_count(); i < n; i++)
+        {
+            var t = Marshal.PtrToStructure<Native.BlockTypeInfo>(Native.kvfpga_block_type(i));
+            var ports = new List<BlockPort>();
+            for (int k = 0; k < t.PortCount; k++)
+            {
+                var p = Marshal.PtrToStructure<Native.BlockPortInfo>(t.Ports + k * Marshal.SizeOf<Native.BlockPortInfo>());
+                ports.Add(new BlockPort(Marshal.PtrToStringUTF8(p.Name)!, p.ToBlock != 0 ? BlockPortDirection.In : BlockPortDirection.Out,
+                    (int)p.Width, Marshal.PtrToStringUTF8(p.WidthGeneric)));
+            }
+            // Only the ports are the native table's to say: the rest stays empty here.
+            types.Add(new HardBlock(Marshal.PtrToStringUTF8(t.Name)!, "", [], ports, []));
+        }
+        return types;
+    }
 
     /// <summary>Opens <paramref name="image"/> (<paramref name="origin"/> names it in errors), at its initial state.</summary>
     public static NativeFpga Open(byte[] image, string origin)
@@ -85,6 +114,12 @@ public sealed class NativeFpga : IDisposable
             throw;
         }
     }
+
+    /// <summary>What names this design in errors (its file).</summary>
+    public string Origin => _origin;
+
+    /// <summary>The core's handle, for <see cref="NativeBlocks"/>.</summary>
+    internal IntPtr Handle => Live();
 
     /// <summary>The port named <paramref name="name"/>, case ignored as in VHDL; null when there is none.</summary>
     public FpgaSignal? FindPort(string name) =>
@@ -169,6 +204,36 @@ public sealed class NativeFpga : IDisposable
         throw new KvfpgaException($"{_origin}: {port.Name} is not one of this design's ports.");
     }
 
+    private static string Text(IntPtr at, uint length)
+    {
+        var bytes = new byte[length];
+        if (length > 0) Marshal.Copy(at, bytes, 0, (int)length);
+        return Encoding.UTF8.GetString(bytes);
+    }
+
+    private static List<FpgaBlock> ReadBlocks(IntPtr handle)
+    {
+        var blocks = new List<FpgaBlock>();
+        for (uint i = 0, n = Native.kvfpga_block_count(handle); i < n; i++)
+        {
+            Native.kvfpga_block(handle, i, out var b);
+            var ps = new List<FpgaBlockParam>((int)b.ParamCount);
+            for (uint k = b.FirstParam; k < b.FirstParam + b.ParamCount; k++)
+            {
+                Native.kvfpga_param(handle, k, out var p);
+                string name = Text(p.Name, p.NameLen);
+                ps.Add((FpgaParamKind)p.Kind switch
+                {
+                    FpgaParamKind.Text => FpgaBlockParam.Of(name, Text(p.Text, p.TextLen)),
+                    FpgaParamKind.Pin => FpgaBlockParam.OfPin(name, (int)p.Value, p.Flags),
+                    _ => FpgaBlockParam.Of(name, p.Value),
+                });
+            }
+            blocks.Add(new FpgaBlock(Text(b.Type, b.TypeLen), Text(b.Name, b.NameLen), (int)b.FirstPort, (int)b.PortCount, ps));
+        }
+        return blocks;
+    }
+
     private delegate int SignalGetter(IntPtr f, uint index, out Native.SignalInfo info);
 
     private List<FpgaSignal> Signals(uint count, SignalGetter get)
@@ -177,9 +242,7 @@ public sealed class NativeFpga : IDisposable
         for (uint i = 0; i < count; i++)
         {
             get(_handle, i, out var info);
-            var name = new byte[info.NameLen];
-            if (info.NameLen > 0) Marshal.Copy(info.Name, name, 0, (int)info.NameLen);
-            list.Add(new FpgaSignal(Encoding.UTF8.GetString(name), (int)info.Vector, (int)info.Direction));
+            list.Add(new FpgaSignal(Text(info.Name, info.NameLen), (int)info.Vector, (int)info.Direction));
             _widths[(int)info.Vector] = (int)info.Width;
         }
         return list;
@@ -208,7 +271,7 @@ public sealed class NativeFpga : IDisposable
         }
     }
 
-    private static string Describe(Native.Error error)
+    internal static string Describe(Native.Error error)
     {
         var text = new byte[512];
         uint length = Native.kvfpga_describe(ref error, text, (uint)text.Length);
@@ -232,7 +295,7 @@ public sealed class NativeFpga : IDisposable
             "Debian/Ubuntu: apt install cmake g++); then build again (core/README.md).");
     }
 
-    private static class Native
+    internal static class Native
     {
         [StructLayout(LayoutKind.Sequential)]
         public struct Error
@@ -248,6 +311,40 @@ public sealed class NativeFpga : IDisposable
         }
 
         [StructLayout(LayoutKind.Sequential)]
+        public struct BlockPortInfo
+        {
+            public IntPtr Name;
+            public uint ToBlock, Width;
+            public IntPtr WidthGeneric;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct BlockTypeInfo
+        {
+            public IntPtr Name;
+            public uint PortCount;
+            public IntPtr Ports;
+            public uint MaxPacket;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct BlockInfo
+        {
+            public uint FirstPort, PortCount, FirstParam, ParamCount, TypeLen, NameLen;
+            public IntPtr Type, Name;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct ParamInfo
+        {
+            public uint Kind, NameLen;
+            public IntPtr Name;
+            public long Value;
+            public uint Flags, TextLen;
+            public IntPtr Text;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
         public struct SignalInfo
         {
             public uint Vector, Direction, Width, NameLen;
@@ -257,12 +354,21 @@ public sealed class NativeFpga : IDisposable
         [DllImport(Library)] public static extern int kvfpga_measure(IntPtr image, uint length, out uint arenaBytes, ref Error error);
         [DllImport(Library)] public static extern IntPtr kvfpga_open(IntPtr image, uint length, IntPtr arena, uint arenaBytes, ref Error error);
         [DllImport(Library)] public static extern int kvfpga_reset(IntPtr f, ref Error error);
+        // The board's blocks (kvfpga_blocks.h, NativeBlocks).
+        [DllImport(Library)] public static extern uint kvfpga_blocks_measure(IntPtr f);
+        [DllImport(Library)] public static extern IntPtr kvfpga_blocks_open(IntPtr f, IntPtr arena, uint arenaBytes, ref Error error);
+        [DllImport(Library)] public static extern int kvfpga_blocks_edge(IntPtr b, uint clockPort, ref NativeBlocks.Io io, ref Error error);
         [DllImport(Library)] public static extern uint kvfpga_port_count(IntPtr f);
         [DllImport(Library)] public static extern int kvfpga_port(IntPtr f, uint index, out SignalInfo info);
         [DllImport(Library)] public static extern uint kvfpga_watch_count(IntPtr f);
         [DllImport(Library)] public static extern int kvfpga_watch(IntPtr f, uint index, out SignalInfo info);
         [DllImport(Library)] public static extern uint kvfpga_pin_count(IntPtr f);
         [DllImport(Library)] public static extern int kvfpga_pin(IntPtr f, uint index, out PinInfo info);
+        [DllImport(Library)] public static extern uint kvfpga_block_type_count();
+        [DllImport(Library)] public static extern IntPtr kvfpga_block_type(uint index);
+        [DllImport(Library)] public static extern uint kvfpga_block_count(IntPtr f);
+        [DllImport(Library)] public static extern int kvfpga_block(IntPtr f, uint index, out BlockInfo info);
+        [DllImport(Library)] public static extern int kvfpga_param(IntPtr f, uint index, out ParamInfo info);
         [DllImport(Library)] public static extern int kvfpga_set_input(IntPtr f, uint port, uint[] words, uint wordCount, ref Error error);
         [DllImport(Library)] public static extern int kvfpga_settle(IntPtr f, ref Error error);
         [DllImport(Library)] public static extern int kvfpga_power_up(IntPtr f, ref Error error);

@@ -1,4 +1,4 @@
-# Protocolo Kmila ↔ placa, versión 0 (revisión 3, 2026-12-21)
+# Protocolo Kmila ↔ placa, versión 0 (revisión 4, 2026-12-21)
 
 Transportes:
 - **USB serie:** 8N1; arranca a 115 200 baudios (`KMILA_BAUD` en la placa) y la PC puede subir la velocidad con
@@ -16,8 +16,10 @@ Todo número multibyte va en little-endian.
   velocidad USB negociada.
 - **Revisión 3 (2026-12-21, HW-E5):** la FPGA virtual en la placa: carga del `.kbit` por trozos, corrida, estado,
   arranque automático, borrado y watches (debug). Ver «FPGA en la placa».
+- **Revisión 4 (2026-12-21, HW-E6):** los bloques de la placa (PWM, UART, UDP, ESP-NOW y BLE) en el `.kbit` v2. No
+  agrega tramas: solo los problemas 15–18 de `FPGA_STATUS_REPLY`. Ver «Bloques de la placa (rev. 4)».
 
-Las revisiones 1, 2 y 3 son **aditivas**:
+Las revisiones 1, 2, 3 y 4 son **aditivas**:
 - el marco, los tipos y los cuerpos de la revisión 0 no cambian, y sus vectores siguen válidos;
 - el byte de versión del saludo sigue en 0;
 - la placa anuncia en su saludo qué sabe hacer (capacidades). Una placa con firmware 0.1, sin capacidades, sigue
@@ -373,6 +375,10 @@ heap_libre:u32, heap_bloque:u32, espacio:u32, problema:u8, esperado:u32, obtenid
 | 12 | Pin en uso por el puente | el índice del pin en el `.kbit` / su GPIO |
 | 13 | La respuesta de `FPGA_WATCH` no cabe en una trama | 250 / los bytes que haría falta |
 | 14 | El núcleo falló al correr (la FPGA se detuvo) | ver `error_nucleo` (por ejemplo, una oscilación) |
+| 15 | Un diseño con bloques sin reloj (modo libre, D-HW31) | el número de bloques / 0 |
+| 16 | Pin de un bloque no permitido en su papel, o ya de otro puerto o bloque | el bloque / su GPIO |
+| 17 | El driver de un bloque no arrancó | el bloque / el `esp_err_t` |
+| 18 | Pin de un bloque en uso por el puente | el bloque / su GPIO |
 
 El `ACK` de la orden que falla según el problema:
 
@@ -382,9 +388,10 @@ El `ACK` de la orden que falla según el problema:
 | 6 y 7 | `BITSTREAM_TOO_BIG` |
 | 8 | `FPGA_STORAGE` |
 | 9 | `FPGA_EMPTY` |
-| 10 | `PIN_NOT_ALLOWED` |
-| 11 y 13 | `BAD_ARGUMENT` |
-| 12 | `PIN_IN_USE` |
+| 10 y 16 | `PIN_NOT_ALLOWED` |
+| 11, 13 y 15 | `BAD_ARGUMENT` |
+| 12 y 18 | `PIN_IN_USE` |
+| 17 | `NOT_SUPPORTED` |
 
 **Watches (solo debug):** `FPGA_WATCH` `n:u8, n × señal:u16` → `FPGA_WATCH_REPLY`
 `ciclos:u64, n:u8, n × (señal:u16, palabras:u8, palabras × u32)`.
@@ -395,6 +402,21 @@ El `ACK` de la orden que falla según el problema:
   - Con él se ve el cableado de punta a punta: por ejemplo, que el LED de la placa sigue la salida del diseño.
 - Todos los valores son del mismo instante, entre dos ciclos.
 - En la variante raw, `NOT_SUPPORTED`; sin un diseño abierto desde el arranque o la última carga, `FPGA_EMPTY`.
+
+## Bloques de la placa (rev. 4)
+Firmware 0.6.0 (HW-E6, `docs/BLOQUES.md`). Un `.kbit` con bloques es de formato 2 (`docs/KVFPGA.md`); uno sin
+bloques se sigue escribiendo como formato 1, byte a byte igual, y lo corren también las placas con 0.5.0.
+- **Sin tramas nuevas.** Los bloques se cargan y corren con las mismas órdenes de la revisión 3; sus errores son los
+  problemas 15–18 de la tabla de «FPGA en la placa».
+- **Cómo sabe la PC si la placa los corre:** por la versión del firmware del saludo (`HELLO_REPLY`), no por un bit de
+  capacidad. Antes de cargar un `.kbit` con bloques en una placa con un firmware anterior a 0.6.0,
+  `BoardSession.FpgaLoadAsync` lo rechaza y dice que se flashee 0.6.0; una placa con 0.5.0 lo rechazaría de todos
+  modos (`BITSTREAM_BAD`, problema 5: su núcleo solo lee el formato 1), pero sin decir por qué.
+- **Lo que Kmila se reserva** (D-HW34): la UART0, el puerto TCP 7269, el UDP 5353 (mDNS) y la red Wi-Fi que
+  administra. Un bloque que los pide no arranca: problema 17 con el `esp_err_t` del driver (por ejemplo,
+  `ESP_ERR_INVALID_ARG` para el puerto UDP 7269) o 16 para un pin reservado.
+- **La sesión no se detiene con los bloques:** el flanco de la FPGA solo toca colas; la radio y los drivers corren en
+  sus propias tareas (`ARQUITECTURA.md`).
 
 ## Estados (`ACK.estado`)
 | Código | Nombre | Significado | Rev. |

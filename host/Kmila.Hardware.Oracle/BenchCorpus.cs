@@ -88,28 +88,39 @@ public static partial class BenchCorpus
     /// <summary>GHDL's synthesis of the design under test to Verilog, then yosys with the fixed script.</summary>
     public static async Task<BenchNetlist> SynthesizeAsync(BenchDesign d, GhdlReferenceSimulator ghdl, YosysRunner yosys, TimeSpan timeout)
     {
-        var (verilog, ghdlLog) = await ghdl.SynthVerilogAsync(d.Vhdl.SourcePaths, d.Vhdl.Entity, CancellationToken.None);
+        var r = await SynthesizeAsync(d.Vhdl.SourcePaths, d.Vhdl.Entity, $"{d.CaseId} ({d.Vhdl.Entity})", ghdl, yosys, timeout);
+        return new BenchNetlist(d, r.Json, r.Netlist, r.Status, r.Detail, r.CheckWarnings);
+    }
+
+    /// <summary>
+    /// GHDL's synthesis of <paramref name="entity"/> in <paramref name="sources"/> (analyzed in that order) to Verilog,
+    /// then yosys with the fixed script; <paramref name="origin"/> names it in errors. Status "ok" with the JSON and its
+    /// netlist, or "n/a:ghdl", "n/a:yosys" or "n/a:netlist" with why.
+    /// </summary>
+    public static async Task<(string? Json, Netlist? Netlist, string Status, string Detail, int CheckWarnings)> SynthesizeAsync(
+        IReadOnlyList<string> sources, string entity, string origin, GhdlReferenceSimulator ghdl, YosysRunner yosys, TimeSpan timeout)
+    {
+        var (verilog, ghdlLog) = await ghdl.SynthVerilogAsync(sources, entity, CancellationToken.None);
         if (verilog is null)
-            return new BenchNetlist(d, null, null, "n/a:ghdl", OneLine(ghdlLog), 0);
+            return (null, null, "n/a:ghdl", OneLine(ghdlLog), 0);
         // GHDL names the module after the entity as the source writes it (DFF, Contador): VHDL ignores case, yosys does not.
         string? top = ModuleDeclaration().Matches(verilog).Select(m => m.Groups[1].Value)
-            .FirstOrDefault(m => string.Equals(m, d.Vhdl.Entity, StringComparison.OrdinalIgnoreCase));
+            .FirstOrDefault(m => string.Equals(m, entity, StringComparison.OrdinalIgnoreCase));
         if (top is null)
-            return new BenchNetlist(d, null, null, "n/a:yosys", $"GHDL's Verilog has no module named like the entity {d.Vhdl.Entity}", 0);
+            return (null, null, "n/a:yosys", $"GHDL's Verilog has no module named like the entity {entity}", 0);
         var (adjusted, left) = GhdlVerilog.InitialValuesOnRegisters(verilog);
         var (json, log) = await yosys.NetlistAsync(adjusted, top, timeout);
         if (json is null)
-            return new BenchNetlist(d, null, null, "n/a:yosys", OneLine(log), 0);
+            return (null, null, "n/a:yosys", OneLine(log), 0);
         // An initial value GHDL wrote on a signal whose driver is not a plain name is lost in yosys: said, not hidden.
         string note = left > 0 ? $"{left} initial values of GHDL's isignals stay off their registers (docs/KVFPGA.md «Red de referencia»)" : "";
         try
         {
-            var netlist = new YosysJsonSource(json, $"{d.CaseId} ({d.Vhdl.Entity})").Read(top);
-            return new BenchNetlist(d, json, netlist, "ok", note, YosysRunner.CheckProblems(log));
+            return (json, new YosysJsonSource(json, origin).Read(top), "ok", note, YosysRunner.CheckProblems(log));
         }
         catch (FormatException ex)
         {
-            return new BenchNetlist(d, json, null, "n/a:netlist", OneLine(ex.Message), 0);
+            return (json, null, "n/a:netlist", OneLine(ex.Message), 0);
         }
     }
 

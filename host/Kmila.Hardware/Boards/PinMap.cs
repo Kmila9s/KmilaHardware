@@ -163,6 +163,9 @@ public sealed record DisplayWidgetConfig
     public bool Persistence { get; init; } = true;
 }
 
+/// <summary>A board block of the design (HW-E6): its instance and its type in <see cref="Fpga.HardBlocks"/>.</summary>
+public sealed record DesignBlock(string Name, string Type);
+
 /// <summary>A map file (maps/*.json): which board, and the bindings.</summary>
 public sealed record PinMap
 {
@@ -172,6 +175,28 @@ public sealed record PinMap
     public MapClock? Clock { get; init; }
     /// <summary>7-segment displays the board scans itself (docs/PROTOCOLO.md, «Displays»).</summary>
     public IReadOnlyList<MapDisplay> Displays { get; init; } = [];
+    /// <summary>
+    /// The pins of the design's board blocks, by instance and role (<c>"blocks": {"u_pwm": {"out": "LED"}}</c>; HW-E6,
+    /// docs/BLOQUES.md). Only the board's FPGA runs blocks; the bridge has none. Instances and roles ignore case, as in
+    /// VHDL.
+    /// </summary>
+    public IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Blocks
+    {
+        get;
+        init => field = IgnoreCase(value, "blocks", inner => (IReadOnlyDictionary<string, string>)IgnoreCase(inner, "a block's pins", v => v));
+    } = new Dictionary<string, IReadOnlyDictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+
+    // A copy whose keys ignore case; two keys that differ only in case are one name written twice.
+    private static Dictionary<string, TOut> IgnoreCase<TIn, TOut>(IReadOnlyDictionary<string, TIn> given, string what, Func<TIn, TOut> copy)
+    {
+        var result = new Dictionary<string, TOut>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, value) in given)
+            if (!result.TryAdd(key, copy(value)))
+                throw new InvalidDataException(
+                    $"{what}: '{result.Keys.First(k => string.Equals(k, key, StringComparison.OrdinalIgnoreCase))}' and '{key}' are the same name " +
+                    "(case is ignored, as in VHDL): keep one.");
+        return result;
+    }
 
     /// <summary>The file it was read from (for messages).</summary>
     [JsonIgnore] public string Source { get; init; } = "<map>";
@@ -190,6 +215,10 @@ public sealed record PinMap
         {
             throw new InvalidDataException($"{path}: not a valid map file at line {ex.LineNumber + 1}: {ex.Message}", ex);
         }
+        catch (InvalidDataException ex)
+        {
+            throw new InvalidDataException($"{path}: {ex.Message}", ex);
+        }
         return (map ?? throw new InvalidDataException($"{path}: empty map file.")) with { Source = path };
     }
 
@@ -197,8 +226,8 @@ public sealed record PinMap
     /// Every reason this map cannot drive <paramref name="board"/> with <paramref name="ports"/>, one line each, naming
     /// the map file, the binding, the port, the pin and why (rule 25). Empty when the map is usable.
     /// </summary>
-    public IReadOnlyList<string> Validate(BoardModel board, IReadOnlyList<DesignPort> ports) =>
-        new PinMapValidator(this, board, ports).Problems();
+    public IReadOnlyList<string> Validate(BoardModel board, IReadOnlyList<DesignPort> ports, IReadOnlyList<DesignBlock>? blocks = null) =>
+        new PinMapValidator(this, board, ports, blocks ?? []).Problems();
 
     /// <summary>
     /// The map as it acts on <paramref name="board"/>: a binding that names an on-board part (LED, BOOT) takes the

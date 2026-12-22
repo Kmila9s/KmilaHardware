@@ -2,7 +2,8 @@
 // the load in chunks and each refusal's problem, FPGA_RUN's checks, the pins of a .kbit the PC linked for the board
 // (conformance/kvfpga/board/counter8-esp32.kbit: the bench's 8-bit counter, cout[0..3] on LED, GPIO4, GPIO16, GPIO17
 // and n_rst on BOOT), the runner on fake pins (only the .kbit's pins are touched, D-HW29), the watch and status bodies
-// against conformance/frames.txt, and the autorun record.
+// against conformance/frames.txt, and the autorun record. With the board's blocks (HW-E6): uart_probe-esp32.kbit (its
+// UART with tx and rx on GPIO4) plans its pins, refuses free mode, and runs its echo through the runner.
 // Run: pio test -e native -f test_fpga (from firmware/).
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,21 +28,26 @@ std::vector<uint64_t> arena;
 
 const uint8_t* image() { return reinterpret_cast<const uint8_t*>(image_words.data()); }
 
-void load_kbit() {
-  const char* path = "../conformance/kvfpga/board/counter8-esp32.kbit";
+// A .kbit of conformance/kvfpga/board into `words` (4-byte aligned), its size into `bytes`.
+void read_kbit(const char* name, std::vector<uint32_t>& words, uint32_t& bytes) {
+  char path[160];
+  snprintf(path, sizeof path, "../conformance/kvfpga/board/%s", name);
   FILE* file = fopen(path, "rb");
   if (!file) {
     snprintf(message, sizeof message, "cannot open %s (run from firmware/; the host's FpgaBoardLinkTests rebuilds it)", path);
     TEST_FAIL_MESSAGE(message);
   }
   fseek(file, 0, SEEK_END);
-  image_bytes = uint32_t(ftell(file));
+  bytes = uint32_t(ftell(file));
   fseek(file, 0, SEEK_SET);
-  image_words.assign((image_bytes + 3) / 4, 0);
-  size_t got = fread(image_words.data(), 1, image_bytes, file);
+  words.assign((bytes + 3) / 4, 0);
+  size_t got = fread(words.data(), 1, bytes, file);
   fclose(file);
-  TEST_ASSERT_EQUAL_MESSAGE(image_bytes, got, "counter8-esp32.kbit was not read whole");
+  snprintf(message, sizeof message, "%s was not read whole", path);
+  TEST_ASSERT_EQUAL_MESSAGE(bytes, got, message);
 }
+
+void load_kbit() { read_kbit("counter8-esp32.kbit", image_words, image_bytes); }
 
 kvfpga* open_counter() {
   uint32_t need = 0;
@@ -77,6 +83,164 @@ struct FakePins : PinIo {
   // The counter's low nibble as the four output pins show it.
   unsigned nibble() const { return written[2] | written[4] << 1 | written[16] << 2 | written[17] << 3; }
 };
+
+// ---- The board's blocks (HW-E6): uart_probe-esp32.kbit ----
+
+std::vector<uint32_t> probe_words;
+uint32_t probe_bytes = 0;
+std::vector<uint64_t> probe_arena, block_arena;
+
+kvfpga* open_probe() {
+  read_kbit("uart_probe-esp32.kbit", probe_words, probe_bytes);
+  const uint8_t* bytes = reinterpret_cast<const uint8_t*>(probe_words.data());
+  uint32_t need = 0;
+  kvfpga_error e = {};
+  TEST_ASSERT_EQUAL_MESSAGE(KVFPGA_OK, kvfpga_measure(bytes, probe_bytes, &need, &e), "kvfpga_measure of uart_probe-esp32.kbit");
+  probe_arena.assign((need + 7) / 8, 0);
+  kvfpga* f = kvfpga_open(bytes, probe_bytes, probe_arena.data(), need, &e);
+  snprintf(message, sizeof message, "kvfpga_open of uart_probe-esp32.kbit failed with code %d", int(e.code));
+  TEST_ASSERT_NOT_NULL_MESSAGE(f, message);
+  return f;
+}
+
+// The port named `name` (its index), failing the test when the design has none.
+uint32_t find_port(const kvfpga* f, const char* name, kvfpga_signal_info& info) {
+  for (uint32_t i = 0; i < kvfpga_port_count(f); i++)
+    if (kvfpga_port(f, i, &info) == KVFPGA_OK && info.name_len == strlen(name) && memcmp(info.name, name, info.name_len) == 0)
+      return i;
+  snprintf(message, sizeof message, "the design has no port %s", name);
+  TEST_FAIL_MESSAGE(message);
+  return 0;
+}
+
+uint32_t read_port(const kvfpga* f, const char* name) {
+  kvfpga_signal_info info;
+  find_port(f, name, info);
+  uint32_t value = 0;
+  kvfpga_read(f, info.vector, &value, 1);
+  return value;
+}
+
+// A wire from the UART's tx to its rx (the map's loopback on GPIO4): what is sent comes back, in order.
+struct Loop {
+  std::vector<uint8_t> bytes;
+  size_t sends = 0;
+  static uint32_t send(void* u, uint32_t, const uint8_t* d, uint32_t n, const uint8_t*) {
+    auto* l = static_cast<Loop*>(u);
+    l->bytes.insert(l->bytes.end(), d, d + n);
+    l->sends++;
+    return 1;
+  }
+  static uint32_t receive(void* u, uint32_t, uint8_t* d, uint32_t cap, uint8_t*) {
+    auto* l = static_cast<Loop*>(u);
+    const uint32_t n = uint32_t(l->bytes.size() < cap ? l->bytes.size() : cap);
+    memcpy(d, l->bytes.data(), n);
+    l->bytes.erase(l->bytes.begin(), l->bytes.begin() + n);
+    return n;
+  }
+  static uint32_t status(void*, uint32_t) { return 0; }
+};
+
+bool not_gpio4_input(uint8_t gpio, uint8_t mode) { return !(gpio == 4 && mode == kModeInput) && any_pin(gpio, mode); }
+
+void test_block_pins_are_planned_with_their_role() {
+  kvfpga* f = open_probe();
+  FpgaPin pins[kFpgaMaxPins];
+  FpgaBlockPin block_pins[kFpgaMaxBlockPins];
+  size_t count = 0, block_count = 0;
+  FpgaProblemRecord p;
+  TEST_ASSERT_EQUAL_MESSAGE(kOk, plan_pins(f, any_pin, pins, count, p), "uart_probe's port pins (none)");
+  TEST_ASSERT_EQUAL_MESSAGE(kOk, plan_block_pins(f, any_pin, pins, count, block_pins, block_count, p),
+                            "the UART's tx and rx on GPIO4 are its loopback, which passes");
+  snprintf(message, sizeof message, "%u block pins: GPIO%u %s, GPIO%u %s; expected GPIO4 driven (tx), GPIO4 read (rx)",
+           unsigned(block_count), block_pins[0].gpio, block_pins[0].input ? "read" : "driven", block_pins[1].gpio,
+           block_pins[1].input ? "read" : "driven");
+  TEST_ASSERT_TRUE_MESSAGE(block_count == 2 && block_pins[0].gpio == 4 && !block_pins[0].input && block_pins[1].gpio == 4 &&
+                               block_pins[1].input && block_pins[0].block == 0 && block_pins[1].block == 0,
+                           message);
+  TEST_ASSERT_EQUAL_MESSAGE(kPinNotAllowed, plan_block_pins(f, not_gpio4_input, pins, count, block_pins, block_count, p),
+                            "a board that cannot read GPIO4 refuses the UART's rx there");
+  snprintf(message, sizeof message, "problem %u (block %lu, GPIO%lu); expected 16 (block 0, GPIO4)", p.problem,
+           (unsigned long)p.expected, (unsigned long)p.got);
+  TEST_ASSERT_TRUE_MESSAGE(p.problem == kProblemBlockPin && p.expected == 0 && p.got == 4, message);
+  FpgaPin port_on_gpio4 = {4, kModeOutput, false, 0, 0, 0};
+  TEST_ASSERT_EQUAL_MESSAGE(kPinNotAllowed, plan_block_pins(f, any_pin, &port_on_gpio4, 1, block_pins, block_count, p),
+                            "a port's pin on GPIO4 leaves it to no block");
+}
+
+// pwm_probe-esp32.kbit: its PWM drives GPIO16, and its port `pad` reads GPIO16 back (enable on GPIO13).
+void test_a_port_may_read_the_pad_its_block_drives_without_debounce() {
+  std::vector<uint32_t> words;
+  uint32_t bytes = 0;
+  read_kbit("pwm_probe-esp32.kbit", words, bytes);
+  uint32_t need = 0;
+  kvfpga_error e = {};
+  TEST_ASSERT_EQUAL_MESSAGE(KVFPGA_OK, kvfpga_measure(reinterpret_cast<const uint8_t*>(words.data()), bytes, &need, &e),
+                            "kvfpga_measure of pwm_probe-esp32.kbit");
+  std::vector<uint64_t> a((need + 7) / 8, 0);
+  kvfpga* f = kvfpga_open(reinterpret_cast<const uint8_t*>(words.data()), bytes, a.data(), need, &e);
+  TEST_ASSERT_NOT_NULL_MESSAGE(f, "kvfpga_open of pwm_probe-esp32.kbit");
+  FpgaPin pins[kFpgaMaxPins];
+  FpgaBlockPin block_pins[kFpgaMaxBlockPins];
+  size_t count = 0, block_count = 0;
+  FpgaProblemRecord p;
+  TEST_ASSERT_EQUAL_MESSAGE(kOk, plan_pins(f, any_pin, pins, count, p), "pwm_probe's port pins");
+  TEST_ASSERT_EQUAL_MESSAGE(kOk, plan_block_pins(f, any_pin, pins, count, block_pins, block_count, p),
+                            "an input port on the PWM's own pad passes");
+  bool pad_raw = false, enable_raw = true;
+  for (size_t i = 0; i < count; i++) {
+    if (pins[i].gpio == 16) pad_raw = pins[i].raw;
+    if (pins[i].gpio == 13) enable_raw = pins[i].raw;
+  }
+  snprintf(message, sizeof message, "GPIO16 (pad) raw %d, GPIO13 (enable) raw %d; expected 1 and 0: only the block's pad "
+           "skips the debounce", int(pad_raw), int(enable_raw));
+  TEST_ASSERT_TRUE_MESSAGE(pad_raw && !enable_raw && block_count == 1 && block_pins[0].gpio == 16 && !block_pins[0].input,
+                           message);
+}
+
+void test_a_design_with_blocks_needs_a_clock() {
+  kvfpga* f = open_probe();
+  FpgaRun run;
+  run.mode = kFpgaFree;
+  run.clock_port = kFpgaNoClock;
+  FpgaProblemRecord p;
+  TEST_ASSERT_EQUAL_MESSAGE(kBadArgument, check_run(run, f, 1, 1000000, p), "free mode with a block is refused");
+  snprintf(message, sizeof message, "problem %u (%lu blocks); expected 15 (1 block)", p.problem, (unsigned long)p.expected);
+  TEST_ASSERT_TRUE_MESSAGE(p.problem == kProblemBlocksNeedClock && p.expected == 1, message);
+  kvfpga* counter = open_counter();
+  TEST_ASSERT_EQUAL_MESSAGE(kOk, check_run(run, counter, 1, 1000000, p), "free mode without blocks still runs");
+}
+
+void test_runner_runs_the_blocks_edge_by_edge() {
+  kvfpga* f = open_probe();
+  const uint32_t need = kvfpga_blocks_measure(f);
+  block_arena.assign((need + 7) / 8, 0);
+  Loop loop;
+  const kvfpga_block_io io_blocks = {&loop, Loop::send, Loop::receive, Loop::status, nullptr};
+  FpgaRunner r;
+  r.set_blocks(block_arena.data(), need, &io_blocks);
+  FakePins io;
+  FpgaRun run;
+  run.mode = kFpgaFastest;
+  kvfpga_signal_info clk;
+  run.clock_port = uint8_t(find_port(f, "clk", clk));
+  kvfpga_error e = {};
+  // Twice: the second run starts from power-up again, the blocks too (their tx_ready 1, nothing queued).
+  for (int pass = 0; pass < 2; pass++) {
+    loop.bytes.clear();
+    snprintf(message, sizeof message, "run %d starts (core error %d)", pass + 1, int(e.code));
+    TEST_ASSERT_EQUAL_MESSAGE(KVFPGA_OK, r.start(f, nullptr, 0, run, io, 0, 0, &e), message);
+    uint32_t t = 0;
+    for (int cycle = 0; cycle < 3000 && read_port(f, "good") + read_port(f, "bad") < 1000; cycle++) {
+      TEST_ASSERT_EQUAL_MESSAGE(KVFPGA_OK, r.edge(true, io, t += 10, &e), "a rising edge with the blocks");
+      TEST_ASSERT_EQUAL_MESSAGE(KVFPGA_OK, r.edge(false, io, t += 10, &e), "a falling edge");
+    }
+    snprintf(message, sizeof message, "run %d after %u cycles: sent %u, good %u, bad %u; expected 1000, 1000, 0", pass + 1,
+             unsigned(r.cycles()), read_port(f, "sent"), read_port(f, "good"), read_port(f, "bad"));
+    TEST_ASSERT_TRUE_MESSAGE(read_port(f, "sent") == 1000 && read_port(f, "good") == 1000 && read_port(f, "bad") == 0, message);
+  }
+  TEST_ASSERT_EQUAL_MESSAGE(0, io.reads_of_others, "a design whose only pins are its block's never reads a pad itself");
+}
 
 // ---- Load in chunks ----
 
@@ -430,5 +594,9 @@ int main() {
   RUN_TEST(test_watch_reply_reads_the_signals);
   RUN_TEST(test_status_bodies_match_the_vectors);
   RUN_TEST(test_autorun_record_round_trips);
+  RUN_TEST(test_block_pins_are_planned_with_their_role);
+  RUN_TEST(test_a_port_may_read_the_pad_its_block_drives_without_debounce);
+  RUN_TEST(test_a_design_with_blocks_needs_a_clock);
+  RUN_TEST(test_runner_runs_the_blocks_edge_by_edge);
   return UNITY_END();
 }

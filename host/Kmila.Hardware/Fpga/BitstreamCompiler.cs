@@ -15,7 +15,8 @@ public sealed record FpgaCompileResult(Bitstream Bitstream, IReadOnlyList<string
 /// vector; each cell becomes instructions with the operand extension yosys's cells define (Verilog's rules: signed
 /// only when both operands are); flip-flops, latches and memories become registers and memories; the combinational
 /// instructions are put in an order where each one runs after everything it reads (levelized), and a loop without a
-/// register is refused naming its signals.
+/// register is refused naming its signals. A cell of the board's library (<see cref="HardBlocks"/>, a VHDL component
+/// left as a black box) becomes a block: its ports become ports the host writes and reads at each edge (D-HW31).
 /// </summary>
 public static class BitstreamCompiler
 {
@@ -54,6 +55,8 @@ internal sealed class Compilation(Netlist n, FpgaCompileOptions options)
     private readonly Bitstream _k = new();
     private readonly Dictionary<int, (int Vector, int Bit)> _driver = [];
     private readonly Dictionary<int, string> _drivenBy = [];
+    // A block cell's generics and parameters, checked once when its outputs are made (BlockOutputs) and used by Block.
+    private readonly Dictionary<NetCell, (Dictionary<string, long> Generics, List<FpgaBlockParam> Parameters)> _blockGenerics = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<string, int> _operands = new(StringComparer.Ordinal);
     private readonly Dictionary<(int, int, bool), int> _extended = [];
     private readonly Dictionary<string, int> _constants = new(StringComparer.Ordinal);
@@ -96,6 +99,118 @@ internal sealed class Compilation(Netlist n, FpgaCompileOptions options)
         return new FpgaCompileResult(_k, _warnings);
     }
 
+    // ---- The board's blocks (HW-E6, docs/BLOQUES.md) ----
+
+    /// <summary>The block's generics: each one the cell gives, checked against its range, or its default.</summary>
+    private Dictionary<string, long> Generics(NetCell c, HardBlock block, out List<FpgaBlockParam> parameters)
+    {
+        foreach (var given in c.Parameters.Keys.Where(k => block.Generics.All(g => g.Name != k)))
+            throw new FpgaCompileException($"{n.Origin}: {c.Where}: {block.Type} has no generic {given}; its generics are " +
+                                           $"{(block.Generics.Count == 0 ? "none" : string.Join(", ", block.Generics.Select(g => g.Name)))} (docs/BLOQUES.md).");
+        var values = new Dictionary<string, long>(StringComparer.Ordinal);
+        parameters = [];
+        foreach (var g in block.Generics)
+        {
+            var p = c.Parameters.GetValueOrDefault(g.Name);
+            if (g.IsText)
+            {
+                string text = p is null ? g.TextDefault ?? "" : p.Text ?? throw new FpgaCompileException(
+                    $"{n.Origin}: {c.Where}: generic {g.Name} must be a text; it is {p}.");
+                if (System.Text.Encoding.UTF8.GetByteCount(text) > g.Max)
+                    throw new FpgaCompileException($"{n.Origin}: {c.Where}: generic {g.Name} = \"{text}\" has {System.Text.Encoding.UTF8.GetByteCount(text)} bytes; " +
+                                                   $"{block.Type} takes at most {g.Max} (docs/BLOQUES.md).");
+                parameters.Add(FpgaBlockParam.Of(g.Name, text));
+                continue;
+            }
+            long value = p is null ? g.Default : p.AsInt($"{c.Where}, generic {g.Name}");
+            if (value < g.Min || value > g.Max)
+                throw new FpgaCompileException($"{n.Origin}: {c.Where}: generic {g.Name} = {value} is outside {g.Min}..{g.Max}, " +
+                                               $"what {block.Type} takes (docs/BLOQUES.md).");
+            if (g.Reserved?.GetValueOrDefault(value) is { } kept)
+                throw new FpgaCompileException($"{n.Origin}: {c.Where}: generic {g.Name} = {value} is Kmila's: {kept} (D-HW34). " +
+                                               "Choose another; the rest are the design's (docs/BLOQUES.md).");
+            values[g.Name] = value;
+            parameters.Add(FpgaBlockParam.Of(g.Name, value));
+        }
+        return values;
+    }
+
+    /// <summary>
+    /// A port's connection with the width the block's generics give it; null when it is left open (no connection, or
+    /// none of its bits: GHDL writes an <c>open</c> output so).
+    /// </summary>
+    private IReadOnlyList<NetBit>? Connection(NetCell c, HardBlock block, BlockPort port, IReadOnlyDictionary<string, long> generics)
+    {
+        if (!c.Connections.TryGetValue(port.Name, out var bits) || bits.Count == 0) return null;
+        int width = port.WidthWith(generics);
+        if (bits.Count != width)
+            throw new FpgaCompileException($"{n.Origin}: {c.Where}: port {port.Name} has {bits.Count} bits; {block.Type} gives it {width}" +
+                                           $"{(port.WidthGeneric is { } g ? $" ({g} = {width})" : "")} (docs/BLOQUES.md).");
+        return bits;
+    }
+
+    /// <summary>What the block drives into the design: a vector for each of its out ports, in the library's order.</summary>
+    private int[] BlockOutputs(NetCell c, HardBlock block)
+    {
+        var generics = Generics(c, block, out var parameters);
+        _blockGenerics[c] = (generics, parameters);
+        var outs = block.Ports.Where(p => p.Direction == BlockPortDirection.Out).ToList();
+        var vectors = new int[outs.Count];
+        for (int k = 0; k < outs.Count; k++)
+        {
+            var port = outs[k];
+            vectors[k] = New(port.WidthWith(generics), $"{c.Name}.{port.Name} ({c.Where})");
+            if (Connection(c, block, port, generics) is { } bits)
+                for (int i = 0; i < bits.Count; i++)
+                    Drive(bits[i], vectors[k], i, $"{c.Name}.{port.Name}");
+        }
+        return vectors;
+    }
+
+    /// <summary>
+    /// The block: its ports in the library's order (what the design drives into it, and <paramref name="outputs"/>), its
+    /// generics, and its clock, which must be one of the design's 1-bit inputs: the clock FPGA_RUN gives (D-HW31).
+    /// </summary>
+    private void Block(NetCell c, HardBlock block, int[] outputs)
+    {
+        var (generics, parameters) = _blockGenerics[c];
+        foreach (var name in c.Connections.Keys.Where(k => k != HardBlock.Clock && block.Ports.All(p => p.Name != k)))
+            throw new FpgaCompileException($"{n.Origin}: {c.Where}: {block.Type} has no port {name}; its ports are " +
+                                           $"{HardBlock.Clock}, {string.Join(", ", block.Ports.Select(p => p.Name))} (docs/BLOQUES.md).");
+        parameters.Add(FpgaBlockParam.Of(HardBlock.Clock, ClockPort(c, block)));
+        int first = _k.Ports.Count, outIndex = 0;
+        var ports = new List<FpgaSignal>();
+        foreach (var port in block.Ports)
+        {
+            string name = $"{c.Name}.{port.Name}";
+            if (port.Direction == BlockPortDirection.Out)
+            {
+                ports.Add(new FpgaSignal(name, outputs[outIndex++], FpgaDirection.FromBlock));
+                continue;
+            }
+            var bits = Connection(c, block, port, generics) ?? throw new FpgaCompileException(
+                $"{n.Origin}: {c.Where}: port {port.Name} of {block.Type} is not connected: the block reads it at every edge. " +
+                $"Connect it, to '0' (or (others => '0')) when the design does not use it.");
+            ports.Add(new FpgaSignal(name, Operand(bits, $"{c.Where} {port.Name}"), FpgaDirection.ToBlock));
+        }
+        _k.Ports.AddRange(ports);
+        _k.Blocks.Add(new FpgaBlock(c.Type, c.Name, first, ports.Count, parameters));
+    }
+
+    /// <summary>The design input (its index among the ports) the block's clk is: a block runs on the design's clock edges.</summary>
+    private int ClockPort(NetCell c, HardBlock block)
+    {
+        string why = $"Board blocks run on the edges of the design's clock (D-HW31): connect {HardBlock.Clock} to the design's clock input, " +
+                     "the one FPGA_RUN clocks.";
+        if (!c.Connections.TryGetValue(HardBlock.Clock, out var clk) || clk.Count != 1)
+            throw new FpgaCompileException($"{n.Origin}: {c.Where}: {block.Type} needs its {HardBlock.Clock}, one bit. {why}");
+        if (clk[0].IsConstant || !_driver.TryGetValue(clk[0].Value, out var d))
+            throw new FpgaCompileException($"{n.Origin}: {c.Where}: its {HardBlock.Clock} is {(clk[0].IsConstant ? "a constant" : "undriven")}. {why}");
+        int port = _k.Ports.FindIndex(p => p.Direction == FpgaDirection.Input && p.Vector == d.Vector && _k.Width(p.Vector) == 1);
+        return port >= 0 ? port : throw new FpgaCompileException(
+            $"{n.Origin}: {c.Where}: its {HardBlock.Clock} is {_drivenBy[clk[0].Value]}, not one of the design's 1-bit inputs. {why}");
+    }
+
     // ---- Vectors, drivers and operands ----
 
     private int New(int width, string origin)
@@ -114,9 +229,12 @@ internal sealed class Compilation(Netlist n, FpgaCompileOptions options)
 
     private int[] Outputs(NetCell c)
     {
+        if (HardBlocks.Find(c.Type) is { } block)
+            return BlockOutputs(c, block);
         if (!Cells.TryGetValue(c.Type, out var kind))
             throw new FpgaCompileException($"{n.Origin}: {c.Where}: the virtual FPGA has no {c.Type} cell. It runs the cells of docs/KVFPGA.md, " +
-                                           "the ones yosys leaves with the script there (tri-state, $pow and gate-level cells are not among them).");
+                                           "the ones yosys leaves with the script there (tri-state, $pow and gate-level cells are not among them). " +
+                                           (c.Type.StartsWith('$') ? "" : $"A component whose entity was not analyzed stays a black box, and only the board's blocks may be one ({HardBlocks.Names}; docs/BLOQUES.md): analyze {c.Type}'s entity with the design."));
         switch (kind)
         {
             case Kind.Ignored:
@@ -259,6 +377,11 @@ internal sealed class Compilation(Netlist n, FpgaCompileOptions options)
 
     private void Lower(NetCell c, int[] outputs)
     {
+        if (HardBlocks.Find(c.Type) is { } block)
+        {
+            Block(c, block, outputs);
+            return;
+        }
         switch (Cells[c.Type])
         {
             case Kind.Ignored:

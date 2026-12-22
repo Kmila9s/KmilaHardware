@@ -17,12 +17,13 @@ public class FpgaSessionTests
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(3);
     private static readonly BoardModel Esp32 = BoardCatalog.Load(Path.Combine(AppContext.BaseDirectory, "boards")).Get("esp32-devkitc");
 
-    private static async Task<(FakeBoard Board, BoardSession Session, CancellationTokenSource Stop)> ConnectAsync()
+    private static async Task<(FakeBoard Board, BoardSession Session, CancellationTokenSource Stop)> ConnectAsync(Version? firmware = null)
     {
         var (host, boardEnd) = PipeEnd.Create();
         var board = new FakeBoard(boardEnd, "esp32-devkitc", Esp32.Pins.Where(p => p.Reserved is null).Select(p => p.Number)) {
             Capabilities = BoardClockTests.Rev1 with { Features = BoardClockTests.Rev1.Features | BoardFeatures.Fpga },
             Fpga = new FakeFpga(),
+            Firmware = firmware,
         };
         var stop = new CancellationTokenSource();
         _ = board.RunAsync(stop.Token);
@@ -50,6 +51,30 @@ public class FpgaSessionTests
             var status = await session.FpgaStatusAsync(Timeout);
             Assert.True(status is { State: FpgaBoardState.Running, Size: 600, Problem: FpgaProblem.None },
                 $"FPGA_STATUS_REPLY must reach FpgaStatusAsync as the board sent it; got state {status.State}, {status.Size} bytes, problem {status.Problem}.");
+        }
+    }
+
+    [Fact]
+    public async Task A_bitstream_with_blocks_is_refused_before_it_travels_to_a_firmware_older_than_0_6_0()
+    {
+        // uart_probe-esp32.kbit: format 2 (its UART is a board block).
+        byte[] image = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "conformance", "kvfpga", "board", "uart_probe-esp32.kbit"));
+        var (board, session, stop) = await ConnectAsync(new Version(0, 5, 0));
+        await using (session)
+        using (stop)
+        {
+            var ex = await Assert.ThrowsAsync<BoardException>(() => session.FpgaLoadAsync(image, null, Timeout));
+            Assert.True(ex.Message.Contains("firmware 0.5.0 does not run them") && ex.Message.Contains("flash firmware 0.6.0") &&
+                        board.Fpga!.Chunks.Count == 0,
+                $"a format-2 .kbit on firmware 0.5.0 is refused on the PC, saying to flash 0.6.0, with no chunk sent; got " +
+                $"\"{ex.Message}\" and {board.Fpga!.Chunks.Count} chunks.");
+        }
+        (board, session, stop) = await ConnectAsync(new Version(0, 6, 0));
+        await using (session)
+        using (stop)
+        {
+            await session.FpgaLoadAsync(image, null, Timeout);
+            Assert.True(board.Fpga!.Loaded.SequenceEqual(image), $"firmware 0.6.0 takes it; the board got {board.Fpga.Loaded.Count} of {image.Length} bytes.");
         }
     }
 

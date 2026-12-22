@@ -259,3 +259,59 @@ cedido entre uno y otro). Se mide en los mismos 67 diseños de la sección anter
     `fpga watch --every`.
   - Además, si detener el diseño falla tras otro error, el mensaje dice los dos, el primero primero; antes, el del stop
     tapaba la causa.
+
+## Bloques de la placa (HW-E6, 2026-12-21)
+Firmware 0.6.0 (D-HW33: `app0` de 2,5 MB), en la ESP32 del homelab. Los datos salen de las pruebas con la placa real
+(`Esp32FpgaHardwareTests`, `docs/BANCO.md`) en 10 corridas completas, 5 por USB y 5 con las pruebas de Wi-Fi, y de
+`kmila-board fpga status` y `fpga speed` con los `.kbit` de `conformance/kvfpga/board/`.
+
+### Lo que hace cada bloque (5 corridas)
+| Bloque | Prueba | Resultado |
+|---|---|---|
+| PWM | `pwm_probe` (1 kHz, 25 %) con el reloj a 3 001 Hz; `pwm_probe_slow` (50 Hz) lo más rápido, 4 s de muestras del pad | Ciclo útil 25,0 % (24,9–25,3 %); frecuencia 50,1 Hz |
+| UART en bucle (TX y RX en el mismo pad) | 1 000 bytes a 115 200 y a 921 600 baudios | 1 000 de 1 000 exactos y en orden, siempre |
+| UDP | 200 datagramas desde el homelab, eco del diseño | 200 de 200 exactos (0–3 reenvíos); ida y vuelta mediana 11,9–13,8 ms, p95 36,6–91,9 ms; tras cerrar la sesión, 20 de 20 |
+| UDP, `.kbit` cargado por Wi-Fi firmado | lo mismo | 200 de 200 exactos; mediana 15,0–16,9 ms, p95 38,8–57,5 ms |
+| ESP-NOW | 2 s de difusión; 2 s a una MAC que no existe | Difusión: 781–947 envíos, todos confirmados (unos 390–470 por segundo). A nadie: 54–59 envíos, ninguno confirmado, como debe ser |
+| BLE | 50 escrituras desde la Pi 5 (`bleak`), eco por notificación | 50 de 50 exactos; mediana 97,8–98,2 ms (una corrida 146,2), p95 195–292 ms; MTU 23 |
+
+- **La sesión sigue respondiendo con los bloques** (D-HW29): con ESP-NOW difundiendo, el PING por USB da mediana
+  8,0 ms y máximo 11,9–12,9 ms, lo mismo que sin la FPGA (máximo 12,2–22,9 ms).
+- **BLE:** la ida y vuelta (unos 98 ms) es de 5 a 8 veces la de UDP. Lo más probable es que la marque el intervalo
+  de conexión que acuerdan BlueZ y NimBLE, no la FPGA; no se midió por separado.
+
+### Costo
+| Diseño (`fpga speed`, lo más rápido) | Ciclos/s | Arena | Memoria libre corriendo (bloque mayor) |
+|---|---|---|---|
+| Sin diseño | — | — | 100 204 (98 292) |
+| `counter8`, sin bloques, 6 pines | 49 092 | 192 B | 94 896 (94 196) |
+| `pwm_probe` (PWM) | 21 573 | 248 B | 93 476 (90 100) |
+| `uart_probe` (UART, envía 1 000 bytes) | 10 359 | 328 B | 89 520 (86 004) |
+| `udp_echo` (UDP, sin datagramas) | 21 419 | 224 B | 82 696 (81 908) |
+| `espnow_probe` (ESP-NOW, un envío por ciclo) | 8 523 | 328 B | 89 588 (86 004) |
+| `ble_echo` (BLE encendido, sin central) | 21 444 | 224 B | 45 552 (45 044) |
+
+- **Con un bloque, el ciclo cuesta el doble:** unos 21 k ciclos/s frente a 49 k sin bloques. Cada flanco lee las
+  entradas de los bloques, calcula su lógica y escribe sus salidas con otro `settle`. Un bloque que envía en cada
+  ciclo cuesta más (UART 10 k, ESP-NOW 8,5 k), porque cada envío pasa por su cola o su driver.
+- **BLE es lo que más memoria toma:** con `ble_echo` corriendo quedan 45 KB libres, unos 37 KB menos que con
+  `udp_echo`, un diseño del mismo tamaño. Con Bluedroid no quedaban ni 1 KB y la placa fallaba (`ARQUITECTURA.md`).
+- **Firmware:**
+  - raw: 1 361 199 bytes de flash (51,9 % de la ranura de 2,5 MB) y 85 728 de RAM estática;
+  - debug: 1 370 831 bytes (52,3 %) y 85 744 de RAM;
+  - frente a 0.5.0 (1 084 217 y 72 392 en raw), BLE y los drivers suman unos 277 KB de flash y 13 KB de RAM.
+
+### Lo que se corrigió por estas mediciones
+- **El reloj por temporizador dejaba sin turno al puente.** A partir de unos 4 kHz, la placa dejaba de contestar
+  mientras la FPGA corría.
+  - La causa: cuando la FPGA despierta del temporizador, cada flanco cuesta de 50 a 75 µs, frente a 9 µs uno tras
+    otro. A 4 kHz eso llena el núcleo 1, y `loopTask`, la tarea del protocolo, nunca volvía a correr. Se encontró con
+    contadores de diagnóstico en una compilación aparte.
+  - El arreglo: en cada ventana de 4 ms, si `loopTask` no dio ni una vuelta, la FPGA cede un tick (`vTaskDelay(1)`).
+  - Ahora, a 10 kHz el contador da 9 995–10 014 ciclos/s en las 5 corridas y el PING máximo es de 11,9–14,3 ms. La CLI
+    rechaza pedir más de 10 kHz.
+- **El PWM medido parecía ir a 800 Hz en vez de 1 000.** El turno de 1 ms del puente cada 5 ms deja huecos en el
+  muestreo, y el temporizador y el LEDC comparten el cristal, así que se enganchan en fase. Por eso el ciclo útil se
+  mide con el reloj a 3 001 Hz y la frecuencia con un PWM de 50 Hz (`pwm_probe_slow`), no con el de 1 kHz.
+- **Una prueba esperaba en silencio más de 3 s** y la placa cerraba la sesión USB. Las pruebas largas mandan un PING
+  cada segundo (`KeepOpenAsync`), como `fpga speed` desde HW-E5.

@@ -1,5 +1,7 @@
 /* kvfpga: the virtual FPGA core of KmilaHardware (HW-E4; docs/KVFPGA.md). It runs a «Kmila bitstream» (.kbit,
- * format 1): a synthesized design as word-level cells, evaluated as an FPGA would run it.
+ * formats 1 and 2): a synthesized design as word-level cells, evaluated as an FPGA would run it. Format 2 (HW-E6) adds
+ * the board's blocks (docs/BLOQUES.md): the core only holds their ports, which the host writes and reads at each edge
+ * (D-HW31, D-HW32); it calls nothing outside itself.
  *
  * One implementation for every place it runs: Kmila's native library (P/Invoke, M-FPGA-Kmila), the ESP32 firmware
  * (M-FPGA-placa) and, later, Wasm. No dynamic memory and nothing but the C library: the caller gives the arena, sized
@@ -24,8 +26,12 @@
 extern "C" {
 #endif
 
+/* Format 1: a design without the board's blocks, what every core since HW-E4 runs. Format 2: with them; its header has
+ * an 8-byte extension (the counts of blocks and parameters), so its sections start at byte 72. This core runs both. */
 #define KVFPGA_FORMAT_VERSION 1u
+#define KVFPGA_FORMAT_BLOCKS 2u
 #define KVFPGA_HEADER_BYTES 64u
+#define KVFPGA_HEADER_V2_BYTES 72u
 /* Passes of one settle before it is an oscillation (docs/KVFPGA.md «Modelo de ejecución»). A ripple counter of N
  * flip-flops needs N + 1. */
 #define KVFPGA_MAX_PASSES 256u
@@ -49,7 +55,13 @@ typedef enum kvfpga_status {
   KVFPGA_E_ARENA = 15,       /* the arena has (got) bytes; this design needs (expected) */
   KVFPGA_E_PORT = 16,        /* port `index` does not exist (expected = port count) */
   KVFPGA_E_DIRECTION = 17,   /* port `index` is an output: only inputs take values */
-  KVFPGA_E_OSCILLATION = 18  /* the design did not settle in (expected) passes; `kind` `index` changed last */
+  KVFPGA_E_OSCILLATION = 18, /* the design did not settle in (expected) passes; `kind` `index` changed last */
+  KVFPGA_E_BLOCK_PORT = 19,   /* a port with a block's direction (got) that no block lists (kind PORT), or a block that
+                                 lists port (got), which is not a block's port or another block's (kind BLOCK) */
+  KVFPGA_E_BLOCK_TYPE = 20,   /* block `index` is of a type this core does not run (kvfpga_blocks.h) */
+  KVFPGA_E_BLOCK_SHAPE = 21   /* block `index` of type `op` (kvfpga_block_type): its ports do not match the type's: their
+                                 count (field NONE: expected, got), or its port (got, counted in the block) by name
+                                 (field PORT), direction (field DIRECTION) or width (field VECTOR: expected, got) */
 } kvfpga_status;
 
 /* Sections an error points into (kvfpga_error.kind). */
@@ -62,7 +74,9 @@ enum {
   KVFPGA_KIND_WRITE_PORT = 5,
   KVFPGA_KIND_PORT = 6,
   KVFPGA_KIND_WATCH = 7,
-  KVFPGA_KIND_PIN = 8
+  KVFPGA_KIND_PIN = 8,
+  KVFPGA_KIND_BLOCK = 9,
+  KVFPGA_KIND_PARAM = 10
 };
 
 /* Fields of an element an error points at (kvfpga_error.field). */
@@ -87,8 +101,19 @@ enum {
   KVFPGA_FIELD_BIT = 17,
   KVFPGA_FIELD_IMAGE = 18,
   KVFPGA_FIELD_ARENA = 19,
-  KVFPGA_FIELD_DIRECTION = 20
+  KVFPGA_FIELD_DIRECTION = 20,
+  KVFPGA_FIELD_PARAM = 21,
+  KVFPGA_FIELD_KIND = 22,
+  KVFPGA_FIELD_TEXT = 23
 };
+
+/* A port's direction (kvfpga_signal_info.direction). 3 and 4 are a block's ports (format 2): the host writes what a
+ * block drives into the design, as it writes an input, and reads what the design drives into a block. */
+#define KVFPGA_DIR_INPUT 0u
+#define KVFPGA_DIR_OUTPUT 1u
+#define KVFPGA_DIR_WATCH 2u
+#define KVFPGA_DIR_FROM_BLOCK 3u
+#define KVFPGA_DIR_TO_BLOCK 4u
 
 /* What failed: the status, which element (by its index in its section), which of its fields, the operation of an
  * instruction, and the expected and obtained values as each status explains. */
@@ -104,7 +129,7 @@ typedef struct kvfpga_error {
 
 typedef struct kvfpga kvfpga;
 
-/* A port or a watch: its vector, direction (0 input, 1 output, 2 watch), width and name. The name points into the
+/* A port or a watch: its vector, direction (KVFPGA_DIR_*), width and name. The name points into the
  * image (valid while the image lives) and is not NUL-terminated. */
 typedef struct kvfpga_signal_info {
   uint32_t vector;
@@ -126,6 +151,36 @@ typedef struct kvfpga_pin_info {
 #define KVFPGA_PIN_ACTIVE_LOW 1u
 #define KVFPGA_PIN_PULL_UP 2u
 #define KVFPGA_PIN_PULL_DOWN 4u
+#define KVFPGA_PIN_INPUT 8u /* a block's pin parameter (format 2): the block reads it (UART rx); otherwise it drives it */
+
+/* A block of the board (format 2): its type (the library's cell, e.g. "kmila_uart"), its instance name, its ports
+ * (`port_count` consecutive ports from `first_port`, each KVFPGA_DIR_FROM_BLOCK or KVFPGA_DIR_TO_BLOCK, in the order the
+ * compiler wrote them) and its parameters. Names point into the image and are not NUL-terminated. */
+typedef struct kvfpga_block_info {
+  uint32_t first_port;
+  uint32_t port_count;
+  uint32_t first_param;
+  uint32_t param_count;
+  uint32_t type_len;
+  uint32_t name_len;
+  const char* type;
+  const char* name;
+} kvfpga_block_info;
+
+/* A block's parameter: a number (a generic), a text (a generic) or a board pin (from the map: the GPIO and its
+ * KVFPGA_PIN_* flags). */
+typedef struct kvfpga_param_info {
+  uint32_t kind; /* KVFPGA_PARAM_* */
+  uint32_t name_len;
+  const char* name;
+  int64_t value; /* NUMBER: the value; PIN: the GPIO */
+  uint32_t flags; /* PIN: KVFPGA_PIN_* */
+  uint32_t text_len;
+  const char* text; /* TEXT */
+} kvfpga_param_info;
+#define KVFPGA_PARAM_NUMBER 0u
+#define KVFPGA_PARAM_TEXT 1u
+#define KVFPGA_PARAM_PIN 2u
 
 /* Checks the image and says how many arena bytes kvfpga_open() needs for it. */
 KVFPGA_API int32_t kvfpga_measure(const uint8_t* image, uint32_t length, uint32_t* arena_bytes, kvfpga_error* error);
@@ -147,8 +202,14 @@ KVFPGA_API uint32_t kvfpga_pin_count(const kvfpga* f);
 /* Pin `index` of the image (KVFPGA_E_OPERAND past the last). */
 KVFPGA_API int32_t kvfpga_pin(const kvfpga* f, uint32_t index, kvfpga_pin_info* info);
 
-/* Sets input port `port` (bit 0 in bit 0 of the first word; bits above its width are ignored, missing words are 0).
- * Takes effect at the next kvfpga_settle(). */
+KVFPGA_API uint32_t kvfpga_block_count(const kvfpga* f);
+/* Block `index` (KVFPGA_E_OPERAND past the last). */
+KVFPGA_API int32_t kvfpga_block(const kvfpga* f, uint32_t index, kvfpga_block_info* info);
+KVFPGA_API uint32_t kvfpga_param_count(const kvfpga* f);
+/* Parameter `index` of the image, counted over every block (KVFPGA_E_OPERAND past the last). */
+KVFPGA_API int32_t kvfpga_param(const kvfpga* f, uint32_t index, kvfpga_param_info* info);
+/* Sets input port `port`, or a port a block drives (bit 0 in bit 0 of the first word; bits above its width are
+ * ignored, missing words are 0). Takes effect at the next kvfpga_settle(). */
 KVFPGA_API int32_t kvfpga_set_input(kvfpga* f, uint32_t port, const uint32_t* words, uint32_t word_count,
                                     kvfpga_error* error);
 

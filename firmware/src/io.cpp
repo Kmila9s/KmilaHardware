@@ -2,7 +2,9 @@
 // that is Kmila's hands and eyes. It keeps no design: Kmila runs the HDL and says which pins to drive; the board
 // reports its inputs. The FPGA on the board (fpga.cpp) takes its pins through the same rules and owners. It wires lib/kmila_{clock,display,inputs,pins} to the ESP32's timers, interrupts and pads.
 #include <driver/gpio.h>
-#include <esp_timer.h>
+#include <driver/gptimer.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 
 #include "bridge.h"
 #include "kmila_clock.h"
@@ -22,7 +24,7 @@ constexpr uint32_t kClockReportMinUs = 20000;
 constexpr uint32_t kClockHeartbeatUs = 500000;
 constexpr uint32_t kTraceEveryMs = 200;
 
-// Guards what the timer task, the pin interrupt and the loop share: the clock and the display traces.
+// Guards what the tick task, the pin interrupt and the loop share: the clock and the display traces.
 portMUX_TYPE shared = portMUX_INITIALIZER_UNLOCKED;
 
 // The pins as the display driver sees them: digitalWrite, and the pad's real level (needs the input path enabled).
@@ -38,7 +40,6 @@ Debouncer input_of[kMaxPin];
 // Board clock.
 BoardClock board_clock;
 bool clock_running = false;  // mirror of board_clock.running(), written only by loop()'s handlers
-esp_timer_handle_t clock_timer = nullptr;
 uint32_t clock_half_us = 0;
 uint8_t clock_pin = kNoPin;
 uint8_t clock_echo = kNoPin;
@@ -51,13 +52,12 @@ uint32_t last_reported_issued = 0xFFFFFFFFu;
 // Displays.
 struct DisplaySlot {
   SevenSegDisplay display;
-  esp_timer_handle_t timer = nullptr;
   bool trace = false;
   bool collecting = false;
   uint8_t round_len = 0;
   uint8_t round[SevenSegDisplay::kMaxDigits][2];
   uint32_t round_t = 0;
-  // Written by the timer task, read by the loop (under `shared`).
+  // Written by the tick task, read by the loop (under `shared`).
   volatile bool trace_ready = false;  // peeked without the lock by loop(); set and cleared under it
   uint8_t trace_n = 0;
   uint8_t trace_out[SevenSegDisplay::kMaxDigits][2];
@@ -65,6 +65,78 @@ struct DisplaySlot {
   uint32_t last_trace_ms = 0;
 };
 DisplaySlot displays[kMaxDisplays];
+
+// The bridge's timers: the board clock's half periods and each display's scan. A GPTimer alarm only counts the tick
+// and wakes io_task on core 1, which does the work. esp_timer ran it in its own task on core 0, shared with the Wi-Fi
+// and mDNS, which held it up to 5 s while the board joined its network (HW-E5; the FPGA's clock moved the same way).
+// io_task outranks loopTask on core 1, so a handler that stops a timer never runs while a tick is half done.
+enum TickSource : uint8_t { kTickClock = 0, kTickDisplay0 = 1, kTickSources = 1 + kMaxDisplays };
+constexpr UBaseType_t kIoTaskPriority = 3;  // above loopTask (1) and the FPGA's task (2), which never runs with these
+constexpr uint32_t kIoTaskStack = 3072;
+gptimer_handle_t tick_timer[kTickSources] = {};
+uint32_t ticks_pending[kTickSources] = {};  // under ticks_lock: a tick is never lost if io_task runs late
+portMUX_TYPE ticks_lock = portMUX_INITIALIZER_UNLOCKED;
+TaskHandle_t io_task = nullptr;
+
+bool IRAM_ATTR on_tick(gptimer_handle_t, const gptimer_alarm_event_data_t*, void* source) {
+  portENTER_CRITICAL_ISR(&ticks_lock);
+  ticks_pending[reinterpret_cast<intptr_t>(source)]++;
+  portEXIT_CRITICAL_ISR(&ticks_lock);
+  BaseType_t woken = pdFALSE;
+  vTaskNotifyGiveFromISR(io_task, &woken);
+  return woken == pdTRUE;
+}
+
+// The source's timer, made the first time (here, on core 1: its interrupt is allocated on the core that registers it).
+bool tick_create(uint8_t source) {
+  if (tick_timer[source]) return true;
+  gptimer_config_t config = {};
+  config.clk_src = GPTIMER_CLK_SRC_DEFAULT;
+  config.direction = GPTIMER_COUNT_UP;
+  config.resolution_hz = 1000000;
+  gptimer_event_callbacks_t on_alarm = {};
+  on_alarm.on_alarm = on_tick;
+  gptimer_handle_t t = nullptr;
+  esp_err_t err = gptimer_new_timer(&config, &t);
+  if (err == ESP_OK) err = gptimer_register_event_callbacks(t, &on_alarm, reinterpret_cast<void*>(intptr_t(source)));
+  if (err == ESP_OK) err = gptimer_enable(t);
+  if (err != ESP_OK) {
+    DEBUG_LOG(2, "timer %u: no GPTimer (%s); the ESP32 has 4 and the FPGA keeps one", source, esp_err_to_name(err));
+    if (t) gptimer_del_timer(t);
+    return false;
+  }
+  tick_timer[source] = t;
+  return true;
+}
+
+// Ticks every `period_us`, the first one a full period from now. kOk, NOT_SUPPORTED (no timer free) or BAD_ARGUMENT.
+AckStatus tick_start(uint8_t source, uint32_t period_us) {
+  if (!tick_create(source)) return kNotSupported;
+  gptimer_alarm_config_t alarm = {};
+  alarm.alarm_count = period_us;
+  alarm.reload_count = 0;
+  alarm.flags.auto_reload_on_alarm = true;
+  esp_err_t err = gptimer_set_raw_count(tick_timer[source], 0);
+  if (err == ESP_OK) err = gptimer_set_alarm_action(tick_timer[source], &alarm);
+  if (err == ESP_OK) err = gptimer_start(tick_timer[source]);
+  if (err != ESP_OK) {
+    DEBUG_LOG(2, "timer %u: starting it every %lu us failed (%s)", source, (unsigned long)period_us, esp_err_to_name(err));
+    return kBadArgument;
+  }
+  return kOk;
+}
+
+// Stops the source's ticks, the counted ones included.
+void tick_stop(uint8_t source) {
+  if (tick_timer[source]) {
+    const esp_err_t err = gptimer_stop(tick_timer[source]);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE)
+      DEBUG_LOG(2, "timer %u: gptimer_stop failed (%s); it may still tick", source, esp_err_to_name(err));
+  }
+  portENTER_CRITICAL(&ticks_lock);
+  ticks_pending[source] = 0;
+  portEXIT_CRITICAL(&ticks_lock);
+}
 
 bool in_list(const uint8_t* list, size_t n, uint8_t pin) {
   for (size_t i = 0; i < n; i++)
@@ -119,7 +191,7 @@ void send_input(uint8_t pin, uint8_t level, uint8_t bounces) {
 
 // ---- Board clock ----
 
-void clock_tick(void*) {
+void clock_tick() {
   const uint32_t now = micros();
   portENTER_CRITICAL(&shared);
   const uint8_t level = board_clock.on_half_period(now);
@@ -166,9 +238,7 @@ void clock_stop() {
   portEXIT_CRITICAL(&shared);
   if (!running) return;
   if (source == kClockFromTimer) {
-    esp_err_t err = esp_timer_stop(clock_timer);
-    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE)
-      DEBUG_LOG(2, "clock: esp_timer_stop failed (%s)", esp_err_to_name(err));
+    tick_stop(kTickClock);
   } else if (clock_debounce_us == 0) {
     detachInterrupt(clock_pin);
   }
@@ -197,7 +267,7 @@ void clock_start(const Frame& f) {
   }
   uint32_t half = 0;
   if (source == kClockFromTimer) {
-    if (clock_timer == nullptr) return ack(f.seq, kNotSupported);
+    if (tick_timer[kTickClock] == nullptr) return ack(f.seq, kNotSupported);
     half = BoardClock::half_period_us(milli_hz);
     if (half == 0) {
       DEBUG_LOG(2, "clock: %lu mHz is outside %lu..%lu mHz", (unsigned long)milli_hz,
@@ -223,9 +293,7 @@ void clock_start(const Frame& f) {
   portEXIT_CRITICAL(&shared);
   clock_running = true;
   if (source == kClockFromTimer) {
-    esp_err_t err = esp_timer_start_periodic(clock_timer, half);
-    if (err != ESP_OK) {
-      DEBUG_LOG(2, "clock: esp_timer_start_periodic(%lu us) failed (%s)", (unsigned long)half, esp_err_to_name(err));
+    if (tick_start(kTickClock, half) != kOk) {
       clock_stop();
       return ack(f.seq, kBadFrequency);
     }
@@ -258,15 +326,14 @@ void clock_done(const Frame& f) {
   }
   const bool timer = board_clock.source() == kClockFromTimer;
   // A waiting timer only ticks without effect: stop it, so the waited cycle starts a full half period.
-  if (waiting && timer) esp_timer_stop(clock_timer);
+  if (waiting && timer) tick_stop(kTickClock);
   bool issued_now = false;
   portENTER_CRITICAL(&shared);
   const AckStatus status = board_clock.on_done(get_u32(f.body), micros(), &issued_now);
   portEXIT_CRITICAL(&shared);
   if (waiting && timer) {
     if (issued_now && clock_echo != kNoPin) digitalWrite(clock_echo, HIGH);
-    esp_err_t err = esp_timer_start_periodic(clock_timer, clock_half_us);
-    if (err != ESP_OK) DEBUG_LOG(2, "clock: restarting the timer failed (%s)", esp_err_to_name(err));
+    tick_start(kTickClock, clock_half_us);  // a failure is logged there
   }
   if (status != kOk) {
     DEBUG_LOG(2, "clock: the host says it applied %lu cycles; the board issued %lu", (unsigned long)get_u32(f.body),
@@ -291,8 +358,8 @@ void poll_clock_pin() {
 
 // ---- Displays ----
 
-void display_tick(void* arg) {
-  DisplaySlot& s = displays[reinterpret_cast<intptr_t>(arg)];
+void display_tick(uint8_t id) {
+  DisplaySlot& s = displays[id];
   const uint8_t on = s.display.scan(board_pins);
   if (!s.trace) return;
   if (on == 0) {
@@ -318,11 +385,7 @@ void display_tick(void* arg) {
 
 void display_release(uint8_t id) {
   DisplaySlot& s = displays[id];
-  if (s.timer != nullptr) {
-    esp_err_t err = esp_timer_stop(s.timer);
-    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE)
-      DEBUG_LOG(2, "display %u: esp_timer_stop failed (%s)", id, esp_err_to_name(err));
-  }
+  tick_stop(uint8_t(kTickDisplay0 + id));
   s.display.release();
   s.trace = false;
   owners.release_all_of(uint8_t(kOwnerDisplay0 + id), release_pin_to_input);
@@ -367,26 +430,10 @@ void display_config(const Frame& f) {
   s.trace = (w.flags & kTrace) != 0;
   s.collecting = false;
   s.trace_ready = false;
-  if (s.timer == nullptr) {
-    esp_timer_create_args_t args = {};
-    args.callback = display_tick;
-    args.arg = reinterpret_cast<void*>(intptr_t(id));
-    args.dispatch_method = ESP_TIMER_TASK;
-    args.name = "kmila-display";
-    esp_err_t err = esp_timer_create(&args, &s.timer);
-    if (err != ESP_OK) {
-      DEBUG_LOG(2, "display %u: esp_timer_create failed (%s)", id, esp_err_to_name(err));
-      s.timer = nullptr;
-      display_release(id);
-      return ack(f.seq, kNotSupported);
-    }
-  }
-  esp_err_t err = esp_timer_start_periodic(s.timer, s.display.slot_us());
-  if (err != ESP_OK) {
-    DEBUG_LOG(2, "display %u: esp_timer_start_periodic(%lu us) failed (%s)", id, (unsigned long)s.display.slot_us(),
-              esp_err_to_name(err));
+  const AckStatus started = tick_start(uint8_t(kTickDisplay0 + id), s.display.slot_us());
+  if (started != kOk) {
     display_release(id);
-    return ack(f.seq, kBadArgument);
+    return ack(f.seq, started);
   }
   ack(f.seq, kOk);
   DEBUG_LOG(1, "display %u: %u digit(s), %u Hz, slot %lu us, flags 0x%02x", id, digits, w.refresh_hz,
@@ -394,6 +441,25 @@ void display_config(const Frame& f) {
 }
 
 namespace {
+
+// Runs every counted tick, in order of source: the clock's half periods, then each display's scan.
+void io_tick_task(void*) {
+  for (;;) {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    for (uint8_t source = 0; source < kTickSources; source++) {
+      portENTER_CRITICAL(&ticks_lock);
+      uint32_t n = ticks_pending[source];
+      ticks_pending[source] = 0;
+      portEXIT_CRITICAL(&ticks_lock);
+      for (; n > 0; n--) {
+        if (source == kTickClock)
+          clock_tick();
+        else
+          display_tick(uint8_t(source - kTickDisplay0));
+      }
+    }
+  }
+}
 
 bool display_ready(uint8_t id) { return id < kMaxDisplays && displays[id].display.configured(); }
 
@@ -509,7 +575,7 @@ void clock_stop_and_report(const Frame& f) {
 }
 
 void put_caps(uint8_t* caps) {
-  caps[0] = uint8_t((clock_timer ? kCapClockTimer : 0) | kCapClockPin | kCapDisplay | (KMILA_VARIANT_DEBUG ? kCapDisplayTrace : 0) |
+  caps[0] = uint8_t((tick_timer[kTickClock] ? kCapClockTimer : 0) | kCapClockPin | kCapDisplay | (KMILA_VARIANT_DEBUG ? kCapDisplayTrace : 0) |
                     kCapWifi | kCapAccessPoint | kCapBaudSwitch | (fpga_available() ? kCapFpga : 0));
   put_u32(caps + 1, BoardClock::kMinMilliHz);
   put_u32(caps + 5, BoardClock::kMaxMilliHz);
@@ -519,11 +585,14 @@ void put_caps(uint8_t* caps) {
 
 void io_begin() {
   memset(mode_of, 0xFF, sizeof mode_of);
-  esp_timer_create_args_t args = {};
-  args.callback = clock_tick;
-  args.dispatch_method = ESP_TIMER_TASK;
-  args.name = "kmila-clock";
-  if (esp_timer_create(&args, &clock_timer) != ESP_OK) clock_timer = nullptr;  // the hello then omits the timer clock
+  // The task first: a timer's interrupt wakes it. Without either, the hello omits the timer clock and displays are
+  // NOT_SUPPORTED.
+  if (xTaskCreatePinnedToCore(io_tick_task, "kmila-io", kIoTaskStack, nullptr, kIoTaskPriority, &io_task, 1) != pdPASS) {
+    io_task = nullptr;
+    DEBUG_LOG(2, "io: the tick task could not be created; no timer clock and no displays");
+    return;
+  }
+  tick_create(kTickClock);
 }
 
 void io_loop() {

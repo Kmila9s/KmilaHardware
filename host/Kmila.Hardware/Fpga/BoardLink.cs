@@ -17,8 +17,10 @@ public static class BoardLink
     /// </summary>
     public static IReadOnlyList<string> Apply(Bitstream b, PinMap map, BoardModel board)
     {
-        var ports = b.Ports.Select(p => new DesignPort(p.Name, p.Direction == 0, p.Direction == 1, b.Width(p.Vector), 0, b.Width(p.Vector) - 1)).ToList();
-        var problems = map.Validate(board, ports).ToList();
+        // A block's ports are the host's, never a pin's: its pins are chosen in the map's "blocks" (HW-E6).
+        var ports = b.Ports.Where(p => p.Direction is FpgaDirection.Input or FpgaDirection.Output)
+            .Select(p => new DesignPort(p.Name, p.Direction == FpgaDirection.Input, p.Direction == FpgaDirection.Output, b.Width(p.Vector), 0, b.Width(p.Vector) - 1)).ToList();
+        var problems = map.Validate(board, ports, [.. b.Blocks.Select(k => new DesignBlock(k.Name, k.Type))]).ToList();
         if (map.Displays.Count > 0)
             problems.Add($"{map.Source}: \"displays\" are scanned by the bridge; on the board's FPGA the design drives its segment and digit " +
                          "ports itself, so bind them as outputs in \"bindings\" and remove \"displays\".");
@@ -39,7 +41,24 @@ public static class BoardLink
         if (resolved.Clock is { Source: ClockKind.Pin, Pin: { } clockPin } clock)
             b.Pins.Add(new FpgaPin(PortIndex(b, PinMap.SplitPort(clock.Port).Name), 0, board.Pin(clockPin)!.Number,
                 clock.Edge == ClockEdge.Falling, clock.Pull));
+        for (int i = 0; i < b.Blocks.Count; i++)
+            b.Blocks[i] = WithPins(b.Blocks[i], map, board);
         return [];
+    }
+
+    /// <summary>
+    /// The block with its pins from the map as parameters (kind pin: the GPIO, and active low for a part that is, as
+    /// in bindings), after its generics and clock; a pin parameter it had is replaced.
+    /// </summary>
+    private static FpgaBlock WithPins(FpgaBlock block, PinMap map, BoardModel board)
+    {
+        var pins = (HardBlocks.Find(block.Type)?.Pins ?? []).Select(role =>
+        {
+            string name = map.Blocks[block.Name][role.Role];  // the validator checked each pin is given
+            var flags = new FpgaPin(0, 0, 0, board.Part(name) is { ActiveLow: true }).Flags | (role.Output ? 0u : FpgaBlockParam.PinInput);
+            return FpgaBlockParam.OfPin(role.Role, board.Pin(name)!.Number, flags);
+        });
+        return block with { Params = [.. block.Params.Where(p => p.Kind != FpgaParamKind.Pin), .. pins] };
     }
 
     /// <summary>
@@ -49,7 +68,7 @@ public static class BoardLink
     public static IReadOnlyList<string> UnboundInputs(Bitstream b, PinMap? map = null) =>
     [
         .. b.Ports.Select((p, i) => (p, i))
-            .Where(x => x.p.Direction == 0 && !b.Pins.Any(pin => pin.Port == x.i) &&
+            .Where(x => x.p.Direction == FpgaDirection.Input && !b.Pins.Any(pin => pin.Port == x.i) &&
                         !string.Equals(x.p.Name, map?.TimerClockPort, StringComparison.OrdinalIgnoreCase))
             .Select(x => x.p.Name),
     ];

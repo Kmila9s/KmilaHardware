@@ -44,8 +44,48 @@ public readonly record struct FpgaMemory(int Width, int Rows, uint Offset, int F
 
 public readonly record struct FpgaWritePort(int Memory, int Clock, int ClockBit, bool Rising, int Enable, int Address, int Data);
 
-/// <summary>A port (direction 0 input, 1 output) or a watch, by the vector that holds it.</summary>
+/// <summary>A port (<see cref="FpgaDirection"/>) or a watch, by the vector that holds it.</summary>
 public sealed record FpgaSignal(string Name, int Vector, int Direction);
+
+/// <summary>
+/// A port's direction in the .kbit (kvfpga.h KVFPGA_DIR_*). <see cref="FromBlock"/> and <see cref="ToBlock"/> are a
+/// board block's ports (format 2, HW-E6): the host writes what the block drives into the design and reads what the
+/// design drives into it, at each edge (D-HW31).
+/// </summary>
+public static class FpgaDirection
+{
+    public const int Input = 0, Output = 1, FromBlock = 3, ToBlock = 4;
+}
+
+/// <summary>What a block's parameter holds: a generic's number or text, or a board pin from the map.</summary>
+public enum FpgaParamKind : ushort { Number = 0, Text = 1, Pin = 2 }
+
+/// <summary>A block's parameter (docs/KVFPGA.md «Bloques»): a generic (<see cref="Number"/> or <see cref="Text"/>) or a pin (<see cref="Gpio"/> and its <see cref="FpgaPin.Flags"/>).</summary>
+public sealed record FpgaBlockParam(string Name, FpgaParamKind Kind, long Number = 0, string? Text = null, int Gpio = 0, uint PinFlags = 0)
+{
+    public static FpgaBlockParam Of(string name, long number) => new(name, FpgaParamKind.Number, number);
+
+    public static FpgaBlockParam Of(string name, string text) => new(name, FpgaParamKind.Text, Text: text);
+
+    /// <summary>A pin parameter's flag beyond FpgaPin's: the block reads the pin (UART rx); without it, it drives it.</summary>
+    public const uint PinInput = 8;
+
+    public static FpgaBlockParam OfPin(string name, int gpio, uint flags) => new(name, FpgaParamKind.Pin, Gpio: gpio, PinFlags: flags);
+
+    public override string ToString() => Kind switch
+    {
+        FpgaParamKind.Text => $"{Name}=\"{Text}\"",
+        FpgaParamKind.Pin => $"{Name}=GPIO{Gpio}",
+        _ => $"{Name}={Number}",
+    };
+}
+
+/// <summary>
+/// A board's block (format 2, HW-E6; docs/BLOQUES.md): the library cell it is (<see cref="Type"/>, e.g. kmila_uart), the
+/// instance in the design, its <see cref="PortCount"/> ports from <see cref="FirstPort"/> (each
+/// <see cref="FpgaDirection.FromBlock"/> or <see cref="FpgaDirection.ToBlock"/>) and its parameters.
+/// </summary>
+public sealed record FpgaBlock(string Type, string Name, int FirstPort, int PortCount, IReadOnlyList<FpgaBlockParam> Params);
 
 /// <summary>
 /// A board pin bound to one bit of a port (only in a .kbit for a board, HW-E5): its polarity, and an input's pull.
@@ -67,14 +107,24 @@ public readonly record struct FpgaPin(int Port, int Bit, int Gpio, bool ActiveLo
 public sealed record FpgaWatchSignal(ushort Number, string Name, int Width);
 
 /// <summary>
-/// A «Kmila bitstream» (.kbit, format 1; docs/KVFPGA.md «Formato .kbit v1») being built: vectors with their initial
-/// words, instructions in evaluation order, registers, memories, ports, watches and pins. <see cref="ToBytes"/> writes
-/// it; checking that every index and width holds is the core's (kvfpga_open), which refuses a bad one with its cause.
+/// A «Kmila bitstream» (.kbit; docs/KVFPGA.md «Formato .kbit») being built: vectors with their initial words,
+/// instructions in evaluation order, registers, memories, ports, watches, pins and the board's blocks.
+/// <see cref="ToBytes"/> writes it as format 1 when it has no blocks (byte for byte what every board since 0.5.0 runs)
+/// and as format 2 when it has; checking that every index and width holds is the core's (kvfpga_open), which refuses a
+/// bad one with its cause.
 /// </summary>
 public sealed class Bitstream
 {
     public const int FormatVersion = 1;
+    public const int BlocksFormatVersion = 2;
+
+    /// <summary>The format a .kbit's header gives (after its magic "KBIT"); null when the bytes are not a .kbit.</summary>
+    public static int? FormatOf(ReadOnlySpan<byte> image) =>
+        image.Length >= 6 && image[..4].SequenceEqual(Magic) ? BinaryPrimitives.ReadUInt16LittleEndian(image[4..]) : null;
+
+    private static ReadOnlySpan<byte> Magic => "KBIT"u8;
     public const int HeaderBytes = 64;
+    public const int BlocksHeaderBytes = 72;
 
     private readonly List<(int Word, int Width)> _vectors = [];
     private readonly List<uint> _state = [];
@@ -87,6 +137,7 @@ public sealed class Bitstream
     public List<FpgaSignal> Ports { get; } = [];
     public List<FpgaSignal> Watches { get; } = [];
     public List<FpgaPin> Pins { get; } = [];
+    public List<FpgaBlock> Blocks { get; } = [];
 
     public int Width(int vector) => _vectors[vector].Width;
 
@@ -175,13 +226,35 @@ public sealed class Bitstream
             var (off, len) = Name(w.Name);
             body.AddRange([(uint)w.Vector, off, len]);
         }
+        bool withBlocks = Blocks.Count > 0;
+        int headerBytes = withBlocks ? BlocksHeaderBytes : HeaderBytes;
+        var blockWords = new List<uint>();
+        var paramWords = new List<uint>();
+        foreach (var b in Blocks)
+        {
+            var (typeOff, typeLen) = Name(b.Type);
+            var (nameOff, nameLen) = Name(b.Name);
+            blockWords.AddRange([typeOff, typeLen, nameOff, nameLen, (uint)b.FirstPort, (uint)b.PortCount, (uint)paramWords.Count / 4, (uint)b.Params.Count]);
+            foreach (var p in b.Params)
+            {
+                var (keyOff, keyLen) = Name(p.Name);
+                var (a, c) = p.Kind switch
+                {
+                    FpgaParamKind.Text => Name(p.Text ?? ""),
+                    FpgaParamKind.Pin => ((uint)p.Gpio, p.PinFlags),
+                    _ => (unchecked((uint)p.Number), unchecked((uint)(p.Number >> 32))),
+                };
+                paramWords.AddRange([keyOff, keyLen | (uint)p.Kind << 16, a, c]);
+            }
+        }
         byte[] nameBytes = Encoding.UTF8.GetBytes(names.ToString());
-        int namesAt = HeaderBytes + body.Count * 4, pinsAt = namesAt + (nameBytes.Length + 3) / 4 * 4;
-        int length = pinsAt + Pins.Count * 16;
+        int namesAt = headerBytes + body.Count * 4, pinsAt = namesAt + (nameBytes.Length + 3) / 4 * 4;
+        int blocksAt = pinsAt + Pins.Count * 16;
+        int length = blocksAt + (blockWords.Count + paramWords.Count) * 4;
         var image = new byte[length];
         var span = image.AsSpan();
         for (int i = 0; i < body.Count; i++)
-            BinaryPrimitives.WriteUInt32LittleEndian(span[(HeaderBytes + i * 4)..], body[i]);
+            BinaryPrimitives.WriteUInt32LittleEndian(span[(headerBytes + i * 4)..], body[i]);
         nameBytes.CopyTo(span[namesAt..]);
         for (int i = 0; i < Pins.Count; i++)
         {
@@ -192,8 +265,16 @@ public sealed class Bitstream
             BinaryPrimitives.WriteUInt32LittleEndian(at[8..], (uint)p.Gpio);
             BinaryPrimitives.WriteUInt32LittleEndian(at[12..], p.Flags);
         }
-        "KBIT"u8.CopyTo(span);
-        BinaryPrimitives.WriteUInt16LittleEndian(span[4..], FormatVersion);
+        uint[] tail = [.. blockWords, .. paramWords];
+        for (int i = 0; i < tail.Length; i++)
+            BinaryPrimitives.WriteUInt32LittleEndian(span[(blocksAt + i * 4)..], tail[i]);
+        Magic.CopyTo(span);
+        BinaryPrimitives.WriteUInt16LittleEndian(span[4..], (ushort)(withBlocks ? BlocksFormatVersion : FormatVersion));
+        if (withBlocks)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(span[HeaderBytes..], (uint)Blocks.Count);
+            BinaryPrimitives.WriteUInt32LittleEndian(span[(HeaderBytes + 4)..], (uint)paramWords.Count / 4);
+        }
         uint[] counts = [(uint)length, 0, (uint)_state.Count, (uint)_vectors.Count, (uint)Code.Count, (uint)Registers.Count, (uint)Memories.Count,
             (uint)WritePorts.Count, (uint)_memoryWords.Count, (uint)Ports.Count, (uint)Watches.Count, (uint)nameBytes.Length, (uint)Pins.Count, 0];
         for (int i = 0; i < counts.Length; i++)

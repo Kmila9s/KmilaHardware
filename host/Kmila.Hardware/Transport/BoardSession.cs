@@ -396,12 +396,15 @@ public sealed partial class BoardSession : IAsyncDisposable
     /// </summary>
     public async Task KeepOpenAsync(TimeSpan time, CancellationToken ct = default)
     {
+        // The pings go by the clock (at 1 s, 2 s, … before the end), not by what is left after each wait: Task.Delay may
+        // end a moment early, and a ping a moment before the end is one too many. The caller's own order ends the wait.
         var watch = System.Diagnostics.Stopwatch.StartNew();
-        for (TimeSpan left; (left = time - watch.Elapsed) > TimeSpan.Zero;)
+        for (var due = KeepOpenEvery; due < time; due += KeepOpenEvery)
         {
-            await Task.Delay(left < KeepOpenEvery ? left : KeepOpenEvery, ct).ConfigureAwait(false);
-            if (watch.Elapsed < time) await PingAsync(Timeout, ct).ConfigureAwait(false);  // the caller's own order ends the wait
+            if (due - watch.Elapsed is { Ticks: > 0 } wait) await Task.Delay(wait, ct).ConfigureAwait(false);
+            await PingAsync(Timeout, ct).ConfigureAwait(false);
         }
+        if (time - watch.Elapsed is { Ticks: > 0 } rest) await Task.Delay(rest, ct).ConfigureAwait(false);
     }
 
     private Task CommandAsync(Frame order, TimeSpan timeout, string what, CancellationToken ct) =>

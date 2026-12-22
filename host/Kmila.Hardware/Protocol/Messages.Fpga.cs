@@ -51,6 +51,10 @@ public enum FpgaProblem : byte
     PinInUse = 12,
     WatchTooLong = 13,
     RunFailed = 14,
+    BlocksNeedClock = 15,
+    BlockPinNotAllowed = 16,
+    BlockFailedToStart = 17,
+    BlockPinInUse = 18,
 }
 
 /// <summary>The 10 bytes of FPGA_RUN (and of FPGA_AUTORUN): mode, clock port (0xFF: none), millihertz, cycles (0: no limit).</summary>
@@ -207,7 +211,23 @@ public static partial class Messages
         FpgaProblem.PinInUse => $"pin #{s.Expected} of the bitstream is GPIO{s.Got}, which the bridge is using (a pin binding, the board clock or a display): end that bridge run first",
         FpgaProblem.WatchTooLong => $"the answer would take {s.Got} bytes and a frame holds {s.Expected}: ask for fewer signals at a time",
         FpgaProblem.RunFailed => $"the design stopped on the board: {describeCore(s.Core)}",
+        FpgaProblem.BlocksNeedClock => $"the design has {s.Expected} board blocks, and a block takes its edge with the design's clock (docs/BLOQUES.md, D-HW31): run it with a clock (kmila-board fpga run --clock), not in free mode",
+        FpgaProblem.BlockPinNotAllowed => $"block #{s.Expected} of the bitstream has its pin on GPIO{s.Got}, which this board reserves or does not have, cannot use in that pin's role, or gives to another port or block: choose another pin in the map's \"blocks\" and build it again (kmila-board fpga build --map)",
+        FpgaProblem.BlockFailedToStart => $"block #{s.Expected}'s driver did not start on the board (esp_err_t 0x{s.Got:x}{EspError(s.Got)}): see docs/BLOQUES.md for what each block takes; the debug firmware's log (kmila-board monitor) names it",
+        FpgaProblem.BlockPinInUse => $"block #{s.Expected} of the bitstream has its pin on GPIO{s.Got}, which the bridge is using (a pin binding, the board clock or a display): end that bridge run first",
         _ => $"problem {(byte)s.Problem} (a firmware newer than this host?), expected {s.Expected}, got {s.Got}",
+    };
+
+    /// <summary>The ESP-IDF error a block's driver gave, as the board's blocks meet them (esp_err.h), after ", ".</summary>
+    private static string EspError(uint code) => code switch
+    {
+        0xFFFFFFFF => ", ESP_FAIL: the peripheral refused its settings (a PWM's FREQ_HZ × 2^RES_BITS beyond what its clock divides to?)",
+        0x101 => ", ESP_ERR_NO_MEM: the board ran out of RAM for the driver",
+        0x102 => ", ESP_ERR_INVALID_ARG: a generic or pin the peripheral does not take",
+        0x103 => ", ESP_ERR_INVALID_STATE: the peripheral was already in use",
+        0x105 => ", ESP_ERR_NOT_FOUND: the board has no free peripheral of that kind left (2 UARTs, 4 PWM timers, 8 PWM channels)",
+        0x106 => ", ESP_ERR_NOT_SUPPORTED: this firmware does not drive that block type",
+        _ => "",
     };
 
     private static byte[] RunBytes(FpgaRunSettings run)

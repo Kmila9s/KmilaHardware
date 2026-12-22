@@ -1,7 +1,8 @@
-// kvfpga: the virtual FPGA core (docs/KVFPGA.md «Modelo de ejecución», «Formato .kbit v1»). C++11 or later, no
+// kvfpga: the virtual FPGA core (docs/KVFPGA.md «Modelo de ejecución», «Formato .kbit»: v1 and v2). C++11 or later, no
 // dynamic memory. kvfpga_open() checks every index, width and range of the image once; evaluation trusts it after
 // that, and never writes outside the arena or reads outside the image and the arena.
 #include "kvfpga.h"
+#include "kvfpga_blocks.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -12,7 +13,7 @@
 
 namespace {
 
-// ---- The format (docs/KVFPGA.md «Formato .kbit v1») ----
+// ---- The format (docs/KVFPGA.md «Formato .kbit») ----
 
 struct Header {
   char magic[4];
@@ -47,11 +48,29 @@ struct Watch {
 struct Pin {
   uint32_t port, bit, gpio, flags;
 };
+// Format 2: after the header, then its two sections after the pins.
+struct Extension {
+  uint32_t blocks, params;
+};
+struct Block {
+  uint32_t type_off, type_len, name_off, name_len, first_port, port_count, first_param, param_count;
+};
+struct Param {
+  uint32_t name_off;
+  uint16_t name_len, kind;
+  uint32_t a, b;  // NUMBER: low and high words; TEXT: offset and length in the names; PIN: GPIO and flags
+};
 
 static_assert(sizeof(Header) == KVFPGA_HEADER_BYTES, "header layout");
 static_assert(sizeof(Vector) == 8 && sizeof(Instr) == 32 && sizeof(Register) == 32 && sizeof(Memory) == 16 &&
-                  sizeof(WritePort) == 32 && sizeof(Port) == 16 && sizeof(Watch) == 12 && sizeof(Pin) == 16,
+                  sizeof(WritePort) == 32 && sizeof(Port) == 16 && sizeof(Watch) == 12 && sizeof(Pin) == 16 &&
+                  sizeof(Extension) == KVFPGA_HEADER_V2_BYTES - KVFPGA_HEADER_BYTES && sizeof(Block) == 32 &&
+                  sizeof(Param) == 16,
               "entry layout");
+
+// A port the host writes: an input, or what a block drives into the design.
+inline bool host_writes(uint32_t direction) { return direction == KVFPGA_DIR_INPUT || direction == KVFPGA_DIR_FROM_BLOCK; }
+inline bool block_port(uint32_t direction) { return direction == KVFPGA_DIR_FROM_BLOCK || direction == KVFPGA_DIR_TO_BLOCK; }
 
 // Register flags: bit 0 rising edge (a latch: enabled at 1); bit 1 asynchronous reset; bit 2 reset active at 1;
 // bit 3 latch.
@@ -255,6 +274,9 @@ struct Layout {
   const Watch* watches;
   const char* names;
   const Pin* pins;
+  const Block* blocks;  // format 2; none in format 1
+  const Param* params;
+  uint32_t block_count, param_count;
   uint32_t capture_words, scratch_words;
   uint64_t arena_bytes;
 };
@@ -410,21 +432,26 @@ int32_t check_write_port(const Layout& l, uint32_t i, kvfpga_error* e) {
   return c.vector(KVFPGA_FIELD_ADDR, w.addr);
 }
 
+int32_t check_blocks(const Layout& l, kvfpga_error* e);
+
 int32_t parse(const uint8_t* image, uint32_t length, Layout* l, kvfpga_error* e) {
   if (!image || length < KVFPGA_HEADER_BYTES)
     return fail(e, KVFPGA_E_SHORT, KVFPGA_KIND_NONE, 0, KVFPGA_FIELD_NONE, KVFPGA_HEADER_BYTES, image ? length : 0);
   if (((uintptr_t)image & 3u) != 0) return fail(e, KVFPGA_E_ALIGN, KVFPGA_KIND_NONE, 0, KVFPGA_FIELD_IMAGE, 4, 0);
   const Header* h = (const Header*)image;
   if (memcmp(h->magic, "KBIT", 4) != 0) return fail(e, KVFPGA_E_MAGIC, KVFPGA_KIND_NONE, 0, KVFPGA_FIELD_NONE, 0, 0);
-  if (h->version != KVFPGA_FORMAT_VERSION)
-    return fail(e, KVFPGA_E_VERSION, KVFPGA_KIND_NONE, 0, KVFPGA_FIELD_NONE, KVFPGA_FORMAT_VERSION, h->version);
-  if (h->length < KVFPGA_HEADER_BYTES)
-    return fail(e, KVFPGA_E_LAYOUT, KVFPGA_KIND_NONE, 0, KVFPGA_FIELD_NONE, h->length, KVFPGA_HEADER_BYTES);
+  if (h->version < KVFPGA_FORMAT_VERSION || h->version > KVFPGA_FORMAT_BLOCKS)
+    return fail(e, KVFPGA_E_VERSION, KVFPGA_KIND_NONE, 0, KVFPGA_FIELD_NONE, KVFPGA_FORMAT_BLOCKS, h->version);
+  const bool with_blocks = h->version == KVFPGA_FORMAT_BLOCKS;
+  const uint32_t header_bytes = with_blocks ? KVFPGA_HEADER_V2_BYTES : KVFPGA_HEADER_BYTES;
+  if (length < header_bytes) return fail(e, KVFPGA_E_SHORT, KVFPGA_KIND_NONE, 0, KVFPGA_FIELD_NONE, header_bytes, length);
+  if (h->length < header_bytes)
+    return fail(e, KVFPGA_E_LAYOUT, KVFPGA_KIND_NONE, 0, KVFPGA_FIELD_NONE, h->length, header_bytes);
   if (h->length > length) return fail(e, KVFPGA_E_SHORT, KVFPGA_KIND_NONE, 0, KVFPGA_FIELD_NONE, h->length, length);
   uint32_t crc = kvfpga_crc32(image + 16, h->length - 16);
   if (crc != h->crc) return fail(e, KVFPGA_E_CRC, KVFPGA_KIND_NONE, 0, KVFPGA_FIELD_NONE, h->crc, crc);
 
-  uint64_t at = KVFPGA_HEADER_BYTES;
+  uint64_t at = header_bytes;
   const uint8_t* base = image;
   auto take = [&](uint64_t bytes) -> const uint8_t* {
     const uint8_t* p = base + (at <= h->length ? at : 0);
@@ -443,6 +470,11 @@ int32_t parse(const uint8_t* image, uint32_t length, Layout* l, kvfpga_error* e)
   l->watches = (const Watch*)take((uint64_t)h->watches * 12);
   l->names = (const char*)take(h->name_bytes);
   l->pins = (const Pin*)take((uint64_t)h->pins * 16);
+  const Extension* x = with_blocks ? (const Extension*)(image + KVFPGA_HEADER_BYTES) : nullptr;
+  l->block_count = x ? x->blocks : 0;
+  l->param_count = x ? x->params : 0;
+  l->blocks = (const Block*)take((uint64_t)l->block_count * 32);
+  l->params = (const Param*)take((uint64_t)l->param_count * 16);
   if (at != h->length) return fail(e, KVFPGA_E_LAYOUT, KVFPGA_KIND_NONE, 0, KVFPGA_FIELD_NONE, h->length, clamp32(at));
 
   uint32_t widest = 1;
@@ -474,7 +506,9 @@ int32_t parse(const uint8_t* image, uint32_t length, Layout* l, kvfpga_error* e)
     const Port& p = l->ports[i];
     Checker c = {*l, e, KVFPGA_KIND_PORT, i, 0};
     KV_TRY(c.vector(KVFPGA_FIELD_VECTOR, p.vector));
-    if (p.direction > 1) return fail(e, KVFPGA_E_OPERAND, KVFPGA_KIND_PORT, i, KVFPGA_FIELD_DIRECTION, 2, p.direction);
+    const uint32_t directions = with_blocks ? KVFPGA_DIR_TO_BLOCK + 1 : KVFPGA_DIR_OUTPUT + 1;
+    if (p.direction >= directions || p.direction == KVFPGA_DIR_WATCH)
+      return fail(e, KVFPGA_E_OPERAND, KVFPGA_KIND_PORT, i, KVFPGA_FIELD_DIRECTION, directions, p.direction);
     KV_TRY(c.name(p.name_off, p.name_len));
   }
   for (uint32_t i = 0; i < h->watches; i++) {
@@ -485,15 +519,59 @@ int32_t parse(const uint8_t* image, uint32_t length, Layout* l, kvfpga_error* e)
   for (uint32_t i = 0; i < h->pins; i++) {
     const Pin& p = l->pins[i];
     if (p.port >= h->ports) return fail(e, KVFPGA_E_OPERAND, KVFPGA_KIND_PIN, i, KVFPGA_FIELD_PORT, h->ports, p.port);
+    if (block_port(l->ports[p.port].direction))  // a block's pins are its parameters, not the design's ports
+      return fail(e, KVFPGA_E_BLOCK_PORT, KVFPGA_KIND_PIN, i, KVFPGA_FIELD_PORT, 0, p.port);
     Checker c = {*l, e, KVFPGA_KIND_PIN, i, 0};
     KV_TRY(c.bit(KVFPGA_FIELD_BIT, l->ports[p.port].vector, p.bit));
   }
+  KV_TRY(check_blocks(*l, e));
 
   l->capture_words = clamp32(capture);
   l->scratch_words = words_of(widest);
   uint64_t words = (uint64_t)h->words + 1 + h->memory_words + capture + 4 * (uint64_t)l->scratch_words;
   l->arena_bytes =
       align(sizeof(kvfpga), 8) + align(words * 4 + 2 * ((uint64_t)h->registers + h->write_ports) + h->ports, 8);
+  return KVFPGA_OK;
+}
+
+// Format 2's blocks: each lists consecutive ports of a block's directions, after the previous block's, and together
+// they list every such port once; their parameters lie in the parameter section, and their names in the names.
+int32_t check_blocks(const Layout& l, kvfpga_error* e) {
+  uint32_t next_port = 0, listed = 0, owned = 0;
+  for (uint32_t i = 0; i < l.h->ports; i++) owned += block_port(l.ports[i].direction) ? 1u : 0u;
+  for (uint32_t i = 0; i < l.block_count; i++) {
+    const Block& b = l.blocks[i];
+    Checker c = {l, e, KVFPGA_KIND_BLOCK, i, 0};
+    KV_TRY(c.name(b.type_off, b.type_len));
+    KV_TRY(c.name(b.name_off, b.name_len));
+    if (b.first_port < next_port || (uint64_t)b.first_port + b.port_count > l.h->ports)
+      return fail(e, KVFPGA_E_OPERAND, KVFPGA_KIND_BLOCK, i, KVFPGA_FIELD_PORT, l.h->ports,
+                  clamp32((uint64_t)b.first_port + b.port_count));
+    for (uint32_t k = b.first_port; k < b.first_port + b.port_count; k++)
+      if (!block_port(l.ports[k].direction)) return fail(e, KVFPGA_E_BLOCK_PORT, KVFPGA_KIND_BLOCK, i, KVFPGA_FIELD_PORT, 0, k);
+    next_port = b.first_port + b.port_count;
+    listed += b.port_count;
+    if ((uint64_t)b.first_param + b.param_count > l.param_count)
+      return fail(e, KVFPGA_E_OPERAND, KVFPGA_KIND_BLOCK, i, KVFPGA_FIELD_PARAM, l.param_count,
+                  clamp32((uint64_t)b.first_param + b.param_count));
+  }
+  if (listed != owned)  // the first port of a block's direction that no block lists
+    for (uint32_t i = 0; i < l.h->ports; i++) {
+      bool mine = false;
+      for (uint32_t k = 0; k < l.block_count && !mine; k++)
+        mine = i >= l.blocks[k].first_port && i < l.blocks[k].first_port + l.blocks[k].port_count;
+      if (block_port(l.ports[i].direction) && !mine)
+        return fail(e, KVFPGA_E_BLOCK_PORT, KVFPGA_KIND_PORT, i, KVFPGA_FIELD_DIRECTION, 0, l.ports[i].direction);
+    }
+  for (uint32_t i = 0; i < l.param_count; i++) {
+    const Param& p = l.params[i];
+    Checker c = {l, e, KVFPGA_KIND_PARAM, i, 0};
+    KV_TRY(c.name(p.name_off, p.name_len));
+    if (p.kind > KVFPGA_PARAM_PIN) return fail(e, KVFPGA_E_OPERAND, KVFPGA_KIND_PARAM, i, KVFPGA_FIELD_KIND, 3, p.kind);
+    const uint64_t text_end = (uint64_t)p.a + p.b;
+    if (p.kind == KVFPGA_PARAM_TEXT && text_end > l.h->name_bytes)
+      return fail(e, KVFPGA_E_NAME, KVFPGA_KIND_PARAM, i, KVFPGA_FIELD_TEXT, l.h->name_bytes, clamp32(text_end));
+  }
   return KVFPGA_OK;
 }
 
@@ -826,7 +904,7 @@ kvfpga* kvfpga_open(const uint8_t* image, uint32_t length, void* arena, uint32_t
   f->last = (uint8_t*)(f->scratch + 4 * l.scratch_words);
   f->fired = f->last + l.h->registers + l.h->write_ports;
   f->feeds = f->fired + l.h->registers + l.h->write_ports;
-  for (uint32_t i = 0; i < l.h->ports; i++) f->feeds[i] = l.ports[i].direction == 0 && read_by_code(l, l.ports[i].vector);
+  for (uint32_t i = 0; i < l.h->ports; i++) f->feeds[i] = host_writes(l.ports[i].direction) && read_by_code(l, l.ports[i].vector);
   return kvfpga_reset(f, error) == KVFPGA_OK ? f : nullptr;
 }
 
@@ -861,6 +939,47 @@ int32_t kvfpga_watch(const kvfpga* f, uint32_t index, kvfpga_signal_info* info) 
 
 uint32_t kvfpga_pin_count(const kvfpga* f) { return f->l.h->pins; }
 
+uint32_t kvfpga_block_count(const kvfpga* f) { return f->l.block_count; }
+
+int32_t kvfpga_block(const kvfpga* f, uint32_t index, kvfpga_block_info* info) {
+  if (index >= f->l.block_count) return KVFPGA_E_OPERAND;
+  const Block& b = f->l.blocks[index];
+  if (info) {
+    info->first_port = b.first_port;
+    info->port_count = b.port_count;
+    info->first_param = b.first_param;
+    info->param_count = b.param_count;
+    info->type = f->l.names + b.type_off;
+    info->type_len = b.type_len;
+    info->name = f->l.names + b.name_off;
+    info->name_len = b.name_len;
+  }
+  return KVFPGA_OK;
+}
+
+uint32_t kvfpga_param_count(const kvfpga* f) { return f->l.param_count; }
+
+int32_t kvfpga_param(const kvfpga* f, uint32_t index, kvfpga_param_info* info) {
+  if (index >= f->l.param_count) return KVFPGA_E_OPERAND;
+  const Param& p = f->l.params[index];
+  if (info) {
+    memset(info, 0, sizeof *info);
+    info->kind = p.kind;
+    info->name = f->l.names + p.name_off;
+    info->name_len = p.name_len;
+    if (p.kind == KVFPGA_PARAM_TEXT) {
+      info->text = f->l.names + p.a;
+      info->text_len = p.b;
+    } else if (p.kind == KVFPGA_PARAM_PIN) {
+      info->value = p.a;
+      info->flags = p.b;
+    } else {
+      info->value = (int64_t)((uint64_t)p.b << 32 | p.a);
+    }
+  }
+  return KVFPGA_OK;
+}
+
 int32_t kvfpga_pin(const kvfpga* f, uint32_t index, kvfpga_pin_info* info) {
   if (index >= f->l.h->pins) return KVFPGA_E_OPERAND;
   const Pin& p = f->l.pins[index];
@@ -877,7 +996,8 @@ int32_t kvfpga_set_input(kvfpga* f, uint32_t port, const uint32_t* words, uint32
   if (port >= f->l.h->ports)
     return fail(error, KVFPGA_E_PORT, KVFPGA_KIND_PORT, port, KVFPGA_FIELD_NONE, f->l.h->ports, port);
   const Port& p = f->l.ports[port];
-  if (p.direction != 0) return fail(error, KVFPGA_E_DIRECTION, KVFPGA_KIND_PORT, port, KVFPGA_FIELD_NONE, 0, p.direction);
+  if (!host_writes(p.direction))
+    return fail(error, KVFPGA_E_DIRECTION, KVFPGA_KIND_PORT, port, KVFPGA_FIELD_NONE, 0, p.direction);
   uint32_t w = width(f, p.vector), n = words_of(w);
   uint32_t* v = at(f, p.vector);
   bool changed = false;
@@ -906,11 +1026,12 @@ uint64_t kvfpga_edges(const kvfpga* f) { return f->edges; }
 
 uint32_t kvfpga_describe(const kvfpga_error* e, char* text, uint32_t size) {
   static const char* const kinds[] = {"",        "vector",     "instruction", "register", "memory",
-                                      "write port", "port",    "watch",       "pin"};
+                                      "write port", "port",    "watch",       "pin",      "block",
+                                      "block parameter"};
   static const char* const fields[] = {"",      "y",        "a",     "b",           "c",     "d",    "q",
                                        "clock/enable", "asynchronous reset", "reset value", "memory", "clock",
                                        "enable", "address", "data",  "vector",      "port",  "bit",  "image",
-                                       "arena", "direction"};
+                                       "arena", "direction", "parameters", "kind", "text"};
   char where[96] = "";
   const char* kind = e->kind < sizeof kinds / sizeof *kinds ? kinds[e->kind] : "element";
   const char* field = e->field < sizeof fields / sizeof *fields ? fields[e->field] : "?";
@@ -927,7 +1048,10 @@ uint32_t kvfpga_describe(const kvfpga_error* e, char* text, uint32_t size) {
       break;
     case KVFPGA_E_MAGIC: n = snprintf(text, size, "not a Kmila bitstream (.kbit): it does not start with KBIT"); break;
     case KVFPGA_E_VERSION:
-      n = snprintf(text, size, "the bitstream is format %lu; this core runs format %lu: rebuild it with this Kmila (kmila-board fpga build)", g, x);
+      n = g == KVFPGA_FORMAT_BLOCKS && x < g
+              ? snprintf(text, size, "the bitstream is format %lu: its design uses the board's blocks (docs/BLOQUES.md), which this firmware does not run; flash this Kmila's firmware (firmware/: pio run -e esp32dev_debug -t upload)", g)
+              : snprintf(text, size, "the bitstream is format %lu; this core runs format %lu%s: rebuild it with this Kmila (kmila-board fpga build)", g, x,
+                         x == KVFPGA_FORMAT_BLOCKS ? " and older" : "");
       break;
     case KVFPGA_E_CRC:
       n = snprintf(text, size, "the bitstream is damaged: its CRC32 is 0x%08lx, the header says 0x%08lx; rebuild it or send it again", g, x);
@@ -940,7 +1064,10 @@ uint32_t kvfpga_describe(const kvfpga_error* e, char* text, uint32_t size) {
                            : snprintf(text, size, "%s ends at word %lu; the state has %lu words", where, g, x);
       break;
     case KVFPGA_E_OPERAND:
-      n = snprintf(text, size, "%s: its %s is number %lu, but there are %lu", where, field, g, x);
+      n = e->kind == KVFPGA_KIND_BLOCK  // a block's range of ports or parameters: `got` is where it ends
+              ? snprintf(text, size, "%s: its %s end at number %lu, but there are %lu", where,
+                         e->field == KVFPGA_FIELD_PARAM ? "parameters" : "ports", g, x)
+              : snprintf(text, size, "%s: its %s is number %lu, but there are %lu", where, field, g, x);
       break;
     case KVFPGA_E_WIDTH:
       n = snprintf(text, size, "%s: its %s has width %lu; it must be %lu", where, field, g, x);
@@ -956,7 +1083,8 @@ uint32_t kvfpga_describe(const kvfpga_error* e, char* text, uint32_t size) {
       n = snprintf(text, size, "%s has no rows or no width, or ends at word %lu; the memory area has %lu words", where, g, x);
       break;
     case KVFPGA_E_NAME:
-      n = snprintf(text, size, "%s: its name ends at byte %lu; the names section has %lu bytes", where, g, x);
+      n = snprintf(text, size, "%s: its %s ends at byte %lu; the names section has %lu bytes", where,
+                   e->field == KVFPGA_FIELD_TEXT ? "text" : "name", g, x);
       break;
     case KVFPGA_E_ALIGN:
       n = snprintf(text, size, "the %s is not at a %lu-byte aligned address", field, x);
@@ -966,8 +1094,39 @@ uint32_t kvfpga_describe(const kvfpga_error* e, char* text, uint32_t size) {
       break;
     case KVFPGA_E_PORT: n = snprintf(text, size, "port %lu does not exist: the design has %lu ports", g, x); break;
     case KVFPGA_E_DIRECTION:
-      n = snprintf(text, size, "port %lu is an output: only inputs take values", (unsigned long)e->index);
+      n = g == KVFPGA_DIR_TO_BLOCK
+              ? snprintf(text, size, "port %lu is what the design drives into a block: only inputs and a block's outputs take values", (unsigned long)e->index)
+              : snprintf(text, size, "port %lu is an output: only inputs take values", (unsigned long)e->index);
       break;
+    case KVFPGA_E_BLOCK_PORT:
+      n = e->kind == KVFPGA_KIND_PIN
+              ? snprintf(text, size, "%s is on port %lu, a block's port: a block's pins are its parameters", where, g)
+          : e->kind == KVFPGA_KIND_PORT
+              ? snprintf(text, size, "%s has a block's direction (%lu), but no block lists it", where, g)
+              : snprintf(text, size, "%s lists port %lu, which is not one of a block's ports", where, g);
+      break;
+    case KVFPGA_E_BLOCK_TYPE: {
+      char types[160] = "";
+      size_t at = 0;
+      for (uint32_t i = 0; const kvfpga_block_type_info* t = kvfpga_block_type(i); i++)
+        if (at < sizeof types) at += (size_t)snprintf(types + at, sizeof types - at, "%s%s", i ? ", " : "", t->name);
+      n = snprintf(text, size, "%s is of a type this core does not run (it runs %s): update the firmware, or the Kmila that runs it",
+                   where, types);
+      break;
+    }
+    case KVFPGA_E_BLOCK_SHAPE: {
+      const kvfpga_block_type_info* t = kvfpga_block_type(e->op);
+      const char* type = t ? t->name : "?";
+      const char* port = t && e->got < t->port_count ? t->ports[e->got].name : "?";
+      const char* rebuild = "rebuild the .kbit with this Kmila (kmila-board fpga build)";
+      n = e->field == KVFPGA_FIELD_NONE
+              ? snprintf(text, size, "%s has %lu ports; its type %s has %lu: %s", where, g, type, x, rebuild)
+          : e->field == KVFPGA_FIELD_VECTOR
+              ? snprintf(text, size, "%s: its port %s has %lu bits; type %s gives it %lu: %s", where, port, g, type, x, rebuild)
+              : snprintf(text, size, "%s: its port %lu is not %s's %s (its %s differs): %s", where, g, type, port,
+                         e->field == KVFPGA_FIELD_DIRECTION ? "direction" : "name", rebuild);
+      break;
+    }
     case KVFPGA_E_OSCILLATION:
       n = snprintf(text, size,
                    "the design did not settle in %lu passes (%s changed last): a combinational loop through a latch, "

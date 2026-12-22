@@ -1,11 +1,14 @@
+using Kmila.Hardware.Fpga;
+
 namespace Kmila.Hardware.Boards;
 
 /// <summary>
 /// Every reason a <see cref="PinMap"/> cannot drive a board with a design, one line each, naming the map file, the
-/// section (binding, clock, display), the port, the pin and why (rule 25). A board pin has one owner: a binding, the
-/// clock (its pin or its echo) or a display.
+/// section (binding, clock, display, block), the port, the pin and why (rule 25). A board pin has one owner: a binding,
+/// the clock (its pin or its echo), a display or a block (a UART's tx and rx may share one: a loopback; and an input
+/// binding may read the pin a block drives, as the design reading its own PWM or TX).
 /// </summary>
-internal sealed class PinMapValidator(PinMap map, BoardModel board, IReadOnlyList<DesignPort> ports)
+internal sealed class PinMapValidator(PinMap map, BoardModel board, IReadOnlyList<DesignPort> ports, IReadOnlyList<DesignBlock> blocks)
 {
     /// <summary>The shortest time a digit may be on: the firmware refuses a faster scan (docs/PROTOCOLO.md, DISPLAY_CONFIG).</summary>
     public const int MinDisplaySlotMicros = 100;
@@ -15,6 +18,8 @@ internal sealed class PinMapValidator(PinMap map, BoardModel board, IReadOnlyLis
     private readonly List<string> _problems = [];
     // Board pin → who uses it, as written in messages; binding owners keep the «binding #n» wording.
     private readonly Dictionary<string, string> _owner = new(StringComparer.OrdinalIgnoreCase);
+    // Board pins of input bindings: a block may drive one of them, and the design reads it back.
+    private readonly HashSet<string> _inputBindingPins = new(StringComparer.OrdinalIgnoreCase);
 
     public IReadOnlyList<string> Problems()
     {
@@ -25,7 +30,49 @@ internal sealed class PinMapValidator(PinMap map, BoardModel board, IReadOnlyLis
             CheckClock(clock);
         for (int i = 0; i < map.Displays.Count; i++)
             CheckDisplay(map.Displays[i], i + 1);
+        CheckBlocks();
         return _problems;
+    }
+
+    /// <summary>Each block of the design has a usable pin for each of its roles, and the map names no other block or role.</summary>
+    private void CheckBlocks()
+    {
+        foreach (var name in map.Blocks.Keys.Where(k => !blocks.Any(b => string.Equals(b.Name, k, StringComparison.OrdinalIgnoreCase))))
+            _problems.Add($"{map.Source}: blocks: the design has no block '{name}'; " +
+                          (blocks.Count == 0 ? "it has none (only the board's FPGA runs blocks: kmila-board fpga build --map)." : $"its blocks are {string.Join(", ", blocks.Select(b => b.Name))}."));
+        foreach (var b in blocks)
+        {
+            var block = HardBlocks.Find(b.Type);
+            if (block is null) continue;  // the compiler refused it already
+            var given = map.Blocks.GetValueOrDefault(b.Name) ?? new Dictionary<string, string>();
+            string at = $"{map.Source}: blocks: {b.Name} ({b.Type})";
+            foreach (var role in given.Keys.Where(r => !block.Pins.Any(p => string.Equals(p.Role, r, StringComparison.OrdinalIgnoreCase))))
+                _problems.Add($"{at}: {b.Type} has no pin '{role}'; its pins are " +
+                              (block.Pins.Count == 0 ? "none (it uses the radio)." : $"{string.Join(", ", block.Pins.Select(p => p.Role))}."));
+            string? shared = null;
+            foreach (var role in block.Pins)
+            {
+                if (given.GetValueOrDefault(role.Role) is not { } name)
+                {
+                    _problems.Add($"{at}: its pin '{role.Role}' is missing: add \"{role.Role}\": \"GPIOn\" (or a part, like LED) to \"blocks\".\"{b.Name}\".");
+                    continue;
+                }
+                if (BoardPinFor($"{at}: {role.Role} ({name})", name) is not { } pin)
+                    continue;
+                var need = role.Output ? PinCapability.Out : PinCapability.In;
+                if (!pin.Can(need))
+                    _problems.Add($"{at}: {role.Role} uses pin {pin.Name} of {board.Name}, which cannot be an {(role.Output ? "output" : "input")} ({DescribeCaps(pin)}).");
+                // A block's own pins on one pad (a UART's tx and rx: the loopback the board's tests use), as the board
+                // allows it (kmila_fpga plan_block_pins).
+                if (shared is not null && string.Equals(shared, pin.Name, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                shared = pin.Name;
+                // The design reads the pad its block drives (an input binding on it): the pad stays the block's output.
+                if (role.Output && _inputBindingPins.Contains(pin.Name))
+                    continue;
+                Claim(at, pin, $"block {b.Name} ({role.Role})");
+            }
+        }
     }
 
     private void CheckBindings()
@@ -77,6 +124,8 @@ internal sealed class PinMapValidator(PinMap map, BoardModel board, IReadOnlyLis
                 _problems.Add($"{at}: pin {pin.Name} is already used by {other}; one pin, one binding.");
             else
                 _owner[pin.Name] = $"binding #{i + 1}";
+            if (b.Dir == BindingDirection.In)
+                _inputBindingPins.Add(pin.Name);
         }
     }
 

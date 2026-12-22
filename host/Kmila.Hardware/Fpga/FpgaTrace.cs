@@ -151,10 +151,24 @@ public sealed record TraceReport(int Intervals, int Compared, int Unknown, int U
 /// </summary>
 public static class TraceReplay
 {
-    public static TraceReport Run(NativeFpga fpga, FpgaTrace trace, string origin)
+    /// <summary>
+    /// Replays <paramref name="trace"/>'s inputs on <paramref name="fpga"/> and compares its outputs at the end of each
+    /// interval. With <paramref name="blocks"/>, each rising edge of the input <paramref name="clock"/> is the blocks'
+    /// edge (<see cref="NativeBlocks.RisingEdge"/>, D-HW31): they sample the design as it was before the step, as a
+    /// simulator's process does at the edge's delta.
+    /// </summary>
+    public static TraceReport Run(NativeFpga fpga, FpgaTrace trace, string origin, NativeBlocks? blocks = null, string? clock = null)
     {
         var map = trace.Ports.Select(p => fpga.FindPort(p.Name)
             ?? throw new KvfpgaException($"{origin}: the trace has port {p.Name}, the design does not (it has {string.Join(", ", fpga.Ports.Select(q => q.Name))}).")).ToList();
+        int clockPort = -1;
+        if (blocks is not null)
+        {
+            clockPort = trace.Ports.ToList().FindIndex(p => p.Name == clock && p.Direction == PortDirection.Input && p.Width == 1);
+            if (clockPort < 0)
+                throw new KvfpgaException($"{origin}: the blocks take their edge with the clock, and the trace has no 1-bit input '{clock}' " +
+                                          $"(its inputs are {string.Join(", ", trace.Ports.Where(p => p.Direction == PortDirection.Input).Select(p => p.Name))}).");
+        }
         var outputs = Enumerable.Range(0, trace.Ports.Count).Where(i => trace.Ports[i].Direction == PortDirection.Output).ToList();
         // Per output: the reference as words, or null when it is not 0/1 (or not known yet); and a buffer to read into.
         var expected = new uint[]?[trace.Ports.Count];
@@ -215,17 +229,25 @@ public static class TraceReplay
                 }
             }
             if (waking) fpga.PowerUp();
+            bool rising = false;
             foreach (var c in step.Changes)
             {
                 var port = trace.Ports[c.Port];
                 if (port.Direction == PortDirection.Output) continue;
+                if (c.Port == clockPort && c.Bits == "1" && last[c.Port] != "1")
+                {
+                    rising = true;  // set below, by the blocks' edge
+                    last[c.Port] = c.Bits;
+                    continue;
+                }
                 fpga.Set(map[c.Port], FpgaBits.FromText(c.Bits, port.Width, out bool unknownInput));
                 if (unknownInput) unknownInputs++;
                 last[c.Port] = c.Bits;
             }
             if (inputs)
             {
-                fpga.Settle();
+                if (rising) blocks!.RisingEdge(map[clockPort]);
+                else fpga.Settle();
                 started = true;
                 if (next) intervals++;
                 instant = step.TimeFs;

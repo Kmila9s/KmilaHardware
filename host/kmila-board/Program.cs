@@ -39,9 +39,12 @@ public static class Program
                                                                 compila la red de yosys a un «bitstream Kmila»; con
                                                                 --map, para la placa del mapa (sus pines; LED y BOOT
                                                                 por nombre)
+          kmila-board fpga library --out DIR                    escribe la librería de bloques de la placa, kmila_hw
+                                                                (paquete VHDL, stubs Verilog y modelos de simulación;
+                                                                docs/BLOQUES.md)
           kmila-board fpga sim (--kbit F.kbit | --netlist F.json[.gz] [--top T]) --trace T.trace[.gz]
                                                                 la FPGA virtual con las entradas del testbench, contra GHDL
-          kmila-board fpga sim (--kbit F.kbit | --netlist F.json[.gz] [--top T]) [--cycles N] [--clock C]
+          kmila-board fpga sim (--kbit F.kbit | --netlist F.json[.gz] [--top T]) [--cycles N] [--clock C] [--block I=T …]
                           [--set PUERTO=VALOR …] [--every K]   la FPGA virtual con el reloj C (sin la opción: la primera
                                                                 entrada de un bit con nombre de reloj, como en bench) N ciclos; las
                                                                 salidas tras cada K flancos (0: solo la velocidad)
@@ -87,7 +90,9 @@ public static class Program
           (el techo del reloj de la placa en esta máquina).
         Ctrl+C detiene la corrida, para el reloj de la placa y devuelve los pines a entradas.
         fpga: el núcleo nativo de la FPGA virtual (docs/KVFPGA.md). --set: bits de mayor a menor peso, o 0x y dígitos
-          hexadecimales. --watches: toda señal con nombre queda legible (depuración).
+          hexadecimales. --watches: toda señal con nombre queda legible (depuración). --block INSTANCIA=TRANSPORTE: un
+          bloque de la placa (docs/BLOQUES.md) con loop, udp[:PUERTO], air:GRUPO (ESP-NOW entre simulaciones de esta PC) o
+          tcp:PUERTO; solo en la interfaz local.
         """;
 
     public static async Task<int> Main(string[] args)

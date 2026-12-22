@@ -1,4 +1,4 @@
-# kvfpga-oracle regen: GHDL 6.0.0 (tarball) [Dunoon edition]; Yosys 0.33 (git sha1 2584903a060); yosys script: hierarchy -check -top {top}; proc; flatten; opt; memory -nomap -nordff; opt -full; wreduce; pmuxtree; dffunmap; setundef -undriven -zero; opt_clean -purge; check
+# kvfpga-oracle regen: GHDL 6.0.0 (tarball) [Dunoon edition]; Yosys 0.33 (git sha1 2584903a060); yosys script: hierarchy -check -purge_lib -top {top}; proc; flatten; opt; memory -nomap -nordff; opt -full; wreduce; pmuxtree; dffunmap; setundef -undriven -zero; opt_clean -purge; check
 case	top	status	detail
 000-smoke-and	and_gate	ok	
 001-and-gate	and_gate	ok	
