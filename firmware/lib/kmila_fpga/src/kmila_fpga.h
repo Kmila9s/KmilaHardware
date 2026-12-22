@@ -8,6 +8,7 @@
 #include <stdint.h>
 
 #include "kmila_debounce.h"
+#include "kvfpga_record.h"
 #include "kmila_pins.h"
 #include "kmila_proto.h"
 #include "kvfpga.h"
@@ -165,6 +166,22 @@ class FpgaRunner {
     block_io_ = io;
     blocks_ = nullptr;
   }
+  // Record the next runs (HW-E7, kvfpga_record.h): start() opens a recorder in `arena` (kvfpga_recorder_measure of the
+  // design and `buffer_bytes`) with `info`, after the design's reset and its blocks, so the replay starts where the run
+  // does. A null arena: no recording. Set before start(); `arena` outlives the runs.
+  void set_recording(void* arena, uint32_t arena_bytes, uint32_t buffer_bytes, const kvfpga_record_info* info) {
+    record_arena_ = arena;
+    record_arena_bytes_ = arena_bytes;
+    record_buffer_ = buffer_bytes;
+    if (info) record_info_ = *info;
+    recorder_ = nullptr;
+  }
+  // The recorder of the last run, while its stream is read; null when it did not record.
+  kvfpga_recorder* recorder() { return recorder_; }
+  // The run is over: its recording ends (the last check and the end record).
+  void end_recording() {
+    if (recorder_) kvfpga_recorder_end(recorder_);
+  }
   // The cycles of the last run (FPGA_STATUS_REPLY's and FPGA_WATCH's); 0 before any run of the open design.
   uint64_t cycles() const { return cycles_; }
   // The design closed: no run of it to count.
@@ -191,6 +208,11 @@ class FpgaRunner {
   uint32_t block_arena_bytes_ = 0;
   kvfpga_blocks* blocks_ = nullptr;
   const kvfpga_block_io* block_io_ = nullptr;
+  const kvfpga_block_io* edge_io_ = nullptr;  // block_io_, or the recorder's around it
+  void* record_arena_ = nullptr;
+  uint32_t record_arena_bytes_ = 0, record_buffer_ = 0;
+  kvfpga_record_info record_info_ = {};
+  kvfpga_recorder* recorder_ = nullptr;
   const FpgaPin* pins_ = nullptr;
   size_t count_ = 0;
   FpgaRun run_;

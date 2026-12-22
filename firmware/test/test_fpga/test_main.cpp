@@ -242,6 +242,113 @@ void test_runner_runs_the_blocks_edge_by_edge() {
   TEST_ASSERT_EQUAL_MESSAGE(0, io.reads_of_others, "a design whose only pins are its block's never reads a pad itself");
 }
 
+// ---- Recording (HW-E7, kvfpga_record.h) ----
+
+// Every port of `f`, to compare a run with its replay.
+std::vector<uint32_t> all_ports(const kvfpga* f) {
+  std::vector<uint32_t> values;
+  for (uint32_t i = 0; i < kvfpga_port_count(f); i++) {
+    kvfpga_signal_info s;
+    kvfpga_port(f, i, &s);
+    std::vector<uint32_t> w((s.width + 31) / 32);
+    kvfpga_read(f, s.vector, w.data(), uint32_t(w.size()));
+    values.insert(values.end(), w.begin(), w.end());
+  }
+  return values;
+}
+
+// The stream of `r`'s recording, read in chunks as FPGA_RECORD_READ reads it.
+void drain(FpgaRunner& r, std::vector<uint8_t>& stream) {
+  uint8_t chunk[237];
+  while (uint32_t n = kvfpga_recorder_read(r.recorder(), chunk, sizeof chunk)) stream.insert(stream.end(), chunk, chunk + n);
+}
+
+// The run recorded, ended and drained: replayed on the same design (kvfpga_replay resets it), it ends with every port
+// as the run left it.
+void replays_the_same(kvfpga* f, FpgaRunner& r, std::vector<uint8_t>& stream, uint32_t kbit_crc, uint64_t cycles,
+                      const char* what) {
+  r.end_recording();
+  drain(r, stream);
+  const std::vector<uint32_t> after_run = all_ports(f);
+  std::vector<uint64_t> replay_arena(kvfpga_replay_measure(f) / 8 + 1);
+  kvfpga_replay_report report = {};
+  kvfpga_error e = {};
+  const int32_t s = kvfpga_replay(f, replay_arena.data(), uint32_t(replay_arena.size() * 8), kbit_crc, stream.data(),
+                                  uint32_t(stream.size()), nullptr, nullptr, &report, &e);
+  char text[300];
+  kvfpga_describe(&e, text, sizeof text);
+  snprintf(message, sizeof message, "%s: the replay of %u bytes gives %d (%s), end %u after %u cycles of %u",
+           what, unsigned(stream.size()), int(s), text, unsigned(report.end), unsigned(report.cycles), unsigned(cycles));
+  TEST_ASSERT_TRUE_MESSAGE(s == KVFPGA_OK && report.end == KVFPGA_REPLAY_ENDED && report.cycles == cycles, message);
+  snprintf(message, sizeof message, "%s: every port after the replay as after the run", what);
+  TEST_ASSERT_TRUE_MESSAGE(all_ports(f) == after_run, message);
+}
+
+void test_runner_records_a_run_with_blocks_that_replays_the_same() {
+  kvfpga* f = open_probe();
+  const uint32_t need = kvfpga_blocks_measure(f);
+  block_arena.assign((need + 7) / 8, 0);
+  Loop loop;
+  const kvfpga_block_io io_blocks = {&loop, Loop::send, Loop::receive, Loop::status, nullptr};
+  FpgaRunner r;
+  r.set_blocks(block_arena.data(), need, &io_blocks);
+  FpgaRun run;
+  run.mode = kFpgaFastest;
+  kvfpga_signal_info clk;
+  run.clock_port = uint8_t(find_port(f, "clk", clk));
+  const uint32_t crc = kvfpga_crc32(reinterpret_cast<const uint8_t*>(probe_words.data()), probe_bytes);
+  kvfpga_record_info info = {crc, run.clock_port, 64, 0, {}};
+  std::vector<uint64_t> record_arena(kvfpga_recorder_measure(f, 4096) / 8 + 1);
+  r.set_recording(record_arena.data(), uint32_t(record_arena.size() * 8), 4096, &info);
+  FakePins io;
+  kvfpga_error e = {};
+  TEST_ASSERT_EQUAL_MESSAGE(KVFPGA_OK, r.start(f, nullptr, 0, run, io, 0, 0, &e), "the run starts, recording");
+  std::vector<uint8_t> stream;
+  uint32_t t = 0;
+  while (read_port(f, "good") < 200) {
+    TEST_ASSERT_EQUAL_MESSAGE(KVFPGA_OK, r.edge(true, io, t += 10, &e), "a rising edge");
+    TEST_ASSERT_EQUAL_MESSAGE(KVFPGA_OK, r.edge(false, io, t += 10, &e), "a falling edge");
+    drain(r, stream);  // as the PC reads it while the run goes on
+  }
+  replays_the_same(f, r, stream, crc, r.cycles(), "uart_probe");
+}
+
+void test_runner_records_pins_and_a_reset_between_edges() {
+  load_kbit();
+  kvfpga* f = open_counter();
+  FpgaPin pins[kFpgaMaxPins];
+  size_t count = 0;
+  FpgaProblemRecord p;
+  plan_pins(f, any_pin, pins, count, p);
+  FakePins io;
+  io.level[0] = 1;
+  FpgaRun run;
+  run.mode = kFpgaTimer;
+  run.clock_port = 0;
+  FpgaRunner r;
+  const uint32_t crc = kvfpga_crc32(image(), image_bytes);
+  kvfpga_record_info info = {crc, 0, 16, 0, {}};
+  std::vector<uint64_t> record_arena(kvfpga_recorder_measure(f, 1024) / 8 + 1);
+  r.set_recording(record_arena.data(), uint32_t(record_arena.size() * 8), 1024, &info);
+  kvfpga_error e = {};
+  TEST_ASSERT_EQUAL_MESSAGE(KVFPGA_OK, r.start(f, pins, count, run, io, 0, 0, &e), "the run starts, recording");
+  std::vector<uint8_t> stream;
+  uint32_t t = 0;
+  for (int cycle = 0; cycle < 40; cycle++) {
+    if (cycle == 10 || cycle == 13) {
+      io.level[0] = cycle == 10 ? 0 : 1;  // BOOT pressed, then released: n_rst between edges
+      TEST_ASSERT_EQUAL_MESSAGE(KVFPGA_OK, r.poll(io, t += 10, &e), "a poll with BOOT changed");
+    }
+    TEST_ASSERT_EQUAL_MESSAGE(KVFPGA_OK, r.edge(true, io, t += 10, &e), "a rising edge");
+    TEST_ASSERT_EQUAL_MESSAGE(KVFPGA_OK, r.edge(false, io, t += 10, &e), "a falling edge");
+    TEST_ASSERT_EQUAL_MESSAGE(KVFPGA_OK, r.poll(io, t += 10, &e), "a poll with nothing new (not recorded)");
+  }
+  snprintf(message, sizeof message, "the counter shows %u; expected 27 (40 cycles, held in reset for 3 of them, 10 from "
+           "the release)", io.nibble());
+  TEST_ASSERT_EQUAL_MESSAGE(27u & 15u, io.nibble(), message);
+  replays_the_same(f, r, stream, crc, 40, "counter8 with BOOT");
+}
+
 // ---- Load in chunks ----
 
 void test_load_in_order_then_crc() {
@@ -598,5 +705,7 @@ int main() {
   RUN_TEST(test_a_port_may_read_the_pad_its_block_drives_without_debounce);
   RUN_TEST(test_a_design_with_blocks_needs_a_clock);
   RUN_TEST(test_runner_runs_the_blocks_edge_by_edge);
+  RUN_TEST(test_runner_records_a_run_with_blocks_that_replays_the_same);
+  RUN_TEST(test_runner_records_pins_and_a_reset_between_edges);
   return UNITY_END();
 }
