@@ -20,8 +20,9 @@ red JSON ──YosysJsonSource──► Netlist neutral ──BitstreamCompiler 
 
 ## Red de referencia (script de yosys)
 ```
+read_verilog -lib kmila_hw.v # solo si el diseño instancia un bloque de la placa (HW-E6, hdl/kmila_hw)
 read_verilog design.v
-hierarchy -check -top <entidad>
+hierarchy -check -purge_lib -top <entidad>   # -purge_lib: fuera las cajas negras que el diseño no usa
 proc; flatten; opt
 memory -nomap -nordff        # memorias como $mem_v2; lecturas asíncronas, sus registros quedan como $dff
 opt -full; wreduce
@@ -31,7 +32,9 @@ setundef -undriven -zero     # toda x o z constante, y todo bit sin fuente, vale
 opt_clean -purge; check
 write_json design.json
 ```
-El script vive en `host/Kmila.Hardware.Oracle/YosysRunner.cs` (`Script`). Cambiarlo cambia los datos del oráculo: el
+Leer la librería de bloques corre la numeración interna de yosys y, con ella, el orden de algunas celdas: por eso se
+lee solo para un diseño que usa un bloque, y las redes de la bench quedan iguales. El script vive en
+`host/Kmila.Hardware.Oracle/YosysRunner.cs` (`Script`). Cambiarlo cambia los datos del oráculo: el
 job `kvfpga-oracle` falla hasta que se regeneran y se revisa la diferencia.
 
 **Valores iniciales detrás de un alias.** GHDL escribe el valor inicial de una señal cuyo registro está detrás de ella
