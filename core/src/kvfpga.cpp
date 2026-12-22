@@ -2,6 +2,7 @@
 // dynamic memory. kvfpga_open() checks every index, width and range of the image once; evaluation trusts it after
 // that, and never writes outside the arena or reads outside the image and the arena.
 #include "kvfpga.h"
+#include "kvfpga_blocks.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -1104,6 +1105,28 @@ uint32_t kvfpga_describe(const kvfpga_error* e, char* text, uint32_t size) {
               ? snprintf(text, size, "%s has a block's direction (%lu), but no block lists it", where, g)
               : snprintf(text, size, "%s lists port %lu, which is not one of a block's ports", where, g);
       break;
+    case KVFPGA_E_BLOCK_TYPE: {
+      char types[160] = "";
+      size_t at = 0;
+      for (uint32_t i = 0; const kvfpga_block_type_info* t = kvfpga_block_type(i); i++)
+        if (at < sizeof types) at += (size_t)snprintf(types + at, sizeof types - at, "%s%s", i ? ", " : "", t->name);
+      n = snprintf(text, size, "%s is of a type this core does not run (it runs %s): update the firmware, or the Kmila that runs it",
+                   where, types);
+      break;
+    }
+    case KVFPGA_E_BLOCK_SHAPE: {
+      const kvfpga_block_type_info* t = kvfpga_block_type(e->op);
+      const char* type = t ? t->name : "?";
+      const char* port = t && e->got < t->port_count ? t->ports[e->got].name : "?";
+      const char* rebuild = "rebuild the .kbit with this Kmila (kmila-board fpga build)";
+      n = e->field == KVFPGA_FIELD_NONE
+              ? snprintf(text, size, "%s has %lu ports; its type %s has %lu: %s", where, g, type, x, rebuild)
+          : e->field == KVFPGA_FIELD_VECTOR
+              ? snprintf(text, size, "%s: its port %s has %lu bits; type %s gives it %lu: %s", where, port, g, type, x, rebuild)
+              : snprintf(text, size, "%s: its port %lu is not %s's %s (its %s differs): %s", where, g, type, port,
+                         e->field == KVFPGA_FIELD_DIRECTION ? "direction" : "name", rebuild);
+      break;
+    }
     case KVFPGA_E_OSCILLATION:
       n = snprintf(text, size,
                    "the design did not settle in %lu passes (%s changed last): a combinational loop through a latch, "

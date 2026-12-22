@@ -56,8 +56,12 @@ typedef enum kvfpga_status {
   KVFPGA_E_PORT = 16,        /* port `index` does not exist (expected = port count) */
   KVFPGA_E_DIRECTION = 17,   /* port `index` is an output: only inputs take values */
   KVFPGA_E_OSCILLATION = 18, /* the design did not settle in (expected) passes; `kind` `index` changed last */
-  KVFPGA_E_BLOCK_PORT = 19    /* a port with a block's direction (got) that no block lists (kind PORT), or a block that
+  KVFPGA_E_BLOCK_PORT = 19,   /* a port with a block's direction (got) that no block lists (kind PORT), or a block that
                                  lists port (got), which is not a block's port or another block's (kind BLOCK) */
+  KVFPGA_E_BLOCK_TYPE = 20,   /* block `index` is of a type this core does not run (kvfpga_blocks.h) */
+  KVFPGA_E_BLOCK_SHAPE = 21   /* block `index` of type `op` (kvfpga_block_type): its ports do not match the type's: their
+                                 count (field NONE: expected, got), or its port (got, counted in the block) by name
+                                 (field PORT), direction (field DIRECTION) or width (field VECTOR: expected, got) */
 } kvfpga_status;
 
 /* Sections an error points into (kvfpga_error.kind). */

@@ -141,6 +141,18 @@ public class FpgaBlockTests
             $"a block the design does not have: {string.Join(" | ", other)}");
     }
 
+    [Fact]
+    public void The_native_cores_block_types_have_the_ports_of_the_catalogue()
+    {
+        static string Shape(HardBlock b) =>
+            $"{b.Type}({string.Join(", ", b.Ports.Select(p => $"{p.Name} {p.Direction} {(p.WidthGeneric ?? p.Width.ToString(System.Globalization.CultureInfo.InvariantCulture))}"))})";
+        var native = NativeFpga.NativeBlockTypes().Select(Shape).ToList();
+        var catalogue = HardBlocks.All.Select(Shape).ToList();
+        Assert.True(native.SequenceEqual(catalogue),
+            "core/src/kvfpga_blocks.cpp (kTypes) and HardBlocks.cs must list the same blocks and ports, in the same order:\n" +
+            $"  core:      {string.Join("\n             ", native)}\n  catalogue: {string.Join("\n             ", catalogue)}");
+    }
+
     [Theory]
     [InlineData(HardBlockSources.VhdlFile)]
     [InlineData(HardBlockSources.VerilogFile)]

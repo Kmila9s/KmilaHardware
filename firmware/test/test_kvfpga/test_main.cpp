@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "kvfpga.h"
+#include "kvfpga_blocks.h"
 
 namespace {
 
@@ -718,6 +719,146 @@ void test_a_format_the_firmware_does_not_run_says_what_to_do() {
   TEST_ASSERT_NOT_NULL_MESSAGE(strstr(text, "flash this Kmila's firmware"), text);
 }
 
+// ---- The blocks' edge logic (kvfpga_blocks.h) ----
+
+// A transport in memory: what the block receives comes from `incoming` (packets), what it sends lands in `sent`;
+// `busy` refuses that many sends first.
+struct Wire {
+  std::vector<std::vector<uint8_t>> incoming, sent;
+  int busy = 0;
+  static uint32_t send(void* u, uint32_t, const uint8_t* d, uint32_t n, const uint8_t*) {
+    Wire* w = static_cast<Wire*>(u);
+    if (w->busy > 0) return w->busy--, 0u;
+    w->sent.emplace_back(d, d + n);
+    return 1;
+  }
+  static uint32_t receive(void* u, uint32_t, uint8_t* d, uint32_t cap, uint8_t*) {
+    Wire* w = static_cast<Wire*>(u);
+    if (w->incoming.empty()) return 0;
+    std::vector<uint8_t> p = w->incoming.front();
+    w->incoming.erase(w->incoming.begin());
+    uint32_t n = (uint32_t)p.size() < cap ? (uint32_t)p.size() : cap;
+    memcpy(d, p.data(), n);
+    return n;
+  }
+  kvfpga_block_io io() { return {this, &Wire::send, &Wire::receive, nullptr, nullptr}; }
+};
+
+// An echo through a block: tx_* = rx_* and rx_ready = tx_ready (the UART, or with `last` the UDP), and `seen`, a
+// flip-flop of rx_valid. Port 0 is clk.
+Kbit echo(const char* type, bool last) {
+  Kbit k;
+  k.version = KVFPGA_FORMAT_BLOCKS;
+  k.input(1, "clk");
+  const uint32_t to = KVFPGA_DIR_TO_BLOCK, from = KVFPGA_DIR_FROM_BLOCK;
+  uint32_t txd = k.vec(8), txl = last ? k.vec(1) : 0, txv = k.vec(1), txr = k.vec(1), rxd = k.vec(8), rxl = last ? k.vec(1) : 0,
+           rxv = k.vec(1), rxr = k.vec(1), tail = k.vec(1);
+  uint32_t first = k.port(txd, to, "u.tx_data");
+  if (last) k.port(txl, to, "u.tx_last");
+  k.port(txv, to, "u.tx_valid");
+  k.port(txr, from, "u.tx_ready");
+  k.port(rxd, from, "u.rx_data");
+  if (last) k.port(rxl, from, "u.rx_last");
+  k.port(rxv, from, "u.rx_valid");
+  k.port(rxr, to, "u.rx_ready");
+  k.port(tail, from, last ? "u.link_up" : "u.rx_overrun");
+  k.op(0x02, txd, rxd);
+  if (last) k.op(0x02, txl, rxl);
+  k.op(0x02, txv, rxv);
+  k.op(0x02, rxr, txr);
+  uint32_t seen = k.vec(1);
+  k.reg(0, 0, rxv, seen, 1);
+  k.port(seen, KVFPGA_DIR_OUTPUT, "seen");
+  k.block(type, "u", first, last ? 9 : 7);
+  return k;
+}
+
+struct WithBlocks {
+  Fpga fpga;
+  std::vector<uint64_t> arena;
+  kvfpga_blocks* b = nullptr;
+  explicit WithBlocks(const Kbit& k) : fpga(k) {
+    arena.resize(kvfpga_blocks_measure(fpga.f) / 8 + 1);
+    b = kvfpga_blocks_open(fpga.f, arena.data(), (uint32_t)arena.size() * 8, &fpga.error);
+    TEST_ASSERT_NOT_NULL_MESSAGE(b, fpga.describe());
+    fpga.settle();
+  }
+  // One clock cycle, the way the board and the PC run it (kvfpga_blocks.h, steps 1 to 4).
+  void cycle(Wire& w) {
+    kvfpga_block_io io = w.io();
+    kvfpga_blocks_sample(b);
+    fpga.set(0, {1});
+    fpga.settle();
+    TEST_ASSERT_EQUAL_INT32_MESSAGE(KVFPGA_OK, kvfpga_blocks_update(b, &io, &fpga.error), fpga.describe());
+    fpga.settle();
+    fpga.set(0, {0});
+    fpga.settle();
+  }
+};
+
+std::string text(const std::vector<uint8_t>& bytes) { return std::string(bytes.begin(), bytes.end()); }
+
+void test_a_uart_echo_sends_back_each_byte_in_order() {
+  WithBlocks d(echo("kmila_uart", false));
+  Wire w;
+  w.incoming = {{'K', 'm', 'i'}, {'l', 'a'}};
+  for (int i = 0; i < 12; i++) d.cycle(w);
+  std::string got;
+  for (auto& p : w.sent) {
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(1, p.size(), "the UART sends one byte per send");
+    got += text(p);
+  }
+  TEST_ASSERT_EQUAL_STRING_MESSAGE("Kmila", got.c_str(), "the bytes received, echoed in order");
+}
+
+void test_a_blocks_output_changes_with_the_edge_like_a_register() {
+  WithBlocks d(echo("kmila_uart", false));
+  Wire w;
+  w.incoming = {{'x'}};
+  d.cycle(w);  // the block shows 'x' (rx_valid 1) with this edge; the design's flip-flop saw rx_valid 0 at it
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(1, d.fpga.read32(5), "rx_valid (port 5) after the first edge");
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(0, d.fpga.read32(8), "seen: at the edge where rx_valid rose, the design saw 0 (D-HW31)");
+  d.cycle(w);
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(1, d.fpga.read32(8), "seen: rx_valid reaches the design at the next edge");
+}
+
+void test_a_busy_transport_holds_tx_ready_low_and_loses_nothing() {
+  WithBlocks d(echo("kmila_uart", false));
+  Wire w;
+  w.incoming = {{'a', 'b', 'c'}};
+  w.busy = 3;
+  for (int i = 0; i < 16; i++) d.cycle(w);
+  std::string got;
+  for (auto& p : w.sent) got += text(p);
+  TEST_ASSERT_EQUAL_STRING_MESSAGE("abc", got.c_str(), "three refused sends later, every byte once and in order");
+}
+
+void test_packets_keep_their_bounds_with_last() {
+  WithBlocks d(echo("kmila_udp", true));
+  Wire w;
+  w.incoming = {{'h', 'o', 'l', 'a'}, {'!'}};
+  for (int i = 0; i < 12; i++) d.cycle(w);
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(2, w.sent.size(), "two packets in, two packets out");
+  TEST_ASSERT_EQUAL_STRING_MESSAGE("hola", text(w.sent[0]).c_str(), "the first packet, whole");
+  TEST_ASSERT_EQUAL_STRING_MESSAGE("!", text(w.sent[1]).c_str(), "the second packet, one byte");
+}
+
+void test_a_block_the_core_does_not_know_is_refused_naming_it() {
+  Kbit wrong_type = echo("kmila_uart", false);
+  wrong_type.names.replace(wrong_type.names.find("kmila_uart"), 10, "kmila_uarx");
+  Fpga a(wrong_type);
+  std::vector<uint64_t> arena(64);
+  TEST_ASSERT_NULL(kvfpga_blocks_open(a.f, arena.data(), 512, &a.error));
+  TEST_ASSERT_EQUAL_INT32(KVFPGA_E_BLOCK_TYPE, a.error.code);
+  TEST_ASSERT_NOT_NULL_MESSAGE(strstr(a.describe(), "block 0 is of a type this core does not run (it runs kmila_pwm, kmila_uart"),
+                               a.describe());
+  Fpga b(with_a_block());  // a kmila_uart with two ports
+  std::vector<uint64_t> arena2(kvfpga_blocks_measure(b.f) / 8 + 1);
+  TEST_ASSERT_NULL(kvfpga_blocks_open(b.f, arena2.data(), (uint32_t)arena2.size() * 8, &b.error));
+  TEST_ASSERT_EQUAL_INT32(KVFPGA_E_BLOCK_SHAPE, b.error.code);
+  TEST_ASSERT_NOT_NULL_MESSAGE(strstr(b.describe(), "block 0 has 2 ports; its type kmila_uart has 7"), b.describe());
+}
+
 void test_arena_and_ports_are_checked_at_use() {
   std::vector<uint8_t> image = small_adder().image();
   kvfpga_error e = {};
@@ -768,5 +909,10 @@ int main(int, char**) {
   RUN_TEST(test_a_blocks_ports_are_written_and_read_by_the_host);
   RUN_TEST(test_bad_blocks_are_refused_naming_the_block_or_port);
   RUN_TEST(test_a_format_the_firmware_does_not_run_says_what_to_do);
+  RUN_TEST(test_a_uart_echo_sends_back_each_byte_in_order);
+  RUN_TEST(test_a_blocks_output_changes_with_the_edge_like_a_register);
+  RUN_TEST(test_a_busy_transport_holds_tx_ready_low_and_loses_nothing);
+  RUN_TEST(test_packets_keep_their_bounds_with_last);
+  RUN_TEST(test_a_block_the_core_does_not_know_is_refused_naming_it);
   return UNITY_END();
 }

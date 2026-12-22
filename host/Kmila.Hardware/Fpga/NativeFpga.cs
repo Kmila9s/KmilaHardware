@@ -67,6 +67,29 @@ public sealed class NativeFpga : IDisposable
     /// </summary>
     public IReadOnlyList<FpgaWatchSignal> WatchSignals { get; }
 
+    /// <summary>
+    /// The block types the native core runs (kvfpga_blocks.h), with their ports in .kbit order: what
+    /// <see cref="HardBlocks"/> must say too (a test compares them).
+    /// </summary>
+    public static IReadOnlyList<HardBlock> NativeBlockTypes()
+    {
+        var types = new List<HardBlock>();
+        for (uint i = 0, n = Native.kvfpga_block_type_count(); i < n; i++)
+        {
+            var t = Marshal.PtrToStructure<Native.BlockTypeInfo>(Native.kvfpga_block_type(i));
+            var ports = new List<BlockPort>();
+            for (int k = 0; k < t.PortCount; k++)
+            {
+                var p = Marshal.PtrToStructure<Native.BlockPortInfo>(t.Ports + k * Marshal.SizeOf<Native.BlockPortInfo>());
+                ports.Add(new BlockPort(Marshal.PtrToStringUTF8(p.Name)!, p.ToBlock != 0 ? BlockPortDirection.In : BlockPortDirection.Out,
+                    (int)p.Width, Marshal.PtrToStringUTF8(p.WidthGeneric)));
+            }
+            // Only the ports are the native table's to say: the rest stays empty here.
+            types.Add(new HardBlock(Marshal.PtrToStringUTF8(t.Name)!, "", [], ports, []));
+        }
+        return types;
+    }
+
     /// <summary>Opens <paramref name="image"/> (<paramref name="origin"/> names it in errors), at its initial state.</summary>
     public static NativeFpga Open(byte[] image, string origin)
     {
@@ -282,6 +305,23 @@ public sealed class NativeFpga : IDisposable
         }
 
         [StructLayout(LayoutKind.Sequential)]
+        public struct BlockPortInfo
+        {
+            public IntPtr Name;
+            public uint ToBlock, Width;
+            public IntPtr WidthGeneric;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct BlockTypeInfo
+        {
+            public IntPtr Name;
+            public uint PortCount;
+            public IntPtr Ports;
+            public uint MaxPacket;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
         public struct BlockInfo
         {
             public uint FirstPort, PortCount, FirstParam, ParamCount, TypeLen, NameLen;
@@ -314,6 +354,8 @@ public sealed class NativeFpga : IDisposable
         [DllImport(Library)] public static extern int kvfpga_watch(IntPtr f, uint index, out SignalInfo info);
         [DllImport(Library)] public static extern uint kvfpga_pin_count(IntPtr f);
         [DllImport(Library)] public static extern int kvfpga_pin(IntPtr f, uint index, out PinInfo info);
+        [DllImport(Library)] public static extern uint kvfpga_block_type_count();
+        [DllImport(Library)] public static extern IntPtr kvfpga_block_type(uint index);
         [DllImport(Library)] public static extern uint kvfpga_block_count(IntPtr f);
         [DllImport(Library)] public static extern int kvfpga_block(IntPtr f, uint index, out BlockInfo info);
         [DllImport(Library)] public static extern int kvfpga_param(IntPtr f, uint index, out ParamInfo info);
