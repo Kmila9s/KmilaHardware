@@ -11,8 +11,12 @@ public sealed record BlockPort(string Name, BlockPortDirection Direction, int Wi
         WidthGeneric is null ? Width : (int)generics[WidthGeneric];
 }
 
-/// <summary>A block's generic: a whole number within [<see cref="Min"/>, <see cref="Max"/>], or a text of at most <see cref="Max"/> bytes.</summary>
-public sealed record BlockGeneric(string Name, bool IsText, long Default, long Min, long Max, string? TextDefault = null);
+/// <summary>
+/// A block's generic: a whole number within [<see cref="Min"/>, <see cref="Max"/>] and none of <see cref="Reserved"/>
+/// (what Kmila keeps, D-HW34), or a text of at most <see cref="Max"/> bytes.
+/// </summary>
+public sealed record BlockGeneric(string Name, bool IsText, long Default, long Min, long Max, string? TextDefault = null,
+                                  IReadOnlyDictionary<long, string>? Reserved = null);
 
 /// <summary>A board pin a block uses, chosen in the map (<c>"blocks": {"u_uart": {"tx": "GPIO4"}}</c>), never in the VHDL.</summary>
 public sealed record BlockPin(string Role, bool Output);
@@ -34,6 +38,13 @@ public static class HardBlocks
 {
     private const BlockPortDirection In = BlockPortDirection.In, Out = BlockPortDirection.Out;
 
+    // The ports Kmila's own link uses (D-HW34): a block may not take them.
+    private static readonly Dictionary<long, string> KmilaPorts = new()
+    {
+        [7269] = "Kmila's link to the PC (TCP 7269)",
+        [5353] = "mDNS, how the PC finds the board (UDP 5353)",
+    };
+
     // A byte stream with valid/ready (and last for a packet): `prefix`_data, _last, _valid into the block, _ready out.
     private static BlockPort[] TxStream(bool last) =>
         [new("tx_data", In, 8), .. last ? new[] { new BlockPort("tx_last", In, 1) } : [], new("tx_valid", In, 1), new("tx_ready", Out, 1)];
@@ -52,7 +63,7 @@ public static class HardBlocks
             [.. TxStream(last: false), .. RxStream(last: false), new("rx_overrun", Out, 1)],
             [new("tx", true), new("rx", false)]),
         new("kmila_udp", "UDP datagrams over the board's Wi-Fi, on LOCAL_PORT",
-            [new("LOCAL_PORT", false, 4210, 1, 65_535), new("REMOTE_PORT", false, 0, 0, 65_535)],
+            [new("LOCAL_PORT", false, 4210, 1, 65_535, Reserved: KmilaPorts), new("REMOTE_PORT", false, 0, 0, 65_535)],
             [.. TxStream(last: true), .. RxStream(last: true), new("link_up", Out, 1)],
             []),
         new("kmila_espnow", "ESP-NOW packets to and from other boards, on the Wi-Fi channel the board is on",

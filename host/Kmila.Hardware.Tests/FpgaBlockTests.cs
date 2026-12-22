@@ -66,6 +66,23 @@ public class FpgaBlockTests
         Assert.True(data == 0x4B && valid == 1 && eco == 1, $"rx 0x4B valid: expected tx_data 0x4B, tx_valid 1, eco 1; got 0x{data:X2}, {valid}, {eco}.");
     }
 
+    [Theory]
+    [InlineData("00000000000000000001110001100101", "LOCAL_PORT = 7269 is Kmila's: Kmila's link to the PC (TCP 7269) (D-HW34)")]
+    [InlineData("00000000000000000001010011101001", "LOCAL_PORT = 5353 is Kmila's: mDNS")]
+    public void A_block_may_not_take_what_kmila_keeps(string port, string cause)
+    {
+        string udp = """
+            {"modules": {"u": {
+              "ports": {"clk": {"direction": "input", "bits": [2]}},
+              "cells": {"u_udp": {"type": "kmila_udp", "parameters": {"LOCAL_PORT": "NUMBER"},
+                        "connections": {"clk": [2], "rx_ready": ["1"], "tx_data": ["0", "0", "0", "0", "0", "0", "0", "0"],
+                                        "tx_last": ["0"], "tx_valid": ["0"]}}},
+              "netnames": {}
+            }}}
+            """.Replace("NUMBER", port, StringComparison.Ordinal);
+        Says(Assert.Throws<FpgaCompileException>(() => BitstreamCompiler.Compile(new YosysJsonSource(udp, "u.json").Read("u"))), cause);
+    }
+
     [Fact]
     public void An_open_output_of_a_block_is_left_unread()
     {

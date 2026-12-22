@@ -124,6 +124,9 @@ internal sealed class Compilation(Netlist n, FpgaCompileOptions options)
             if (value < g.Min || value > g.Max)
                 throw new FpgaCompileException($"{n.Origin}: {c.Where}: generic {g.Name} = {value} is outside {g.Min}..{g.Max}, " +
                                                $"what {block.Type} takes (docs/BLOQUES.md).");
+            if (g.Reserved?.GetValueOrDefault(value) is { } kept)
+                throw new FpgaCompileException($"{n.Origin}: {c.Where}: generic {g.Name} = {value} is Kmila's: {kept} (D-HW34). " +
+                                               "Choose another; the rest are the design's (docs/BLOQUES.md).");
             values[g.Name] = value;
             parameters.Add(FpgaBlockParam.Of(g.Name, value));
         }
