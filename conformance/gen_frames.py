@@ -210,6 +210,13 @@ CASES += [
     ("ack_bitstream_too_big", bytes([0x82, 0x37, 0x16, 21])),
     ("ack_fpga_empty", bytes([0x82, 0x38, 0x19, 22])),
     ("ack_fpga_storage", bytes([0x82, 0x39, 0x18, 23])),
+    # Revision 5 (firmware 0.7.0, HW-E7): a run recorded and its stream read (docs/GRABACION.md).
+    ("fpga_run_recorded_timer_2hz", bytes([0x19, 0x3A]) + RUN_TIMER_2HZ + bytes([1])),
+    ("fpga_record_read", bytes([0x1F, 0x3B])),
+    ("fpga_record_reply_first_record", bytes([0x8E, 0x3B, 1]) + u64(0) + u32(0)
+     + bytes([1]) + b"KREC" + bytes([1]) + u32(0xDEADBEEF) + bytes([1, 0x80, 0x08, 13]) + RUN_TIMER_2HZ + bytes([0, 7, 0])),
+    ("fpga_record_reply_none", bytes([0x8E, 0x3C, 0]) + u64(0) + u32(0)),
+    ("fpga_record_reply_full", bytes([0x8E, 0x3D, 3]) + u64(123_456) + u32(0) + bytes([11, 0xC0, 0xC4, 0x07])),
 ]
 
 # The tags of a signed session (conformance/auth.txt): the handshake, then frames each way with their tag and the wire
@@ -279,7 +286,7 @@ header += ["", "static const TaggedVector kTagged[] = {"] + entries + ["};", "",
 Path(__file__).with_name("auth_vectors.h").write_text("\n".join(header), encoding="utf-8")
 
 lines = [
-    "# Kmila board protocol v0 (revisions 0 to 3) — conformance vectors (docs/PROTOCOLO.md). Written by gen_frames.py; do not edit.",
+    "# Kmila board protocol v0 (revisions 0 to 5) — conformance vectors (docs/PROTOCOLO.md). Written by gen_frames.py; do not edit.",
     "# name | payload (type seq body) hex | crc16 ccitt-false hex | cobs frame hex (with the trailing 00)",
 ]
 for name, payload in CASES:

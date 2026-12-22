@@ -612,7 +612,7 @@ int32_t kvfpga_replay(kvfpga* f, void* arena, uint32_t arena_bytes, uint32_t kbi
   if (int32_t s = kvfpga_reset(f, error)) return s;
   if (r->block_count) {
     r->blocks = kvfpga_blocks_open(f, block_arena, kvfpga_blocks_measure(f), error);
-    if (!r->blocks) return error ? error->code : KVFPGA_E_BLOCK_TYPE;
+    if (!r->blocks) return error ? error->code : (int32_t)KVFPGA_E_BLOCK_TYPE;
   }
   if (info.clock_port != KVFPGA_NO_CLOCK) {
     const uint32_t low = 0;

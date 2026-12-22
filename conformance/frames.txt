@@ -1,4 +1,4 @@
-# Kmila board protocol v0 (revisions 0 to 3) — conformance vectors (docs/PROTOCOLO.md). Written by gen_frames.py; do not edit.
+# Kmila board protocol v0 (revisions 0 to 5) — conformance vectors (docs/PROTOCOLO.md). Written by gen_frames.py; do not edit.
 # name | payload (type seq body) hex | crc16 ccitt-false hex | cobs frame hex (with the trailing 00)
 hello_v0 | 010000 | fbac | 02010103acfb00
 config_gpio2_output_low | 0201020300 | 1808 | 050201020303081800
@@ -77,3 +77,8 @@ ack_bitstream_bad | 82361814 | 1bfa | 0782361814fa1b00
 ack_bitstream_too_big | 82371615 | 1fe4 | 0782371615e41f00
 ack_fpga_empty | 82381916 | 1388 | 0782381916881300
 ack_fpga_storage | 82391817 | 07a8 | 0782391817a80700
+fpga_run_recorded_timer_2hz | 193a0000d00700000000000001 | 509f | 03193a0103d007010101010104019f5000
+fpga_record_read | 1f3b | 897a | 051f3b7a8900
+fpga_record_reply_first_record | 8e3b01000000000000000000000000014b52454301efbeadde0180080d0000d007000000000000000700 | 56d1 | 048e3b0101010101010101010101010f014b52454301efbeadde0180080d0103d007010101010101020703d15600
+fpga_record_reply_none | 8e3c00000000000000000000000000 | a609 | 038e3c0101010101010101010101010309a600
+fpga_record_reply_full | 8e3d0340e2010000000000000000000bc0c407 | 5969 | 078e3d0340e2010101010101010101070bc0c407695900

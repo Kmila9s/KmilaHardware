@@ -29,6 +29,14 @@ constexpr uint32_t kTaskStack = 4096;
 constexpr BaseType_t kTaskCore = 1;
 // LittleFS keeps blocks of its own (metadata) for a new file: what a .kbit may take is the free space less these.
 constexpr uint32_t kFlashReserve = 2 * 4096;
+// A recorded run (HW-E7, D-HW36): its stream waits in RAM until the PC reads it (FPGA_RECORD_READ), never in the flash
+// (writing it pauses both cores). With BLE running about 45 KB stay free; the recording takes 16 KB of them.
+#ifndef KMILA_RECORD_BUFFER
+#define KMILA_RECORD_BUFFER 16384
+#endif
+constexpr uint32_t kRecordBuffer = KMILA_RECORD_BUFFER;
+// Cycles between checks of the outputs' CRC in the recording: where a replay that differs is found, to this many.
+constexpr uint32_t kRecordCheckEvery = 1024;
 
 // The pads as the runner drives them: gpio_set_level, not digitalWrite, because the runner writes an output's level
 // before pinMode turns its driver on (no glitch), and digitalWrite refuses a pin not yet set up as a GPIO.
@@ -57,6 +65,9 @@ size_t pin_count = 0;
 void* block_arena = nullptr;
 FpgaBlockPin block_pins[kFpgaMaxBlockPins];
 size_t block_pin_count = 0;
+// The recorder of the last run that asked for one; kept until the next run or until the design closes, so the PC
+// reads the end of its stream after the run.
+void* record_arena = nullptr;
 
 FpgaLoader loader;
 File load_file;
@@ -139,7 +150,18 @@ bool remove_file(const char* path) {
 
 uint32_t largest_block() { return uint32_t(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)); }
 
+// The last run's recorder, gone (its RAM freed).
+void drop_recording() {
+  {
+    Locked l;
+    runner.set_recording(nullptr, 0, 0, nullptr);
+  }
+  if (record_arena) heap_caps_free(record_arena);
+  record_arena = nullptr;
+}
+
 void close_design() {
+  drop_recording();
   design = nullptr;
   if (arena) heap_caps_free(arena);
   if (image) heap_caps_free(image);
@@ -272,10 +294,9 @@ void run_design() {
     }
     vTaskDelay(1);
   }
-  if (status != KVFPGA_OK) {
-    Locked l;
-    problem.set_core(kProblemRunFailed, e);
-  }
+  Locked l;
+  runner.end_recording();  // its last check and its end, whatever ended the run
+  if (status != KVFPGA_OK) problem.set_core(kProblemRunFailed, e);
 }
 
 void fpga_task(void*) {
@@ -309,10 +330,21 @@ void stop_run() {
 }
 
 // FPGA_RUN (and the autorun): the stored .kbit open, the run checked, its pins taken, the design powered up on them and
-// the task started. kOk, or the status with its problem (7, 9, 10, 11, 12, 14, 15, 17 or 18).
-AckStatus start_run(const FpgaRun& run, FpgaProblemRecord& p) {
+// the task started; with `record`, the run recorded (revision 5). kOk, or the status with its problem (7, 9, 10, 11,
+// 12, 14, 15, 17 or 18).
+AckStatus start_run(const FpgaRun& run, bool record, FpgaProblemRecord& p) {
   const AckStatus s = open_for(run, p);
   if (s != kOk) return s;
+  drop_recording();  // the last run's stream: a new run starts another, or none
+  if (record) {
+    const uint32_t need = kvfpga_recorder_measure(design, kRecordBuffer);
+    record_arena = heap_caps_aligned_alloc(8, need, MALLOC_CAP_8BIT);
+    if (!record_arena) return p.set(kProblemRamFull, largest_block(), need);
+    const kvfpga_record_info info =
+        board_record_info(stored_crc, run, kRecordCheckEvery, KMILA_FW_MAJOR, KMILA_FW_MINOR, KMILA_FW_PATCH);
+    Locked l;
+    runner.set_recording(record_arena, need, kRecordBuffer, &info);
+  }
   if (run.mode == kFpgaTimer && !half_timer) return kNotSupported;
   PinOwners& owners = pin_owners();
   for (size_t i = 0; i < pin_count; i++)
@@ -439,14 +471,16 @@ void load_end(const Frame& f) {
 }
 
 void run_order(const Frame& f) {
-  if (f.body_len != kFpgaRunBody) return ack(f.seq, kBadLength);
+  if (f.body_len != kFpgaRunBody && f.body_len != kFpgaRunRecordBody) return ack(f.seq, kBadLength);
+  const bool record = f.body_len == kFpgaRunRecordBody && f.body[kFpgaRunBody] == 1;
+  if (f.body_len == kFpgaRunRecordBody && f.body[kFpgaRunBody] > 1) return ack(f.seq, kBadArgument);
   if (running) return ack(f.seq, kFpgaRunning);
   FpgaProblemRecord p;
   const FpgaRun run = FpgaRun::read(f.body);
-  const AckStatus s = start_run(run, p);
+  const AckStatus s = start_run(run, record, p);
   if (s == kOk)
-    DEBUG_LOG(1, "fpga: running in mode %u (clock port %u, %lu mHz, %lu cycles)", run.mode, run.clock_port,
-              (unsigned long)run.milli_hz, (unsigned long)run.cycles);
+    DEBUG_LOG(1, "fpga: running in mode %u (clock port %u, %lu mHz, %lu cycles)%s", run.mode, run.clock_port,
+              (unsigned long)run.milli_hz, (unsigned long)run.cycles, record ? ", recorded" : "");
   finish(f.seq, s, p);
 }
 
@@ -534,6 +568,18 @@ void watch_order(const Frame& f) {
   send(kFpgaWatchReply, f.seq, body, uint8_t(length));
 }
 
+// FPGA_RECORD_READ (revision 5): the next bytes of the last run's recording, in debug and raw alike.
+void record_read_order(const Frame& f) {
+  if (f.body_len != 0) return ack(f.seq, kBadLength);
+  uint8_t body[kMaxBody];
+  size_t length;
+  {
+    Locked l;  // the FPGA task writes the stream under the same lock
+    length = record_reply(runner.recorder(), body);
+  }
+  send(kFpgaRecordReply, f.seq, body, uint8_t(length));
+}
+
 // At power-up: the stored .kbit's size and CRC32, its autorun record, and the run when the record is for it.
 void restore() {
   if (!remove_file(kLoadPath))  // a load the power cut: the stored one stays
@@ -551,7 +597,7 @@ void restore() {
   autorun_set = got > 0 && AutorunRecord::read(bytes, got, autorun);
   if (!autorun_set || autorun.crc != stored_crc) return close_design();  // no autorun for this .kbit: the RAM is free
   AckStatus s = open_image(stored_size, p);
-  if (s == kOk) s = start_run(autorun.run, p);
+  if (s == kOk) s = start_run(autorun.run, false, p);
   if (s != kOk) {
     close_design();
     publish(p);  // a failed autorun without a session: FPGA_STATUS tells the next PC that asks
@@ -597,8 +643,9 @@ bool fpga_running() { return running; }
 void fpga_handle(const Frame& f) {
   if (!mounted) return ack(f.seq, kNotSupported);
   // The problem FPGA_STATUS reports is the last order's, or the run's that stopped by itself: a new order (but STATUS,
-  // and STOP, which cannot fail) starts without one, so a refusal never shows an older problem.
-  if (f.type != kFpgaStatus && f.type != kFpgaStop) publish(FpgaProblemRecord{});
+  // RECORD_READ, which only read, and STOP, which cannot fail) starts without one, so a refusal never shows an older
+  // problem.
+  if (f.type != kFpgaStatus && f.type != kFpgaStop && f.type != kFpgaRecordRead) publish(FpgaProblemRecord{});
   switch (f.type) {
     case kFpgaLoadBegin: return load_begin(f);
     case kFpgaLoad: return load_chunk(f);
@@ -613,6 +660,7 @@ void fpga_handle(const Frame& f) {
     case kFpgaAutorun: return autorun_order(f);
     case kFpgaErase: return erase_order(f);
     case kFpgaWatch: return watch_order(f);
+    case kFpgaRecordRead: return record_read_order(f);
     default: return ack(f.seq, kUnknownType);
   }
 }

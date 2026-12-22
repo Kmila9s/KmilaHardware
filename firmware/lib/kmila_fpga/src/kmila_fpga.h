@@ -227,6 +227,17 @@ class FpgaRunner {
   size_t output_ports_ = 0;
 };
 
+// The first record of a run recorded on the board (docs/GRABACION.md): the stored .kbit's CRC32, the clock (none in
+// the free mode), a check of the outputs every `check_every` cycles, and as host bytes FPGA_RUN's 10 and the
+// firmware's version (3).
+kvfpga_record_info board_record_info(uint32_t kbit_crc, const FpgaRun& run, uint32_t check_every, uint8_t major,
+                                     uint8_t minor, uint8_t patch);
+
+// FPGA_RECORD_REPLY (revision 5) into out[kMaxBody]: the state, the cycles recorded, the bytes still waiting after this
+// reply, then the next bytes of the stream, taken from `r` (null: the last run did not record; state 0, nothing).
+// Returns the body's length.
+size_t record_reply(kvfpga_recorder* r, uint8_t* out);
+
 // FPGA_WATCH: the reply body (cycles, n, then each signal with its words) for `request` (n, then n × signal u16) into
 // out[kMaxBody]. A signal numbers the design's ports, then its watches, then the .kbit's pins (`pins`): a pin's value is
 // its pad's level as `io` reads it (one word, bit 0; 1 = high, before any polarity). kOk with its length; kBadLength for

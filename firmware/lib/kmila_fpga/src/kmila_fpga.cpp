@@ -261,6 +261,31 @@ int32_t FpgaRunner::poll(PinIo& io, uint32_t now_us, kvfpga_error* error) {
   return KVFPGA_OK;
 }
 
+kvfpga_record_info board_record_info(uint32_t kbit_crc, const FpgaRun& run, uint32_t check_every, uint8_t major,
+                                     uint8_t minor, uint8_t patch) {
+  kvfpga_record_info info = {};
+  info.kbit_crc = kbit_crc;
+  info.clock_port = run.clocked() ? run.clock_port : KVFPGA_NO_CLOCK;
+  info.check_every = check_every;
+  run.write(info.host);
+  info.host[kFpgaRunBody] = major;
+  info.host[kFpgaRunBody + 1] = minor;
+  info.host[kFpgaRunBody + 2] = patch;
+  info.host_length = kFpgaRunBody + 3;
+  return info;
+}
+
+size_t record_reply(kvfpga_recorder* r, uint8_t* out) {
+  uint64_t cycles = 0;
+  const uint32_t state = r ? kvfpga_recorder_state(r, &cycles) : uint32_t(kRecordNone);
+  const uint32_t n = r ? kvfpga_recorder_read(r, out + kFpgaRecordHeader, uint32_t(kMaxBody - kFpgaRecordHeader)) : 0;
+  out[0] = uint8_t(state);
+  put_u32(out + 1, uint32_t(cycles));
+  put_u32(out + 5, uint32_t(cycles >> 32));
+  put_u32(out + 9, r ? kvfpga_recorder_pending(r) : 0);
+  return kFpgaRecordHeader + n;
+}
+
 AckStatus watch_reply(const kvfpga* f, uint64_t cycles, const FpgaPin* pins, size_t pin_count, PinIo& io,
                       const uint8_t* request, size_t request_length, uint8_t* out, size_t& out_length, FpgaProblemRecord& p) {
   if (request_length < 1 || request_length != 1 + 2 * size_t(request[0]) || request[0] == 0) return kBadLength;

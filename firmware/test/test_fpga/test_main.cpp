@@ -349,6 +349,33 @@ void test_runner_records_pins_and_a_reset_between_edges() {
   replays_the_same(f, r, stream, crc, 40, "counter8 with BOOT");
 }
 
+// FPGA_RECORD_REPLY's body as frames.txt has it: none when the run did not record, and the first record of a board's
+// recording (the counter's .kbit taken as CRC32 0xDEADBEEF, the timer at 2 Hz, a check every 1024 cycles, firmware 0.7.0).
+void test_record_reply_bodies_are_the_vectors() {
+  uint8_t body[kMaxBody];
+  const conformance::Vector& none = conformance::find("fpga_record_reply_none");
+  size_t n = record_reply(nullptr, body);
+  TEST_ASSERT_EQUAL_MESSAGE(none.payload_len - 2, n, "fpga_record_reply_none: its length");
+  TEST_ASSERT_EQUAL_HEX8_ARRAY_MESSAGE(none.payload + 2, body, n, "fpga_record_reply_none: no recording");
+
+  load_kbit();
+  kvfpga* f = open_counter();
+  const FpgaRun run = FpgaRun::read(conformance::find("fpga_run_timer_2hz_port0").payload + 2);
+  const kvfpga_record_info info = board_record_info(0xDEADBEEF, run, 1024, 0, 7, 0);
+  std::vector<uint64_t> record_arena(kvfpga_recorder_measure(f, 1024) / 8 + 1);
+  kvfpga_error e = {};
+  kvfpga_recorder* r = kvfpga_recorder_open(f, record_arena.data(), uint32_t(record_arena.size() * 8), 1024, &info, &e);
+  TEST_ASSERT_NOT_NULL_MESSAGE(r, "the recorder opens on counter8");
+  const conformance::Vector& first = conformance::find("fpga_record_reply_first_record");
+  n = record_reply(r, body);
+  TEST_ASSERT_EQUAL_MESSAGE(first.payload_len - 2, n, "fpga_record_reply_first_record: its length");
+  TEST_ASSERT_EQUAL_HEX8_ARRAY_MESSAGE(first.payload + 2, body, n, "fpga_record_reply_first_record: the first record");
+  const FpgaRun recorded = FpgaRun::read(conformance::find("fpga_run_recorded_timer_2hz").payload + 2);
+  TEST_ASSERT_EQUAL_MESSAGE(kFpgaRunRecordBody, conformance::find("fpga_run_recorded_timer_2hz").payload_len - 2,
+                            "fpga_run_recorded_timer_2hz: FPGA_RUN's 10 bytes and «record»");
+  TEST_ASSERT_EQUAL_MESSAGE(2000u, recorded.milli_hz, "its run is the timer at 2 Hz");
+}
+
 // ---- Load in chunks ----
 
 void test_load_in_order_then_crc() {
@@ -707,5 +734,6 @@ int main() {
   RUN_TEST(test_runner_runs_the_blocks_edge_by_edge);
   RUN_TEST(test_runner_records_a_run_with_blocks_that_replays_the_same);
   RUN_TEST(test_runner_records_pins_and_a_reset_between_edges);
+  RUN_TEST(test_record_reply_bodies_are_the_vectors);
   return UNITY_END();
 }
