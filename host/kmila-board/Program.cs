@@ -40,7 +40,8 @@ public static class Program
                                                                 --map, para la placa del mapa (sus pines; LED y BOOT
                                                                 por nombre)
           kmila-board fpga library --out DIR                    escribe la librería de bloques de la placa, kmila_hw
-                                                                (paquete VHDL y stubs Verilog; docs/BLOQUES.md)
+                                                                (paquete VHDL, stubs Verilog y modelos de simulación;
+                                                                docs/BLOQUES.md)
           kmila-board fpga sim (--kbit F.kbit | --netlist F.json[.gz] [--top T]) --trace T.trace[.gz]
                                                                 la FPGA virtual con las entradas del testbench, contra GHDL
           kmila-board fpga sim (--kbit F.kbit | --netlist F.json[.gz] [--top T]) [--cycles N] [--clock C] [--block I=T …]
