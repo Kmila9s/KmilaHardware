@@ -95,6 +95,7 @@ internal static class FpgaCommands
         }
         uint[] low = [0], high = [1];
         fpga.Set(clock, low);
+        using var blocks = Blocks(fpga, o);
         fpga.PowerUp();
 
         var outputs = fpga.Ports.Where(p => p.Direction == 1).ToList();
@@ -104,8 +105,13 @@ internal static class FpgaCommands
         var watch = Stopwatch.StartNew();
         for (long c = 1; c <= cycles; c++)
         {
-            fpga.Set(clock, high);
-            fpga.Settle();
+            if (blocks is null)
+            {
+                fpga.Set(clock, high);
+                fpga.Settle();
+            }
+            else
+                blocks.RisingEdge(clock, high);
             if (every > 0 && c % every == 0)
             {
                 output.Write(c.ToString(CultureInfo.InvariantCulture));
@@ -127,6 +133,39 @@ internal static class FpgaCommands
         Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture,
             $"{cycles} cycles of {clock.Name} in {watch.Elapsed.TotalMilliseconds:0.###} ms: {cycles / seconds:0} cycles/s {what}"));
         return 0;
+    }
+
+    /// <summary>
+    /// The design's board blocks with their transports (--block INSTANCE=TRANSPORT, docs/BLOQUES.md «En la PC»); null when
+    /// it has none. A block without --block sends nowhere and receives nothing, and the run says so.
+    /// </summary>
+    private static NativeBlocks? Blocks(NativeFpga fpga, Options o)
+    {
+        var specs = o.Get("--block") is null ? [] : o.All("--block");
+        if (fpga.Blocks.Count == 0)
+            return specs.Count == 0 ? null : throw new UsageException($"--block: {fpga.Origin} has no board blocks.");
+        var transports = new Dictionary<string, IBlockTransport>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            foreach (var spec in specs)
+            {
+                int eq = spec.IndexOf('=', StringComparison.Ordinal);
+                var block = eq <= 0 ? null : fpga.Blocks.FirstOrDefault(b => string.Equals(b.Name, spec[..eq], StringComparison.OrdinalIgnoreCase));
+                if (block is null)
+                    throw new UsageException($"--block expects INSTANCE=TRANSPORT with an instance of {string.Join(", ", fpga.Blocks.Select(b => $"{b.Name} ({b.Type})"))}, got '{spec}'.");
+                transports[block.Name] = BlockTransports.Create(spec[(eq + 1)..], block);
+            }
+            var idle = fpga.Blocks.Where(b => !transports.ContainsKey(b.Name)).Select(b => b.Name).ToList();
+            if (idle.Count > 0)
+                Console.Error.WriteLine($"aviso: without --block, {string.Join(", ", idle)} send nowhere and receive nothing ({BlockTransports.Kinds}).");
+            return new NativeBlocks(fpga, transports);
+        }
+        catch
+        {
+            // The transports opened so far (sockets) are closed before the error travels on.
+            foreach (var t in transports.Values) t.Dispose();
+            throw;
+        }
     }
 
     private static NativeFpga Open(Options o)

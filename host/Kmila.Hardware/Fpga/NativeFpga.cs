@@ -115,6 +115,12 @@ public sealed class NativeFpga : IDisposable
         }
     }
 
+    /// <summary>What names this design in errors (its file).</summary>
+    public string Origin => _origin;
+
+    /// <summary>The core's handle, for <see cref="NativeBlocks"/>.</summary>
+    internal IntPtr Handle => Live();
+
     /// <summary>The port named <paramref name="name"/>, case ignored as in VHDL; null when there is none.</summary>
     public FpgaSignal? FindPort(string name) =>
         Ports.FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
@@ -265,7 +271,7 @@ public sealed class NativeFpga : IDisposable
         }
     }
 
-    private static string Describe(Native.Error error)
+    internal static string Describe(Native.Error error)
     {
         var text = new byte[512];
         uint length = Native.kvfpga_describe(ref error, text, (uint)text.Length);
@@ -289,7 +295,7 @@ public sealed class NativeFpga : IDisposable
             "Debian/Ubuntu: apt install cmake g++); then build again (core/README.md).");
     }
 
-    private static class Native
+    internal static class Native
     {
         [StructLayout(LayoutKind.Sequential)]
         public struct Error
