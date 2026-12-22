@@ -570,12 +570,21 @@ void watch_order(const Frame& f) {
 
 // FPGA_RECORD_READ (revision 5): the next bytes of the last run's recording, in debug and raw alike.
 void record_read_order(const Frame& f) {
-  if (f.body_len != 0) return ack(f.seq, kBadLength);
+  if (f.body_len != kFpgaRecordReadBody) return ack(f.seq, kBadLength);
+  const uint64_t from = uint64_t(get_u32(f.body)) | uint64_t(get_u32(f.body + 4)) << 32;
   uint8_t body[kMaxBody];
-  size_t length;
+  size_t length = 0;
+  kvfpga_error e = {};
+  AckStatus s;
   {
     Locked l;  // the FPGA task writes the stream under the same lock
-    length = record_reply(runner.recorder(), body);
+    s = record_reply(runner.recorder(), from, body, length, &e);
+  }
+  if (s != kOk) {
+    char why[200];
+    kvfpga_describe(&e, why, sizeof why);
+    DEBUG_LOG(2, "fpga: FPGA_RECORD_READ refused: %s", why);
+    return ack(f.seq, s);
   }
   send(kFpgaRecordReply, f.seq, body, uint8_t(length));
 }

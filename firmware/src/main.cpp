@@ -43,6 +43,9 @@ void count_crash() {
   nvs.end();
 }
 
+// A pass of loop() this long or more is logged with the part that held it.
+constexpr uint32_t kSlowPassMs = 500;
+
 #if KMILA_VARIANT_DEBUG
 constexpr uint32_t kStatsEveryMs = 5000;
 uint32_t last_stats_ms = 0;
@@ -219,13 +222,29 @@ void setup() {
 }
 
 void loop() {
+  static uint32_t last_end = millis();
+  const uint32_t t0 = millis();
+  // The loop not run for this long: another task on its core (the FPGA's) kept it out.
+  if (t0 - last_end >= kSlowPassMs)
+    DEBUG_LOG(2, "the bridge's loop did not run for %lu ms (a task on its core kept it out): frames waited meanwhile",
+              (unsigned long)(t0 - last_end));
   links_poll();
   if (gate.expired(millis(), is_tcp(gate.owner()) ? kWifiSessionTimeoutMs : kSessionTimeoutMs))
     end_session(is_tcp(gate.owner()) ? "no frame from Kmila for 15 s over Wi-Fi" : "no frame from Kmila for 3 s");
   links_loop();
+  [[maybe_unused]] const uint32_t t1 = millis();
   wifi_loop();
+  [[maybe_unused]] const uint32_t t2 = millis();
   io_loop();
+  [[maybe_unused]] const uint32_t t3 = millis();
   fpga_loop();
+  const uint32_t t4 = last_end = millis();
+  // A pass this long leaves every frame waiting (at 3 s the USB session ends): said with the part that held it, so a late
+  // answer or an ended session has its cause in the log.
+  if (t4 - t0 >= kSlowPassMs)
+    DEBUG_LOG(2, "the bridge's loop was held %lu ms (links %lu, Wi-Fi %lu, pins %lu, FPGA %lu): frames waited meanwhile",
+              (unsigned long)(t4 - t0), (unsigned long)(t1 - t0), (unsigned long)(t2 - t1), (unsigned long)(t3 - t2),
+              (unsigned long)(t4 - t3));
 #if KMILA_VARIANT_DEBUG
   if (gate.open() && millis() - last_stats_ms >= kStatsEveryMs) {
     last_stats_ms = millis();

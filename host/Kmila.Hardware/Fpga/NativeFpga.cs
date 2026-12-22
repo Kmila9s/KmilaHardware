@@ -402,7 +402,7 @@ public sealed class NativeFpga : IDisposable
         [DllImport(Library)] public static extern void kvfpga_recorder_settled(IntPtr r);
         [DllImport(Library)] public static extern IntPtr kvfpga_recorder_io(IntPtr r, ref NativeBlocks.Io inner);
         [DllImport(Library)] public static extern void kvfpga_recorder_end(IntPtr r);
-        [DllImport(Library)] public static extern uint kvfpga_recorder_read(IntPtr r, byte[] output, uint capacity);
+        [DllImport(Library)] public static extern int kvfpga_recorder_read(IntPtr r, ulong from, byte[] output, uint capacity, out uint length, ref Error error);
         [DllImport(Library)] public static extern uint kvfpga_recorder_pending(IntPtr r);
         [DllImport(Library)] public static extern uint kvfpga_recorder_state(IntPtr r, out ulong cycles);
         [DllImport(Library)] public static extern int kvfpga_record_info_of(byte[] stream, uint length, out RecordInfo info, ref Error error);

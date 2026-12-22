@@ -1144,6 +1144,11 @@ uint32_t kvfpga_describe(const kvfpga_error* e, char* text, uint32_t size) {
     case KVFPGA_E_RECORD_KBIT:
       n = snprintf(text, size, "the recording was made with the .kbit of CRC32 0x%08lx; the one given is 0x%08lx: replay it with that .kbit", x, g);
       break;
+    case KVFPGA_E_RECORD_READ:
+      n = snprintf(text, size, "the recording was read from byte %lu, and the recorder holds bytes %lu to %lu (those before were "
+                   "read and released, those after are not written yet): read from where the last chunk received ended", g, x,
+                   (unsigned long)e->index);
+      break;
     case KVFPGA_E_DIVERGED: {
       const char* tail = "the design ran differently here than where it was recorded: keep the .kbit and the .krec, they show a Kmila bug";
       switch (e->op) {

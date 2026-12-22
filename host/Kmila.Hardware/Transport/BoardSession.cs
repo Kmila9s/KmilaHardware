@@ -4,7 +4,11 @@ using Kmila.Hardware.Protocol;
 namespace Kmila.Hardware.Transport;
 
 /// <summary>A failure talking to a board; the message says what, where (the port) and what to do (rule 25).</summary>
-public sealed class BoardException(string message, Exception? inner = null) : Exception(message, inner);
+public sealed class BoardException(string message, Exception? inner = null) : Exception(message, inner)
+{
+    /// <summary>The order went out and no answer came in time (the board busy, or the answer lost on the link).</summary>
+    public bool NoAnswer { get; init; }
+}
 
 /// <summary>What carries a session's bytes: a serial port (USB) or a TCP connection over Wi-Fi (revision 2).</summary>
 public enum BoardLinkKind
@@ -428,7 +432,7 @@ public sealed partial class BoardSession : IAsyncDisposable
                 ThrowIfFaulted();
                 throw new BoardException(acknowledged
                     ? $"{_where}: the board did not acknowledge «{what}» in {timeout.TotalMilliseconds:0} ms.{SilenceHint}"
-                    : $"{_where}: the board did not answer «{what}» in {timeout.TotalMilliseconds:0} ms.{SilenceHint}");
+                    : $"{_where}: the board did not answer «{what}» in {timeout.TotalMilliseconds:0} ms.{SilenceHint}") { NoAnswer = true };
             }
             var answer = await tcs.Task.ConfigureAwait(false);
             if (answer.Type == MessageType.Ack && Messages.ParseAck(answer).Status is var status && status != AckStatus.Ok)

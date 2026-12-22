@@ -68,8 +68,10 @@ typedef enum kvfpga_status {
                                    not (field KIND) */
   KVFPGA_E_RECORD_VERSION = 23, /* the recording is version (got); this core replays (expected) */
   KVFPGA_E_RECORD_KBIT = 24,    /* made with the .kbit of CRC32 (expected); the one given is (got) */
-  KVFPGA_E_DIVERGED = 25        /* the replay differs from the recording: `op` is KVFPGA_DIVERGED_* (kvfpga_record.h),
+  KVFPGA_E_DIVERGED = 25,       /* the replay differs from the recording: `op` is KVFPGA_DIVERGED_* (kvfpga_record.h),
                                    `index` the block, expected/got as it says */
+  KVFPGA_E_RECORD_READ = 26     /* a recording read from byte (got), outside what the recorder holds: from (expected)
+                                   to (index); low 32 bits of each */
 } kvfpga_status;
 
 /* Sections an error points into (kvfpga_error.kind). */

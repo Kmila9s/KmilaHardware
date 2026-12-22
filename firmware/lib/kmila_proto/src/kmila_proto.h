@@ -101,6 +101,7 @@ enum FpgaProblem : uint8_t {
 };
 constexpr size_t kFpgaRunBody = 10;      // mode, clock port, millihertz, cycles
 constexpr size_t kFpgaRunRecordBody = 11;  // revision 5: and «record» (1: record the run)
+constexpr size_t kFpgaRecordReadBody = 8;  // revision 5: FPGA_RECORD_READ, the byte of the stream to read from (u64)
 constexpr size_t kFpgaRecordHeader = 13;   // FPGA_RECORD_REPLY: state, cycles (u64), bytes still waiting (u32)
 // FPGA_RECORD_REPLY's state: the values of kvfpga_record.h (KVFPGA_RECORDING...), and 0 when the run did not record.
 enum FpgaRecordState : uint8_t { kRecordNone = 0, kRecordOn = 1, kRecordEnded = 2, kRecordFull = 3 };

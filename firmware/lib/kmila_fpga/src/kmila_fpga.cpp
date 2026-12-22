@@ -275,15 +275,21 @@ kvfpga_record_info board_record_info(uint32_t kbit_crc, const FpgaRun& run, uint
   return info;
 }
 
-size_t record_reply(kvfpga_recorder* r, uint8_t* out) {
+AckStatus record_reply(kvfpga_recorder* r, uint64_t from, uint8_t* out, size_t& length, kvfpga_error* e) {
   uint64_t cycles = 0;
-  const uint32_t state = r ? kvfpga_recorder_state(r, &cycles) : uint32_t(kRecordNone);
-  const uint32_t n = r ? kvfpga_recorder_read(r, out + kFpgaRecordHeader, uint32_t(kMaxBody - kFpgaRecordHeader)) : 0;
+  uint32_t state = kRecordNone, n = 0, held = 0;
+  if (r) {
+    if (kvfpga_recorder_read(r, from, out + kFpgaRecordHeader, uint32_t(kMaxBody - kFpgaRecordHeader), &n, e) != KVFPGA_OK)
+      return kBadArgument;
+    state = kvfpga_recorder_state(r, &cycles);
+    held = kvfpga_recorder_pending(r);
+  }
   out[0] = uint8_t(state);
   put_u32(out + 1, uint32_t(cycles));
   put_u32(out + 5, uint32_t(cycles >> 32));
-  put_u32(out + 9, r ? kvfpga_recorder_pending(r) : 0);
-  return kFpgaRecordHeader + n;
+  put_u32(out + 9, held - n);
+  length = kFpgaRecordHeader + n;
+  return kOk;
 }
 
 AckStatus watch_reply(const kvfpga* f, uint64_t cycles, const FpgaPin* pins, size_t pin_count, PinIo& io,

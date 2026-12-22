@@ -138,7 +138,16 @@ public static partial class Messages
     public static Frame FpgaRun(byte seq, FpgaRunSettings run, bool record) =>
         new(MessageType.FpgaRun, seq, [.. RunBytes(run), record ? (byte)1 : (byte)0]);
 
-    public static Frame FpgaRecordRead(byte seq) => new(MessageType.FpgaRecordRead, seq, []);
+    /// <summary>
+    /// FPGA_RECORD_READ (revision 5): the recording's stream from byte <paramref name="from"/>, the count of bytes the PC
+    /// holds; the board releases those before it and keeps these until the next read, so a reply lost is read again.
+    /// </summary>
+    public static Frame FpgaRecordRead(byte seq, ulong from)
+    {
+        var body = new byte[8];
+        BinaryPrimitives.WriteUInt64LittleEndian(body, from);
+        return new(MessageType.FpgaRecordRead, seq, body);
+    }
 
     public const int FpgaRecordHeader = 13;
 

@@ -87,9 +87,13 @@ KVFPGA_API const kvfpga_block_io* kvfpga_recorder_io(kvfpga_recorder* r, const k
 /* The run ended at its last step: the last check and the end are written. */
 KVFPGA_API void kvfpga_recorder_end(kvfpga_recorder* r);
 
-/* Takes up to `capacity` bytes of the stream that were not read yet: their count. */
-KVFPGA_API uint32_t kvfpga_recorder_read(kvfpga_recorder* r, uint8_t* out, uint32_t capacity);
-/* Bytes waiting to be read. */
+/* The stream from byte `from` (counted from the recording's first byte, as the reader received it): the bytes before it
+ * are released, and up to `capacity` bytes from it go to `out` (*length) and stay held until a later read releases them,
+ * so a reader that loses them reads again from the same byte (docs/GRABACION.md). KVFPGA_OK, or KVFPGA_E_RECORD_READ
+ * when `from` is before what was released or past what was written. */
+KVFPGA_API int32_t kvfpga_recorder_read(kvfpga_recorder* r, uint64_t from, uint8_t* out, uint32_t capacity, uint32_t* length,
+                                        kvfpga_error* error);
+/* Bytes written and not yet released (those a read from the last byte released gives). */
 KVFPGA_API uint32_t kvfpga_recorder_pending(const kvfpga_recorder* r);
 /* KVFPGA_RECORDING, KVFPGA_RECORD_ENDED or KVFPGA_RECORD_FULL; `cycles`: the cycles recorded (full: the last one it holds whole). */
 KVFPGA_API uint32_t kvfpga_recorder_state(const kvfpga_recorder* r, uint64_t* cycles);

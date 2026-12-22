@@ -260,7 +260,10 @@ std::vector<uint32_t> all_ports(const kvfpga* f) {
 // The stream of `r`'s recording, read in chunks as FPGA_RECORD_READ reads it.
 void drain(FpgaRunner& r, std::vector<uint8_t>& stream) {
   uint8_t chunk[237];
-  while (uint32_t n = kvfpga_recorder_read(r.recorder(), chunk, sizeof chunk)) stream.insert(stream.end(), chunk, chunk + n);
+  uint32_t n = 0;
+  kvfpga_error e = {};
+  while (kvfpga_recorder_read(r.recorder(), stream.size(), chunk, sizeof chunk, &n, &e) == KVFPGA_OK && n)
+    stream.insert(stream.end(), chunk, chunk + n);
 }
 
 // The run recorded, ended and drained: replayed on the same design (kvfpga_replay resets it), it ends with every port
@@ -353,8 +356,10 @@ void test_runner_records_pins_and_a_reset_between_edges() {
 // recording (the counter's .kbit taken as CRC32 0xDEADBEEF, the timer at 2 Hz, a check every 1024 cycles, firmware 0.7.0).
 void test_record_reply_bodies_are_the_vectors() {
   uint8_t body[kMaxBody];
+  size_t n = 0;
+  kvfpga_error e = {};
   const conformance::Vector& none = conformance::find("fpga_record_reply_none");
-  size_t n = record_reply(nullptr, body);
+  TEST_ASSERT_EQUAL_MESSAGE(kOk, record_reply(nullptr, 0, body, n, &e), "no recording: answered");
   TEST_ASSERT_EQUAL_MESSAGE(none.payload_len - 2, n, "fpga_record_reply_none: its length");
   TEST_ASSERT_EQUAL_HEX8_ARRAY_MESSAGE(none.payload + 2, body, n, "fpga_record_reply_none: no recording");
 
@@ -363,13 +368,22 @@ void test_record_reply_bodies_are_the_vectors() {
   const FpgaRun run = FpgaRun::read(conformance::find("fpga_run_timer_2hz_port0").payload + 2);
   const kvfpga_record_info info = board_record_info(0xDEADBEEF, run, 1024, 0, 7, 0);
   std::vector<uint64_t> record_arena(kvfpga_recorder_measure(f, 1024) / 8 + 1);
-  kvfpga_error e = {};
   kvfpga_recorder* r = kvfpga_recorder_open(f, record_arena.data(), uint32_t(record_arena.size() * 8), 1024, &info, &e);
   TEST_ASSERT_NOT_NULL_MESSAGE(r, "the recorder opens on counter8");
   const conformance::Vector& first = conformance::find("fpga_record_reply_first_record");
-  n = record_reply(r, body);
+  TEST_ASSERT_EQUAL_MESSAGE(kOk, record_reply(r, 0, body, n, &e), "the first read, from byte 0");
   TEST_ASSERT_EQUAL_MESSAGE(first.payload_len - 2, n, "fpga_record_reply_first_record: its length");
   TEST_ASSERT_EQUAL_HEX8_ARRAY_MESSAGE(first.payload + 2, body, n, "fpga_record_reply_first_record: the first record");
+  // A reply the PC lost: read again from byte 0, the same bytes come; past what was written, refused with its range.
+  uint8_t again[kMaxBody];
+  size_t m = 0;
+  TEST_ASSERT_EQUAL_MESSAGE(kOk, record_reply(r, 0, again, m, &e), "a second read from byte 0");
+  TEST_ASSERT_EQUAL_HEX8_ARRAY_MESSAGE(body, again, n, "a read again from the same byte gives the same reply");
+  TEST_ASSERT_EQUAL_MESSAGE(n, m, "and the same length");
+  TEST_ASSERT_EQUAL_MESSAGE(kBadArgument, record_reply(r, 1000, again, m, &e), "a read past what was written is refused");
+  char why[200];
+  kvfpga_describe(&e, why, sizeof why);
+  TEST_ASSERT_NOT_NULL_MESSAGE(strstr(why, "read from byte 1000"), why);
   const FpgaRun recorded = FpgaRun::read(conformance::find("fpga_run_recorded_timer_2hz").payload + 2);
   TEST_ASSERT_EQUAL_MESSAGE(kFpgaRunRecordBody, conformance::find("fpga_run_recorded_timer_2hz").payload_len - 2,
                             "fpga_run_recorded_timer_2hz: FPGA_RUN's 10 bytes and «record»");

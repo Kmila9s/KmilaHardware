@@ -172,7 +172,8 @@ struct kvfpga_recorder {
   kvfpga_block_io io;     // what kvfpga_recorder_io gives: these functions, with the recorder as user
   kvfpga_block_io inner;  // the host's
   uint8_t* ring;
-  uint32_t size, head, used;  // read position and bytes waiting
+  uint32_t size, head, used;  // first byte held and bytes held (sent to the reader or not)
+  uint64_t released;          // bytes of the stream the reader confirmed (kvfpga_recorder_read's `from`)
   uint32_t blocks;
   uint32_t* status;  // the last status answered, per block
   uint8_t* busy;     // the last send of the block was refused: the next one offers the same packet
@@ -386,18 +387,23 @@ void kvfpga_recorder_end(kvfpga_recorder* r) {
   if (write(r, b, nullptr, 0)) r->state = KVFPGA_RECORD_ENDED;
 }
 
-uint32_t kvfpga_recorder_read(kvfpga_recorder* r, uint8_t* out, uint32_t capacity) {
-  uint32_t n = 0;
-  while (n < capacity && r->used) {
-    uint32_t chunk = r->size - r->head;
-    if (chunk > r->used) chunk = r->used;
-    if (chunk > capacity - n) chunk = capacity - n;
-    memcpy(out + n, r->ring + r->head, chunk);
-    n += chunk;
-    r->head = (r->head + chunk) % r->size;
-    r->used -= chunk;
-  }
-  return n;
+int32_t kvfpga_recorder_read(kvfpga_recorder* r, uint64_t from, uint8_t* out, uint32_t capacity, uint32_t* length,
+                             kvfpga_error* error) {
+  *length = 0;
+  const uint64_t end = r->released + r->used;
+  if (from < r->released || from > end)
+    return fail(error, KVFPGA_E_RECORD_READ, KVFPGA_KIND_NONE, (uint32_t)end, KVFPGA_FIELD_NONE, 0, (uint32_t)r->released,
+                (uint32_t)from);
+  const uint32_t drop = (uint32_t)(from - r->released);  // received by the reader: their room is free again
+  r->head = (r->head + drop) % r->size;
+  r->used -= drop;
+  r->released = from;
+  const uint32_t n = r->used < capacity ? r->used : capacity;
+  const uint32_t first = r->size - r->head < n ? r->size - r->head : n;
+  memcpy(out, r->ring + r->head, first);
+  memcpy(out + first, r->ring, n - first);
+  *length = n;
+  return KVFPGA_OK;
 }
 
 uint32_t kvfpga_recorder_pending(const kvfpga_recorder* r) { return r->used; }

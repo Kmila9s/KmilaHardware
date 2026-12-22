@@ -23,6 +23,7 @@ public sealed class FpgaRecorder : IDisposable
     private readonly NativeFpga _fpga;
     private readonly IntPtr _arena, _handle;
     private readonly byte[] _chunk = new byte[4096];
+    private ulong _drained;  // the stream's bytes handed out: the next read starts there and releases them
     private bool _disposed;
 
     /// <param name="fpga">The design, opened and with its blocks already opened (if it has any).</param>
@@ -72,13 +73,16 @@ public sealed class FpgaRecorder : IDisposable
     public int Drain(Action<ReadOnlySpan<byte>> take)
     {
         int total = 0;
-        uint n;
-        while ((n = NativeFpga.Native.kvfpga_recorder_read(Live(), _chunk, (uint)_chunk.Length)) > 0)
+        while (true)
         {
+            var error = default(NativeFpga.Native.Error);
+            NativeFpga.Check(NativeFpga.Native.kvfpga_recorder_read(Live(), _drained, _chunk, (uint)_chunk.Length, out uint n, ref error),
+                error, $"{_fpga.Origin}, its recorder");
+            if (n == 0) return total;
             take(_chunk.AsSpan(0, (int)n));
+            _drained += n;
             total += (int)n;
         }
-        return total;
     }
 
     // The recorder's io around the blocks' own (kvfpga_recorder_io copies it).

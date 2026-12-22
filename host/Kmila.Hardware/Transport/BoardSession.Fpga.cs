@@ -60,12 +60,15 @@ public sealed partial class BoardSession
         return FpgaCommandAsync(Messages.FpgaRun(NextSeq(), run, record: true), timeout, $"run its FPGA recording it ({run.Mode})", ct);
     }
 
-    /// <summary>The next bytes of the recording of the last run, with its state (they leave the board's buffer).</summary>
-    public async Task<FpgaRecordReply> FpgaRecordReadAsync(TimeSpan timeout, CancellationToken ct = default)
+    /// <summary>
+    /// The recording of the last run from byte <paramref name="from"/> of its stream, with its state: the board releases
+    /// the bytes before it and keeps these until the next read (<see cref="FpgaRecordingReader"/> reads it all).
+    /// </summary>
+    public async Task<FpgaRecordReply> FpgaRecordReadAsync(ulong from, TimeSpan timeout, CancellationToken ct = default)
     {
         RequireRecording();
-        return Messages.ParseFpgaRecordReply(await RequestAsync(Messages.FpgaRecordRead(NextSeq()), timeout,
-            "send the next bytes of its recording", ct).ConfigureAwait(false));
+        return Messages.ParseFpgaRecordReply(await RequestAsync(Messages.FpgaRecordRead(NextSeq(), from), timeout,
+            $"send its recording from byte {from}", ct).ConfigureAwait(false));
     }
 
     /// <summary>Stops the FPGA; its pins go back to input, its values stay for <see cref="FpgaWatchAsync"/>.</summary>

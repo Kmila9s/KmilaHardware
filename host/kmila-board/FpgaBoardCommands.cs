@@ -90,8 +90,20 @@ internal static class FpgaBoardCommands
         string output = o.Require("--out");
         int every = o.Int("--every") ?? 50;
         var run = await SettingsAsync(session, o, timeout, ct);
+        // Frames the PC sets aside (damaged on the link, or late): the reader asks those bytes again; counted, and each one
+        // said with KMILA_BOARD_TRACE=1.
+        int setAside = 0;
+        bool trace = Environment.GetEnvironmentVariable("KMILA_BOARD_TRACE") == "1";
+        session.Dropped += why =>
+        {
+            Interlocked.Increment(ref setAside);
+            if (trace) Console.Error.WriteLine($"aviso: {why}");
+        };
+        var reader = new FpgaRecordingReader(session, timeout);
         using var file = new KrecFile.Writer(output);
+        var took = System.Diagnostics.Stopwatch.StartNew();
         await session.FpgaRunRecordedAsync(run, timeout, ct);
+        if (trace) Console.Error.WriteLine($"traza: FPGA_RUN con grabación respondida en {took.ElapsedMilliseconds} ms");
         Console.WriteLine($"la FPGA de la placa corre grabando: {Describe(run)}. Ctrl-C la detiene y baja lo que falte.");
         bool stopped = false;
         FpgaRecordReply reply;
@@ -103,7 +115,10 @@ internal static class FpgaBoardCommands
                 await session.FpgaStopAsync(timeout, CancellationToken.None);
                 stopped = true;
             }
-            reply = await session.FpgaRecordReadAsync(timeout, CancellationToken.None);
+            took.Restart();
+            reply = await reader.NextAsync(CancellationToken.None);
+            if (trace && took.ElapsedMilliseconds > 200)
+                Console.Error.WriteLine($"traza: la lectura hasta el byte {reader.Received} tardó {took.ElapsedMilliseconds} ms");
             file.Append(reply.Data);
             if (reply.Pending > 0) continue;
             if (reply.State is FpgaRecordState.Ended or FpgaRecordState.Full or FpgaRecordState.None) break;
@@ -124,6 +139,9 @@ internal static class FpgaBoardCommands
             _ => "la placa ya no tiene la grabación (otra orden cerró el diseño mientras se bajaba): el archivo tiene lo bajado hasta ahí",
         };
         Console.WriteLine($"{output}: {file.Bytes} bytes; {end}. kmila-board fpga replay --kbit {o.Get("--kbit")} --rec {output} la reproduce.");
+        if (reader.Retries > 0 || setAside > 0)
+            Console.WriteLine($"enlace: {setAside} tramas de la placa llegaron dañadas o tarde y {reader.Retries} lecturas se pidieron de nuevo; " +
+                              "la grabación está completa (cada lectura pide desde el último byte recibido).");
         return reply.State == FpgaRecordState.None ? 1 : 0;
     }
 

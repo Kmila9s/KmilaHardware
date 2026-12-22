@@ -918,7 +918,10 @@ struct Recorded {
   }
   void take() {
     uint8_t chunk[97];  // an odd size: records cross chunks
-    while (uint32_t n = kvfpga_recorder_read(r, chunk, sizeof chunk)) stream.insert(stream.end(), chunk, chunk + n);
+    uint32_t n = 0;
+    kvfpga_error e = {};
+    while (kvfpga_recorder_read(r, stream.size(), chunk, sizeof chunk, &n, &e) == KVFPGA_OK && n)
+      stream.insert(stream.end(), chunk, chunk + n);
   }
   void power_up() {
     kvfpga_recorder_step(r, KVFPGA_STEP_POWER_UP);

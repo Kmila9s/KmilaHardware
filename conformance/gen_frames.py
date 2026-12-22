@@ -212,7 +212,8 @@ CASES += [
     ("ack_fpga_storage", bytes([0x82, 0x39, 0x18, 23])),
     # Revision 5 (firmware 0.7.0, HW-E7): a run recorded and its stream read (docs/GRABACION.md).
     ("fpga_run_recorded_timer_2hz", bytes([0x19, 0x3A]) + RUN_TIMER_2HZ + bytes([1])),
-    ("fpga_record_read", bytes([0x1F, 0x3B])),
+    ("fpga_record_read", bytes([0x1F, 0x3B]) + u64(0)),
+    ("fpga_record_read_from_237", bytes([0x1F, 0x3E]) + u64(237)),
     ("fpga_record_reply_first_record", bytes([0x8E, 0x3B, 1]) + u64(0) + u32(0)
      + bytes([1]) + b"KREC" + bytes([1]) + u32(0xDEADBEEF) + bytes([1, 0x80, 0x08, 13]) + RUN_TIMER_2HZ + bytes([0, 7, 0])),
     ("fpga_record_reply_none", bytes([0x8E, 0x3C, 0]) + u64(0) + u32(0)),

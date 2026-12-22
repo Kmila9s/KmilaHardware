@@ -28,7 +28,8 @@ public class FpgaRecordingTests
     public void Revision_5_orders_are_the_reference_bytes()
     {
         SameAs("fpga_run_recorded_timer_2hz", Messages.FpgaRun(0x3A, Timer2Hz, record: true));
-        SameAs("fpga_record_read", Messages.FpgaRecordRead(0x3B));
+        SameAs("fpga_record_read", Messages.FpgaRecordRead(0x3B, 0));
+        SameAs("fpga_record_read_from_237", Messages.FpgaRecordRead(0x3E, 237));
         Assert.True(Messages.FpgaRun(0x2A, Timer2Hz, record: false).Body.AsSpan(0, 10).SequenceEqual(V("fpga_run_timer_2hz_port0").Payload.AsSpan(2)),
             "FPGA_RUN with «record» 0 carries revision 3's 10 bytes first.");
     }
@@ -85,7 +86,7 @@ public class FpgaRecordingTests
             Assert.True(board.Fpga!.LastRun is { Length: 11 } run && run[10] == 1,
                 $"FPGA_RUN with «record» is 11 bytes ending in 1; the board got {Convert.ToHexString(board.Fpga.LastRun ?? [])}.");
             board.Fpga.RecordReplies.Enqueue(V("fpga_record_reply_full").Payload[2..]);
-            var reply = await session.FpgaRecordReadAsync(Timeout);
+            var reply = await session.FpgaRecordReadAsync(0, Timeout);
             Assert.True(reply is { State: FpgaRecordState.Full, Cycles: 123_456 },
                 $"FPGA_RECORD_READ reaches its reply; got {reply.State} at {reply.Cycles}.");
         }
