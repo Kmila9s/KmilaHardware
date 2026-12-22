@@ -11,6 +11,7 @@
 #include "kmila_pins.h"
 #include "kmila_proto.h"
 #include "kvfpga.h"
+#include "kvfpga_blocks.h"
 
 namespace kmila {
 
@@ -134,6 +135,12 @@ class FpgaRunner {
   // The inputs read; when one changed, the design settled and the outputs written. In the free mode each change counts
   // as a cycle (FPGA_STATUS_REPLY's cycles).
   int32_t poll(PinIo& io, uint32_t now_us, kvfpga_error* error);
+  // The design's board blocks (HW-E6, kvfpga_blocks.h), run at each rising edge with `io`: sampled before it, their
+  // edge after the design's, then settled again (D-HW31). Null: none. Set before start(); `io` must outlive the run.
+  void set_blocks(kvfpga_blocks* blocks, const kvfpga_block_io* io) {
+    blocks_ = blocks;
+    block_io_ = io;
+  }
   // The cycles of the last run (FPGA_STATUS_REPLY's and FPGA_WATCH's); 0 before any run of the open design.
   uint64_t cycles() const { return cycles_; }
   // The design closed: no run of it to count.
@@ -156,6 +163,8 @@ class FpgaRunner {
   uint8_t slot_of(const FpgaPin& pin, PortWords* ports, size_t& used);
 
   kvfpga* f_ = nullptr;
+  kvfpga_blocks* blocks_ = nullptr;
+  const kvfpga_block_io* block_io_ = nullptr;
   const FpgaPin* pins_ = nullptr;
   size_t count_ = 0;
   FpgaRun run_;

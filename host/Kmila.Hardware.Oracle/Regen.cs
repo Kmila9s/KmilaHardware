@@ -152,7 +152,7 @@ public static class Regen
     }
 
     /// <summary>Writes <paramref name="text"/> gzipped, unless the file already holds it (gzip's bytes vary between zlib builds).</summary>
-    private static void WriteGz(string path, string text)
+    public static void WriteGz(string path, string text)
     {
         if (ReadGz(path) == text) return;
         using var file = File.Create(path);
@@ -160,5 +160,5 @@ public static class Regen
         gz.Write(Encoding.UTF8.GetBytes(text));
     }
 
-    private static string? ReadGz(string path) => File.Exists(path) ? FpgaFiles.ReadText(path) : null;
+    public static string? ReadGz(string path) => File.Exists(path) ? FpgaFiles.ReadText(path) : null;
 }

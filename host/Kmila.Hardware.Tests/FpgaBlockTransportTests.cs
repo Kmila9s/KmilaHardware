@@ -112,6 +112,24 @@ public class FpgaBlockTransportTests
         Assert.True(done && !ok, $"after the acknowledgement's time, tx_done 1 and tx_ok 0; got done {done}, ok {ok}.");
     }
 
+    [Theory]
+    [InlineData("uart_probe", "u_uart")]
+    [InlineData("uart_probe_fast", "probe.u_uart")]
+    public void The_uart_probe_hears_its_thousand_bytes_in_order_on_a_loop(string probe, string block)
+    {
+        // conformance/kvfpga/blocks: GHDL + yosys's netlist of the design the board's test runs (tools/oracle.sh blocks).
+        string path = Path.Combine(AppContext.BaseDirectory, "conformance", "kvfpga", "blocks", probe + ".json.gz");
+        using var fpga = NativeFpga.Open(BitstreamCompiler.Compile(new YosysJsonSource(FpgaFiles.ReadText(path), path).Read(probe))
+            .Bitstream.ToBytes(), probe + ".kbit");
+        using var blocks = new NativeBlocks(fpga, new Dictionary<string, IBlockTransport> { [block] = new LoopTransport() });
+        fpga.Set(fpga.Port("clk"), [0]);
+        fpga.PowerUp();
+        uint Read(string port) => fpga.Read(fpga.Port(port))[0];
+        Run(() => Read("good") + Read("bad") >= 1000, TimeSpan.FromSeconds(10), (blocks, fpga));
+        Assert.True(Read("sent") == 1000 && Read("good") == 1000 && Read("bad") == 0,
+            $"{probe}: sent {Read("sent")}, good {Read("good")}, bad {Read("bad")}; expected 1000, 1000, 0.");
+    }
+
     [Fact]
     public void A_transport_the_design_has_no_block_for_is_refused_naming_its_blocks()
     {
