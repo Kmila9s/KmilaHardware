@@ -11,7 +11,7 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
-add_library(kvfpga SHARED src/kvfpga.cpp src/kvfpga_blocks.cpp)
+add_library(kvfpga SHARED src/kvfpga.cpp src/kvfpga_blocks.cpp src/kvfpga_record.cpp)
 # The library lands in the build folder itself, also with multi-configuration generators (Visual Studio, Xcode): the
 # MSBuild target of host/Kmila.Hardware copies it from there.
 set_target_properties(kvfpga PROPERTIES

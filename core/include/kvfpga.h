@@ -59,9 +59,17 @@ typedef enum kvfpga_status {
   KVFPGA_E_BLOCK_PORT = 19,   /* a port with a block's direction (got) that no block lists (kind PORT), or a block that
                                  lists port (got), which is not a block's port or another block's (kind BLOCK) */
   KVFPGA_E_BLOCK_TYPE = 20,   /* block `index` is of a type this core does not run (kvfpga_blocks.h) */
-  KVFPGA_E_BLOCK_SHAPE = 21   /* block `index` of type `op` (kvfpga_block_type): its ports do not match the type's: their
+  KVFPGA_E_BLOCK_SHAPE = 21,  /* block `index` of type `op` (kvfpga_block_type): its ports do not match the type's: their
                                  count (field NONE: expected, got), or its port (got, counted in the block) by name
                                  (field PORT), direction (field DIRECTION) or width (field VECTOR: expected, got) */
+  /* A recording (kvfpga_record.h, docs/GRABACION.md): */
+  KVFPGA_E_RECORD = 22,         /* damaged at byte (got) of (expected): record type `op` unknown, or a record that
+                                   names port (index) that is not an input (field PORT) or block (index) the design has
+                                   not (field KIND) */
+  KVFPGA_E_RECORD_VERSION = 23, /* the recording is version (got); this core replays (expected) */
+  KVFPGA_E_RECORD_KBIT = 24,    /* made with the .kbit of CRC32 (expected); the one given is (got) */
+  KVFPGA_E_DIVERGED = 25        /* the replay differs from the recording: `op` is KVFPGA_DIVERGED_* (kvfpga_record.h),
+                                   `index` the block, expected/got as it says */
 } kvfpga_status;
 
 /* Sections an error points into (kvfpga_error.kind). */
@@ -231,6 +239,9 @@ KVFPGA_API uint64_t kvfpga_edges(const kvfpga* f);
 
 /* CRC32 (IEEE 802.3, as zlib) of `length` bytes: the .kbit header's checksum, for whoever writes one. */
 KVFPGA_API uint32_t kvfpga_crc32(const uint8_t* data, uint32_t length);
+/* The CRC32 of what `crc` covers followed by `length` bytes: kvfpga_crc32_update(kvfpga_crc32(a), b) is the CRC32 of a
+ * then b, and kvfpga_crc32_update(0, ...) is kvfpga_crc32 (zlib's crc32()). */
+KVFPGA_API uint32_t kvfpga_crc32_update(uint32_t crc, const uint8_t* data, uint32_t length);
 
 /* The error as a sentence in English (like the host's messages), NUL-terminated within `size`; returns the length it
  * needs (as snprintf). */
