@@ -270,7 +270,8 @@ public partial class Esp32FpgaHardwareTests
         {
             await session.FpgaLoadAsync(File.ReadAllBytes(design.Kbit), null, WifiBench.Step);
             await session.FpgaRunAsync(new FpgaRunSettings(FpgaRunMode.Fastest, design.Clock, 0, 0), WifiBench.Step);
-            var address = await NetworkAddressAsync(session, board.Link.Where);
+            // The address this session reached the board at (WIFI_STATUS only travels over USB, PROTOCOLO.md «Seguridad»).
+            var address = await bench.ResolveAsync();
             var result = await UdpEchoAsync(address, 4210, 200);
             output.WriteLine($"udp_echo over Wi-Fi at {address}:4210: {result}");
             Assert.True(result.Exact == 200, $"udp_echo, loaded over Wi-Fi ({board.Link.Where}), must send back every datagram: {result}.");
