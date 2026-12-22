@@ -56,7 +56,7 @@ public static class BoardLink
         var pins = (HardBlocks.Find(block.Type)?.Pins ?? []).Select(role =>
         {
             string name = given!.First(kv => string.Equals(kv.Key, role.Role, StringComparison.OrdinalIgnoreCase)).Value;
-            var flags = new FpgaPin(0, 0, 0, board.Part(name) is { ActiveLow: true }).Flags;
+            var flags = new FpgaPin(0, 0, 0, board.Part(name) is { ActiveLow: true }).Flags | (role.Output ? 0u : FpgaBlockParam.PinInput);
             return FpgaBlockParam.OfPin(role.Role, board.Pin(name)!.Number, flags);
         });
         return block with { Params = [.. block.Params.Where(p => p.Kind != FpgaParamKind.Pin), .. pins] };

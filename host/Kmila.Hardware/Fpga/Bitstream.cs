@@ -67,6 +67,9 @@ public sealed record FpgaBlockParam(string Name, FpgaParamKind Kind, long Number
 
     public static FpgaBlockParam Of(string name, string text) => new(name, FpgaParamKind.Text, Text: text);
 
+    /// <summary>A pin parameter's flag beyond FpgaPin's: the block reads the pin (UART rx); without it, it drives it.</summary>
+    public const uint PinInput = 8;
+
     public static FpgaBlockParam OfPin(string name, int gpio, uint flags) => new(name, FpgaParamKind.Pin, Gpio: gpio, PinFlags: flags);
 
     public override string ToString() => Kind switch

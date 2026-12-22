@@ -173,7 +173,8 @@ La imagen se lee en su lugar: debe estar alineada a 4 bytes, y el arena que da q
   (`kmila_pwm`, `kmila_uart`, `kmila_udp`, `kmila_espnow`, `kmila_ble`; `docs/BLOQUES.md`). Sin bloques, escribe el
   formato 1.
 - **El núcleo lee los dos.** Un firmware anterior a 0.6.0 rechaza el formato 2 con el error `VERSION`, que dice qué
-  hacer.
+  hacer; el firmware 0.6.0 corre los bloques con sus drivers (`firmware/src/blocks.cpp`) y solo con reloj (problema 15
+  en modo libre).
 - **Encabezado de 72 bytes:** los 64 del formato 1 (versión 2) y una extensión de 8:
 
 | Offset | Tamaño | Campo |
@@ -191,7 +192,9 @@ La imagen se lee en su lugar: debe estar alineada a 4 bytes, y el arena que da q
 - **Clase de un parámetro:**
   - 0, número: `a | b << 32`, con signo;
   - 1, texto: `a` y `b` son su desplazamiento y largo en Nombres;
-  - 2, pin: `a` es el GPIO, `b` sus banderas, como en Pines.
+  - 2, pin: `a` es el GPIO, `b` sus banderas, como en Pines, más el bit 3 (`KVFPGA_PIN_INPUT`): el bloque lee el pin
+    (el `rx` de la UART); sin él, lo maneja. El firmware revisa cada pin en su papel (problema 16) y deja pasar los dos
+    pines de un mismo bloque en un GPIO (la UART en bucle).
 - **El compilador agrega un parámetro `clk` a cada bloque:** el número del puerto de reloj del diseño (D-HW31).
 - **Puertos de un bloque:** son puertos de la sección Puertos con dirección 3 o 4, consecutivos, y cada uno pertenece a
   un solo bloque. Su nombre es `instancia.puerto`.

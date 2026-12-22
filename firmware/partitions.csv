@@ -1,0 +1,9 @@
+# Kmila's partition table (D-HW33, firmware 0.6.0): app0 takes app1's room (2.5 MB, for the board's blocks with BLE).
+# nvs (the paired PCs, the Wi-Fi), otadata, spiffs (the stored .kbit, LittleFS) and coredump stay where Arduino's
+# default.csv put them, so flashing this firmware over 0.5.0 keeps all of them. No OTA: there is no second app slot.
+# Name,   Type, SubType, Offset,  Size, Flags
+nvs,      data, nvs,     0x9000,  0x5000,
+otadata,  data, ota,     0xe000,  0x2000,
+app0,     app,  ota_0,   0x10000, 0x280000,
+spiffs,   data, spiffs,  0x290000,0x160000,
+coredump, data, coredump,0x3F0000,0x10000,

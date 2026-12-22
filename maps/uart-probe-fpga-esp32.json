@@ -1,0 +1,6 @@
+{
+  "board": "esp32-devkitc",
+  "bindings": [],
+  "clock": { "port": "clk", "source": "timer", "hz": 1000 },
+  "blocks": { "u_uart": { "tx": "GPIO4", "rx": "GPIO4" } }
+}

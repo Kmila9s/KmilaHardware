@@ -57,17 +57,33 @@ public class FpgaBoardLinkTests
     [Theory]
     [InlineData("counter8-esp32.kbit", "003-counter-8bit", "counter", "counter8-fpga-esp32.json")]
     [InlineData("lfsr8-esp32.kbit", "139-lfsr-through-fn", "lfsr_fn", "lfsr8-fpga-esp32.json")]
-    public void The_board_kbits_the_board_tests_run_are_current(string kbit, string bench, string top, string map)
+    public void The_board_kbits_the_board_tests_run_are_current(string kbit, string bench, string top, string map) =>
+        AssertBoardKbitCurrent(kbit, $"bench/{bench}.json.gz", top, map);
+
+    // The designs with the board's blocks (conformance/kvfpga/blocks, HW-E6): the board's tests run their .kbit files
+    // (firmware/test/test_fpga, Esp32BlocksHardwareTests).
+    [Theory]
+    [InlineData("uart_probe", "uart-probe-fpga-esp32.json")]
+    [InlineData("uart_probe_fast", "uart-probe-fast-fpga-esp32.json")]
+    [InlineData("pwm_probe", "pwm-probe-fpga-esp32.json")]
+    [InlineData("espnow_probe", "espnow-probe-fpga-esp32.json")]
+    [InlineData("espnow_probe_nobody", "espnow-probe-fpga-esp32.json")]
+    [InlineData("udp_echo", "net-echo-fpga-esp32.json")]
+    [InlineData("ble_echo", "net-echo-fpga-esp32.json")]
+    public void The_board_kbits_with_blocks_are_current(string top, string map) =>
+        AssertBoardKbitCurrent($"{top}-esp32.kbit", $"blocks/{top}.json.gz", top, map);
+
+    private static void AssertBoardKbitCurrent(string kbit, string netlistUnderKvfpga, string top, string map)
     {
         string committed = Path.Combine(Dir("conformance"), "kvfpga", "board", kbit);
-        string netlist = Path.Combine(Dir("conformance"), "kvfpga", "bench", bench + ".json.gz");
+        string netlist = Path.Combine(Dir("conformance"), "kvfpga", netlistUnderKvfpga);
         var b = BitstreamCompiler.Compile(new YosysJsonSource(FpgaFiles.ReadText(netlist), netlist).Read(top)).Bitstream;
         var problems = BoardLink.Apply(b, PinMap.Load(Path.Combine(Dir("maps"), map)), Esp32);
         byte[] now = b.ToBytes();
         Assert.True(problems.Count == 0 && File.Exists(committed) && File.ReadAllBytes(committed).AsSpan().SequenceEqual(now),
             $"conformance/kvfpga/board/{kbit} is not what the compiler makes now ({now.Length} bytes; problems: " +
-            $"{string.Join(" | ", problems)}). Rebuild it with 'kmila-board fpga build --netlist conformance/kvfpga/bench/" +
-            $"{bench}.json.gz --top {top} --map maps/{map} --out conformance/kvfpga/board/{kbit}', then run the firmware's " +
+            $"{string.Join(" | ", problems)}). Rebuild it with 'kmila-board fpga build --netlist conformance/kvfpga/" +
+            $"{netlistUnderKvfpga} --top {top} --map maps/{map} --out conformance/kvfpga/board/{kbit}', then run the firmware's " +
             "test_fpga and the board's tests.");
     }
 

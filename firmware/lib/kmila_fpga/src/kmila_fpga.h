@@ -23,10 +23,14 @@ inline AckStatus fpga_ack_for(uint8_t problem) {
     case kProblemRamFull: return kBitstreamTooBig;
     case kProblemFlash: return kFpgaStorage;
     case kProblemNothingStored: return kFpgaEmpty;
-    case kProblemPinNotAllowed: return kPinNotAllowed;
-    case kProblemPinInUse: return kPinInUse;
+    case kProblemPinNotAllowed:
+    case kProblemBlockPin: return kPinNotAllowed;
+    case kProblemPinInUse:
+    case kProblemBlockPinInUse: return kPinInUse;
     case kProblemClockPort:
-    case kProblemWatchTooLong: return kBadArgument;
+    case kProblemWatchTooLong:
+    case kProblemBlocksNeedClock: return kBadArgument;
+    case kProblemBlockStart: return kNotSupported;
     default: return kBitstreamBad;  // the load's (1-5) and a run the core stopped (14)
   }
 }
@@ -116,6 +120,20 @@ using FpgaPinAllowed = bool (*)(uint8_t gpio, uint8_t mode);
 // for one the board does not allow in its mode, one GPIO given twice, or more pins than a board has.
 AckStatus plan_pins(const kvfpga* f, FpgaPinAllowed allowed, FpgaPin* out, size_t& count, FpgaProblemRecord& p);
 
+// One pin of a board block (format 2): its GPIO, whether the block reads it (KVFPGA_PIN_INPUT), and its block.
+struct FpgaBlockPin {
+  uint8_t gpio;
+  bool input;
+  uint32_t block;
+};
+constexpr size_t kFpgaMaxBlockPins = 16;
+
+// The pins of the open design's blocks into out[kFpgaMaxBlockPins]: kOk, or kPinNotAllowed with problem 16 (the block,
+// its GPIO) for one the board does not allow in its role, one a port's pin (`pins`, plan_pins's) or another block has,
+// or more than out holds. A block's own two pins on one GPIO are its loopback (UART tx = rx) and pass.
+AckStatus plan_block_pins(const kvfpga* f, FpgaPinAllowed allowed, const FpgaPin* pins, size_t pin_count,
+                          FpgaBlockPin* out, size_t& count, FpgaProblemRecord& p);
+
 // Runs an open design on the board's pins: each input pin feeds its bit (debounced when debounce_us > 0, as the
 // bridge's debug variant does), each output pin follows its bit and is written only when it changes. Only the pins of
 // the plan are touched. In the clocked modes the clock port is the runner's: one edge at a time (edge()), and poll()
@@ -136,10 +154,14 @@ class FpgaRunner {
   // as a cycle (FPGA_STATUS_REPLY's cycles).
   int32_t poll(PinIo& io, uint32_t now_us, kvfpga_error* error);
   // The design's board blocks (HW-E6, kvfpga_blocks.h), run at each rising edge with `io`: sampled before it, their
-  // edge after the design's, then settled again (D-HW31). Null: none. Set before start(); `io` must outlive the run.
-  void set_blocks(kvfpga_blocks* blocks, const kvfpga_block_io* io) {
-    blocks_ = blocks;
+  // edge after the design's, then settled again (D-HW31). start() opens them in `arena` (kvfpga_blocks_measure bytes)
+  // after the design's reset, so every run starts with them at power-up. A null arena: none. Set before start();
+  // `arena` and `io` outlive the runs.
+  void set_blocks(void* arena, uint32_t arena_bytes, const kvfpga_block_io* io) {
+    block_arena_ = arena;
+    block_arena_bytes_ = arena_bytes;
     block_io_ = io;
+    blocks_ = nullptr;
   }
   // The cycles of the last run (FPGA_STATUS_REPLY's and FPGA_WATCH's); 0 before any run of the open design.
   uint64_t cycles() const { return cycles_; }
@@ -163,6 +185,8 @@ class FpgaRunner {
   uint8_t slot_of(const FpgaPin& pin, PortWords* ports, size_t& used);
 
   kvfpga* f_ = nullptr;
+  void* block_arena_ = nullptr;
+  uint32_t block_arena_bytes_ = 0;
   kvfpga_blocks* blocks_ = nullptr;
   const kvfpga_block_io* block_io_ = nullptr;
   const FpgaPin* pins_ = nullptr;

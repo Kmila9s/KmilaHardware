@@ -151,6 +151,7 @@ typedef struct kvfpga_pin_info {
 #define KVFPGA_PIN_ACTIVE_LOW 1u
 #define KVFPGA_PIN_PULL_UP 2u
 #define KVFPGA_PIN_PULL_DOWN 4u
+#define KVFPGA_PIN_INPUT 8u /* a block's pin parameter (format 2): the block reads it (UART rx); otherwise it drives it */
 
 /* A block of the board (format 2): its type (the library's cell, e.g. "kmila_uart"), its instance name, its ports
  * (`port_count` consecutive ports from `first_port`, each KVFPGA_DIR_FROM_BLOCK or KVFPGA_DIR_TO_BLOCK, in the order the

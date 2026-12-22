@@ -1,0 +1,7 @@
+{
+  "board": "esp32-devkitc",
+  "bindings": [
+    { "port": "go", "pin": "BOOT", "dir": "in", "pull": "up" }
+  ],
+  "clock": { "port": "clk", "source": "timer", "hz": 1000 }
+}

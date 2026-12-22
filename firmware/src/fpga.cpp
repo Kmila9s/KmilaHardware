@@ -47,13 +47,16 @@ uint32_t stored_crc = 0;
 bool autorun_set = false;
 AutorunRecord autorun;
 
-// The open design (in RAM): the image read from the flash, its arena and its pins.
+// The open design (in RAM): the image read from the flash, its arena, its pins, and its blocks' arena and pins.
 uint32_t* image = nullptr;
 void* arena = nullptr;
 uint32_t arena_size = 0;
 kvfpga* design = nullptr;
 FpgaPin pins[kFpgaMaxPins];
 size_t pin_count = 0;
+void* block_arena = nullptr;
+FpgaBlockPin block_pins[kFpgaMaxBlockPins];
+size_t block_pin_count = 0;
 
 FpgaLoader loader;
 File load_file;
@@ -138,11 +141,15 @@ void close_design() {
   design = nullptr;
   if (arena) heap_caps_free(arena);
   if (image) heap_caps_free(image);
+  if (block_arena) heap_caps_free(block_arena);
   arena = nullptr;
   image = nullptr;
+  block_arena = nullptr;
   arena_size = 0;
   pin_count = 0;
+  block_pin_count = 0;
   Locked l;
+  runner.set_blocks(nullptr, 0, nullptr);
   runner.clear();
   last_run = FpgaRun{};
 }
@@ -160,25 +167,30 @@ AckStatus read_image(const char* path, uint32_t size, FpgaProblemRecord& p) {
   return kOk;
 }
 
-// The image read opens with its arena and its pins: kOk, or problem 5 (core), 7 (RAM) or 10 (a pin).
+// The image read opens with its arena, its pins and its blocks: kOk, or problem 5 (core), 7 (RAM), 10 (a pin) or 16
+// (a block's pin).
 AckStatus open_image(uint32_t size, FpgaProblemRecord& p) {
   const uint8_t* bytes = reinterpret_cast<const uint8_t*>(image);
   kvfpga_error e = {};
   uint32_t need = 0;
   if (kvfpga_measure(bytes, size, &need, &e) != KVFPGA_OK) return p.set_core(kProblemCore, e);
-  // Until this firmware drives the board's blocks (HW-E6 E6.5), a format-2 image (with blocks) is refused as a format
-  // it does not run, rather than run with its blocks' ports never fed.
-  const uint16_t format = uint16_t(bytes[4] | bytes[5] << 8);
-  if (format > KVFPGA_FORMAT_VERSION) {
-    e = {KVFPGA_E_VERSION, KVFPGA_KIND_NONE, 0, KVFPGA_FIELD_NONE, 0, KVFPGA_FORMAT_VERSION, format};
-    return p.set_core(kProblemCore, e);
-  }
   arena = heap_caps_aligned_alloc(8, need, MALLOC_CAP_8BIT);
   if (!arena) return p.set(kProblemRamFull, largest_block(), size + need);
   arena_size = need;
   design = kvfpga_open(bytes, size, arena, need, &e);
   if (!design) return p.set_core(kProblemCore, e);
-  return plan_pins(design, pin_allowed, pins, pin_count, p);
+  AckStatus s = plan_pins(design, pin_allowed, pins, pin_count, p);
+  if (s == kOk) s = plan_block_pins(design, pin_allowed, pins, pin_count, block_pins, block_pin_count, p);
+  if (s != kOk || kvfpga_block_count(design) == 0) return s;
+  // The blocks open here once, to check them against their types (problem 5, as the PC does); each run opens them
+  // again at power-up (FpgaRunner::start).
+  const uint32_t block_need = kvfpga_blocks_measure(design);
+  block_arena = heap_caps_aligned_alloc(8, block_need, MALLOC_CAP_8BIT);
+  if (!block_arena) return p.set(kProblemRamFull, largest_block(), size + need + block_need);
+  if (!kvfpga_blocks_open(design, block_arena, block_need, &e)) return p.set_core(kProblemCore, e);
+  Locked l;
+  runner.set_blocks(block_arena, block_need, blocks_io());
+  return kOk;
 }
 
 // The stored .kbit, open: kOk at once when it is, else read and opened (problem 9 when nothing is stored).
@@ -266,6 +278,7 @@ void end_run() {
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE)
       DEBUG_LOG(2, "fpga: gptimer_stop failed (%s); the clock timer may still tick", esp_err_to_name(err));
   }
+  blocks_stop();  // the drivers first: then their pins go back to input
   release_fpga_pins();
   running = false;
 }
@@ -280,7 +293,7 @@ void stop_run() {
 }
 
 // FPGA_RUN (and the autorun): the stored .kbit open, the run checked, its pins taken, the design powered up on them and
-// the task started. kOk, or the status with its problem (7, 9, 10, 11, 12 or 14).
+// the task started. kOk, or the status with its problem (7, 9, 10, 11, 12, 14, 15, 17 or 18).
 AckStatus start_run(const FpgaRun& run, FpgaProblemRecord& p) {
   const AckStatus s = open_for(run, p);
   if (s != kOk) return s;
@@ -288,10 +301,14 @@ AckStatus start_run(const FpgaRun& run, FpgaProblemRecord& p) {
   PinOwners& owners = pin_owners();
   for (size_t i = 0; i < pin_count; i++)
     if (!owners.available(pins[i].gpio, kOwnerFpga)) return p.set(kProblemPinInUse, uint32_t(i), pins[i].gpio);
+  for (size_t i = 0; i < block_pin_count; i++)
+    if (!owners.available(block_pins[i].gpio, kOwnerFpga))
+      return p.set(kProblemBlockPinInUse, block_pins[i].block, block_pins[i].gpio);
   for (size_t i = 0; i < pin_count; i++) {
     owners.claim(pins[i].gpio, kOwnerFpga);
     if (!pins[i].output()) set_input_mode(pins[i].gpio, pins[i].mode);
   }
+  for (size_t i = 0; i < block_pin_count; i++) owners.claim(block_pins[i].gpio, kOwnerFpga);  // their drivers set them
   delayMicroseconds(50);  // let the pulls settle before the first read
   kvfpga_error e = {};
   int32_t started;
@@ -305,10 +322,15 @@ AckStatus start_run(const FpgaRun& run, FpgaProblemRecord& p) {
     release_fpga_pins();
     return p.set_core(kProblemRunFailed, e);
   }
+  if (const AckStatus b = blocks_start(design, p); b != kOk) {
+    release_fpga_pins();
+    return b;
+  }
   for (size_t i = 0; i < pin_count; i++)
     if (pins[i].output()) pinMode(pins[i].gpio, OUTPUT);  // Arduino's OUTPUT keeps the pad readable (input and output)
   if (!task && xTaskCreatePinnedToCore(fpga_task, "kmila-fpga", kTaskStack, nullptr, kTaskPriority, &task, kTaskCore) != pdPASS) {
     task = nullptr;
+    blocks_stop();
     release_fpga_pins();
     return p.set(kProblemRamFull, largest_block(), kTaskStack);
   }

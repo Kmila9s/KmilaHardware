@@ -10,6 +10,7 @@
 
 #include <initializer_list>
 
+#include "kmila_fpga.h"
 #include "kmila_link.h"
 #include "kmila_pins.h"
 #include "kmila_proto.h"
@@ -112,6 +113,13 @@ bool fpga_available();
 bool fpga_running();
 // FPGA_LOAD_BEGIN … FPGA_WATCH.
 void fpga_handle(const Frame& f);
+
+// ---- blocks.cpp ----
+// The drivers of the design's board blocks (HW-E6, docs/BLOQUES.md), as the core's kvfpga_block_io: started for a run
+// (kOk, or problem 17 with the block and its esp_err_t) and stopped when it ends; the FPGA task calls the io.
+const kvfpga_block_io* blocks_io();
+AckStatus blocks_start(const kvfpga* f, FpgaProblemRecord& p);
+void blocks_stop();
 
 // ---- wifi.cpp ----
 void wifi_begin();
