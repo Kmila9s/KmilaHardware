@@ -60,6 +60,8 @@ public enum MessageType : byte
     FpgaErase = 0x1D,
     /// <summary>Revision 3, debug variant: read ports and watches of the running design.</summary>
     FpgaWatch = 0x1E,
+    /// <summary>Revision 5 (firmware 0.7.0): the next bytes of a recorded run's stream (docs/GRABACION.md).</summary>
+    FpgaRecordRead = 0x1F,
     HelloReply = 0x81,
     Ack = 0x82,
     Input = 0x83,
@@ -80,6 +82,8 @@ public enum MessageType : byte
     FpgaStatusReply = 0x8C,
     /// <summary>Revision 3, debug variant: answer to FPGA_WATCH.</summary>
     FpgaWatchReply = 0x8D,
+    /// <summary>Revision 5: answer to FPGA_RECORD_READ.</summary>
+    FpgaRecordReply = 0x8E,
 }
 
 /// <summary>The status a board answers in an <see cref="MessageType.Ack"/> (docs/PROTOCOLO.md, «Estados»).</summary>

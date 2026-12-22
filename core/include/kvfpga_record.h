@@ -37,7 +37,7 @@ extern "C" {
 /* A recorder's state (kvfpga_recorder_state). */
 #define KVFPGA_RECORDING 1u /* still recording */
 #define KVFPGA_RECORD_ENDED 2u /* kvfpga_recorder_end() wrote its end */
-#define KVFPGA_RECORD_FULL 3u  /* its buffer filled at a cycle: nothing after it is recorded; the run goes on */
+#define KVFPGA_RECORD_FULL 3u  /* its buffer filled: it holds whole the cycles up to one, nothing after; the run goes on */
 
 /* How a recording ended (kvfpga_replay_report.end). */
 #define KVFPGA_REPLAY_ENDED 1u /* the run ended: everything was replayed */
@@ -91,19 +91,23 @@ KVFPGA_API void kvfpga_recorder_end(kvfpga_recorder* r);
 KVFPGA_API uint32_t kvfpga_recorder_read(kvfpga_recorder* r, uint8_t* out, uint32_t capacity);
 /* Bytes waiting to be read. */
 KVFPGA_API uint32_t kvfpga_recorder_pending(const kvfpga_recorder* r);
-/* KVFPGA_RECORDING, KVFPGA_RECORD_ENDED or KVFPGA_RECORD_FULL; `cycles`: the cycles recorded (where it filled). */
+/* KVFPGA_RECORDING, KVFPGA_RECORD_ENDED or KVFPGA_RECORD_FULL; `cycles`: the cycles recorded (full: the last one it holds whole). */
 KVFPGA_API uint32_t kvfpga_recorder_state(const kvfpga_recorder* r, uint64_t* cycles);
 
 /* What a replay did. */
 typedef struct kvfpga_replay_report {
   uint64_t cycles;    /* rising edges replayed */
-  uint64_t recorded;  /* ENDED: the run's cycles; FULL: the cycle where the recording filled; CUT: 0 */
+  uint64_t recorded;  /* ENDED: the run's cycles; FULL: the last cycle the recording holds whole; CUT: 0 */
   uint64_t checked;   /* the last cycle whose outputs' CRC matched the recording's (0: none yet) */
   uint32_t checks;    /* checks that matched */
   uint32_t end;       /* KVFPGA_REPLAY_*; 0 when the replay stopped on an error */
   uint32_t used;      /* bytes of the stream replayed (CUT: where the last whole record ends) */
   kvfpga_record_info info; /* the recording's first record */
 } kvfpga_replay_report;
+
+/* The first record of `stream`: what the recording was made with (before replaying it: its clock, its host bytes).
+ * KVFPGA_OK, or KVFPGA_E_RECORD / KVFPGA_E_RECORD_VERSION as kvfpga_replay would say. */
+KVFPGA_API int32_t kvfpga_record_info_of(const uint8_t* stream, uint32_t length, kvfpga_record_info* info, kvfpga_error* error);
 
 /* Called after each step of the replay, with the cycles so far (a VCD, a progress). */
 typedef void (*kvfpga_replay_step_fn)(void* user, uint64_t cycles, uint32_t step);

@@ -19,10 +19,11 @@ internal static class FpgaCommands
     {
         "build" => Build(o),
         "sim" => Sim(o),
+        "replay" => Replay(o),
         "library" => Library(o),
         _ when FpgaBoardCommands.Names.Contains(sub) => await FpgaBoardCommands.RunAsync(sub!, o, ct),
-        null => throw new UsageException($"fpga needs what to do: build, sim, library, {string.Join(", ", FpgaBoardCommands.Names)}."),
-        _ => throw new UsageException($"unknown fpga command '{sub}' (build, sim, library, {string.Join(", ", FpgaBoardCommands.Names)})."),
+        null => throw new UsageException($"fpga needs what to do: build, sim, replay, library, {string.Join(", ", FpgaBoardCommands.Names)}."),
+        _ => throw new UsageException($"unknown fpga command '{sub}' (build, sim, replay, library, {string.Join(", ", FpgaBoardCommands.Names)})."),
     };
 
     private static int Build(Options o)
@@ -69,36 +70,44 @@ internal static class FpgaCommands
 
     private static int Sim(Options o)
     {
-        using var fpga = Open(o);
+        var (fpga, crc) = Open(o);
+        using var _ = fpga;
         if (o.Get("--trace") is { } tracePath)
         {
-            if (o.Get("--cycles") is not null || o.Get("--set") is not null)
-                throw new UsageException("--trace replays the testbench's inputs: it does not go with --cycles or --set.");
+            if (o.Get("--cycles") is not null || o.Get("--set") is not null || o.Get("--record") is not null)
+                throw new UsageException("--trace replays the testbench's inputs: it does not go with --cycles, --set or --record.");
             var report = TraceReplay.Run(fpga, FpgaTrace.Parse(FpgaFiles.ReadText(tracePath), tracePath), tracePath);
             Console.WriteLine($"{tracePath}: {report.Describe()}");
             return report.Matches ? 0 : 1;
         }
-        return Clocked(fpga, o);
+        return Clocked(fpga, crc, o);
     }
 
-    // The design with its inputs held (--set) and the clock toggled for --cycles cycles: the outputs after each rising
-    // edge (every --every cycles), and the native core's speed.
-    private static int Clocked(NativeFpga fpga, Options o)
+    // The buffer of a recording on the PC: drained every DrainEvery cycles, so it never fills.
+    private const int RecordBuffer = 1 << 20, DrainEvery = 1024;
+
+    // The design with its inputs held (--set) and the clock toggled for --cycles cycles, driven as the board drives it
+    // (FpgaDriver): the outputs after each rising edge (every --every cycles), and the native core's speed. With
+    // --record F.krec, the run recorded as the board records one (docs/GRABACION.md).
+    private static int Clocked(NativeFpga fpga, uint kbitCrc, Options o)
     {
         int cycles = o.Int("--cycles") ?? 10;
         int every = o.Int("--every") ?? 1;
         var clock = o.Get("--clock") is { } name ? Input(fpga, name, "--clock") : DefaultClock(fpga);
+        var inputs = new List<(FpgaSignal, uint[])>();
         foreach (var set in o.Get("--set") is null ? Array.Empty<string>() : o.All("--set"))
         {
             int eq = set.IndexOf('=', StringComparison.Ordinal);
             if (eq <= 0) throw new UsageException($"--set expects PORT=VALUE (bits, or 0x and hex digits), got '{set}'.");
             var port = Input(fpga, set[..eq], "--set");
-            fpga.Set(port, Value(set[(eq + 1)..], fpga.Width(port), set));
+            inputs.Add((port, Value(set[(eq + 1)..], fpga.Width(port), set)));
         }
-        uint[] low = [0], high = [1];
-        fpga.Set(clock, low);
         using var blocks = Blocks(fpga, o);
-        fpga.PowerUp();
+        string? recordPath = o.Get("--record");
+        using var recorder = recordPath is null ? null : new FpgaRecorder(fpga, kbitCrc, clock, o.Int("--check-every") ?? 1024, RecordBuffer);
+        using var file = recordPath is null ? null : new KrecFile.Writer(recordPath);
+        var drive = new FpgaDriver(fpga, clock, blocks, recorder);
+        drive.PowerUp(inputs);
 
         var outputs = fpga.Ports.Where(p => p.Direction == 1).ToList();
         var words = outputs.Select(p => new uint[Bitstream.WordsOf(fpga.Width(p))]).ToArray();
@@ -107,13 +116,7 @@ internal static class FpgaCommands
         var watch = Stopwatch.StartNew();
         for (long c = 1; c <= cycles; c++)
         {
-            if (blocks is null)
-            {
-                fpga.Set(clock, high);
-                fpga.Settle();
-            }
-            else
-                blocks.RisingEdge(clock);
+            drive.Rise();
             if (every > 0 && c % every == 0)
             {
                 output.Write(c.ToString(CultureInfo.InvariantCulture));
@@ -125,8 +128,8 @@ internal static class FpgaCommands
                 }
                 output.WriteLine();
             }
-            fpga.Set(clock, low);
-            fpga.Settle();
+            drive.Fall();
+            if (file is not null && c % DrainEvery == 0) recorder!.Drain(file.Append);
         }
         watch.Stop();
         output.Flush();
@@ -134,7 +137,81 @@ internal static class FpgaCommands
         string what = every > 0 ? $"with the outputs printed every {every}" : "in the native core";
         Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture,
             $"{cycles} cycles of {clock.Name} in {watch.Elapsed.TotalMilliseconds:0.###} ms: {cycles / seconds:0} cycles/s {what}"));
+        if (file is not null)
+        {
+            recorder!.End();
+            recorder.Drain(file.Append);
+            Console.Error.WriteLine($"{file.Path}: {file.Bytes} bytes recorded; kmila-board fpga replay --rec {file.Path} replays them.");
+        }
         return 0;
+    }
+
+    // --rec F.krec replayed on --kbit F.kbit (docs/GRABACION.md): the same as recorded or where it differs; with --vcd,
+    // its ports as a VCD. Exit 0 only when everything replayed matched.
+    private static int Replay(Options o)
+    {
+        string kbit = o.Require("--kbit"), recPath = o.Require("--rec");
+        byte[] image = File.ReadAllBytes(kbit);
+        var contents = KrecFile.Read(recPath);
+        if (contents.Damage is { } damage)
+            Console.Error.WriteLine($"aviso: {damage}; se reproduce lo que hay antes.");
+        using var fpga = NativeFpga.Open(image, kbit);
+        var info = FpgaReplay.Info(contents.Stream, recPath);
+        if (info.BoardRun is { } run)
+            Console.WriteLine($"{recPath}: grabada en la placa (firmware {info.BoardFirmware}), corrida en modo {run.Mode}" +
+                              (run.Mode == Protocol.FpgaRunMode.Timer ? string.Create(CultureInfo.InvariantCulture, $" a {run.MilliHz / 1000.0:0.###} Hz") : ""));
+        VcdSteps? vcd = o.Get("--vcd") is { } vcdPath ? VcdSteps.Create(vcdPath, fpga, info) : null;
+        ReplayReport report;
+        using (vcd)
+            report = FpgaReplay.Run(fpga, Crc32.Compute(image), contents.Stream, vcd is null ? null : vcd.Step);
+        Console.WriteLine($"{recPath}: {report.Describe()}");
+        if (vcd is not null) Console.WriteLine($"{vcd.Path}: los puertos de la reproducción, paso a paso.");
+        return report.Matches ? 0 : 1;
+    }
+
+    // The replay's steps into a VCD: a board's timer gives each half period its time (in ps); without one (fastest,
+    // free, or recorded on the PC) a unit is half a cycle, and the file says so.
+    private sealed class VcdSteps : IDisposable
+    {
+        private readonly StreamWriter _file;
+        private readonly VcdWriter _vcd;
+        private readonly ulong _half;
+        private readonly bool _clocked;
+        private ulong _halves;
+
+        private VcdSteps(string path, StreamWriter file, VcdWriter vcd, ulong half, bool clocked)
+        {
+            Path = path;
+            _file = file;
+            _vcd = vcd;
+            _half = half;
+            _clocked = clocked;
+        }
+
+        public string Path { get; }
+
+        public static VcdSteps Create(string path, NativeFpga fpga, RecordingInfo info)
+        {
+            var file = new StreamWriter(path);
+            string scope = System.IO.Path.GetFileNameWithoutExtension(fpga.Origin);
+            VcdWriter vcd = info.BoardRun is { Mode: Protocol.FpgaRunMode.Timer, MilliHz: > 0 } run
+                ? new VcdWriter(file, fpga, scope, "1 ps", string.Create(CultureInfo.InvariantCulture, $"the board's timer at {run.MilliHz / 1000.0:0.###} Hz"))
+                : new VcdWriter(file, fpga, scope, "1 ns", "no real-time clock (as fast as it went, free, or recorded on the PC): one unit is half a cycle");
+            ulong half = info.BoardRun is { Mode: Protocol.FpgaRunMode.Timer, MilliHz: > 0 } r ? 500_000_000_000_000UL / r.MilliHz : 1;
+            return new VcdSteps(path, file, vcd, half, info.ClockPort is not null);
+        }
+
+        public void Step(ulong cycles, FpgaStep step)
+        {
+            if (step is FpgaStep.Rise or FpgaStep.Fall || step == FpgaStep.Settle && !_clocked) _halves++;
+            _vcd.Sample(_halves * _half);
+        }
+
+        public void Dispose()
+        {
+            _vcd.Dispose();
+            _file.Dispose();
+        }
     }
 
     /// <summary>
@@ -170,15 +247,22 @@ internal static class FpgaCommands
         }
     }
 
-    private static NativeFpga Open(Options o)
+    // The design of --kbit or --netlist, and the CRC32 of its .kbit (what a recording of it keeps).
+    private static (NativeFpga Fpga, uint Crc) Open(Options o)
     {
+        string origin;
+        byte[] image;
         if (o.Get("--kbit") is { } kbit)
         {
             if (o.Get("--netlist") is not null) throw new UsageException("give --kbit or --netlist, not both.");
-            return NativeFpga.Open(File.ReadAllBytes(kbit), kbit);
+            (origin, image) = (kbit, File.ReadAllBytes(kbit));
         }
-        string netlist = o.Get("--netlist") ?? throw new UsageException("missing --kbit (a compiled design) or --netlist (yosys JSON).");
-        return NativeFpga.Open(Compile(netlist, o.Get("--top"), o.Flag("--watches")).Compiled.Bitstream.ToBytes(), netlist);
+        else
+        {
+            origin = o.Get("--netlist") ?? throw new UsageException("missing --kbit (a compiled design) or --netlist (yosys JSON).");
+            image = Compile(origin, o.Get("--top"), o.Flag("--watches")).Compiled.Bitstream.ToBytes();
+        }
+        return (NativeFpga.Open(image, origin), Crc32.Compute(image));
     }
 
     private static (Netlist Netlist, FpgaCompileResult Compiled) Compile(string path, string? top, bool watches)

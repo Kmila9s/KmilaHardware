@@ -63,6 +63,21 @@ public sealed record FpgaRunSettings(FpgaRunMode Mode, byte ClockPort, uint Mill
     public const byte NoClock = 0xFF;
 }
 
+/// <summary>Where a board's recording stands (FPGA_RECORD_REPLY, revision 5); the values of kvfpga_record.h.</summary>
+public enum FpgaRecordState : byte
+{
+    /// <summary>The last run did not record (or no design has run since the board started or the design was loaded).</summary>
+    None = 0,
+    Recording = 1,
+    /// <summary>The run ended and its recording with it: what is waiting is its last bytes.</summary>
+    Ended = 2,
+    /// <summary>The buffer filled at <see cref="FpgaRecordReply.Cycles"/>: the run went on, the recording stopped there.</summary>
+    Full = 3,
+}
+
+/// <summary>FPGA_RECORD_REPLY: the recording's state, its cycles, the bytes still waiting after these, and these.</summary>
+public sealed record FpgaRecordReply(FpgaRecordState State, ulong Cycles, uint Pending, byte[] Data);
+
 /// <summary>A kvfpga_error as the board's core gave it (code 0: the problem did not come from the core).</summary>
 public sealed record FpgaCoreError(int Code, uint Kind, uint Index, uint Field, uint Op, uint Expected, uint Got);
 
@@ -118,6 +133,31 @@ public static partial class Messages
     public static Frame FpgaLoadEnd(byte seq) => new(MessageType.FpgaLoadEnd, seq, []);
 
     public static Frame FpgaRun(byte seq, FpgaRunSettings run) => new(MessageType.FpgaRun, seq, RunBytes(run));
+
+    /// <summary>FPGA_RUN with its byte «record» (revision 5): 1 records the run; 0 is the same as the 10 bytes alone.</summary>
+    public static Frame FpgaRun(byte seq, FpgaRunSettings run, bool record) =>
+        new(MessageType.FpgaRun, seq, [.. RunBytes(run), record ? (byte)1 : (byte)0]);
+
+    public static Frame FpgaRecordRead(byte seq) => new(MessageType.FpgaRecordRead, seq, []);
+
+    public const int FpgaRecordHeader = 13;
+
+    public static FpgaRecordReply ParseFpgaRecordReply(Frame f)
+    {
+        Expect(f, MessageType.FpgaRecordReply, minLength: FpgaRecordHeader);
+        var state = f.Body[0] <= (byte)FpgaRecordState.Full
+            ? (FpgaRecordState)f.Body[0]
+            : throw Bad(f, $"has recording state {f.Body[0]}; it is 0 (none), 1 (recording), 2 (ended) or 3 (full)");
+        return new FpgaRecordReply(state, BinaryPrimitives.ReadUInt64LittleEndian(f.Body.AsSpan(1)),
+            BinaryPrimitives.ReadUInt32LittleEndian(f.Body.AsSpan(9)), f.Body[FpgaRecordHeader..]);
+    }
+
+    /// <summary>FPGA_RUN's 10 bytes (as a board keeps them in its recording's first record, docs/GRABACION.md).</summary>
+    public static FpgaRunSettings ReadRun(ReadOnlySpan<byte> bytes) =>
+        bytes.Length >= 10 && bytes[0] <= (byte)FpgaRunMode.Free
+            ? new FpgaRunSettings((FpgaRunMode)bytes[0], bytes[1], BinaryPrimitives.ReadUInt32LittleEndian(bytes[2..]),
+                BinaryPrimitives.ReadUInt32LittleEndian(bytes[6..]))
+            : throw new InvalidDataException($"{Convert.ToHexStringLower(bytes)} are not FPGA_RUN's 10 bytes (mode 0 to 2, then clock port, millihertz and cycles).");
 
     public static Frame FpgaStop(byte seq) => new(MessageType.FpgaStop, seq, []);
 

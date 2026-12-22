@@ -85,12 +85,15 @@ public sealed class NativeBlocks : IDisposable
     /// <summary>
     /// One rising edge of the input <paramref name="clock"/> as the board takes it (kvfpga_blocks_edge): the blocks
     /// sample the design, the design takes its edge, then the blocks take theirs. The falling edge is the caller's.
+    /// With <paramref name="recorder"/>, what the transports answer is recorded (docs/GRABACION.md).
     /// </summary>
-    public void RisingEdge(FpgaSignal clock)
+    public void RisingEdge(FpgaSignal clock, FpgaRecorder? recorder = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var error = default(NativeFpga.Native.Error);
-        int status = NativeFpga.Native.kvfpga_blocks_edge(_handle, (uint)_fpga.IndexOf(clock), ref _io, ref error);
+        int status = recorder is null
+            ? NativeFpga.Native.kvfpga_blocks_edge(_handle, (uint)_fpga.IndexOf(clock), ref _io, ref error)
+            : NativeFpga.Native.kvfpga_blocks_edge_through(_handle, (uint)_fpga.IndexOf(clock), recorder.Around(ref _io), ref error);
         if (_failure is { } failure)
         {
             _failure = null;

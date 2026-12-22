@@ -20,6 +20,7 @@ internal static class FpgaBoardCommands
     {
         ["load"] = LoadAsync,
         ["run"] = RunDesignAsync,
+        ["record"] = RecordAsync,
         ["stop"] = StopAsync,
         ["status"] = StatusAsync,
         ["watch"] = WatchAsync,
@@ -79,6 +80,51 @@ internal static class FpgaBoardCommands
         Console.WriteLine($"la FPGA de la placa corre: {Describe(run)}{(o.Flag("--autorun") ? "; también al encenderla" : "")}. " +
                           "Sigue corriendo sin la PC; fpga stop la detiene.");
         return 0;
+    }
+
+    // FPGA_RUN with «record» (revision 5): the board runs its .kbit recording what enters the design, and the PC drains
+    // the recording into --out as it comes (KrecFile: chunk by chunk, so a session that falls leaves what came). It ends
+    // when the run does (--cycles), when the board's buffer fills, or on Ctrl-C, which stops the run and takes the rest.
+    private static async Task<int> RecordAsync(BoardSession session, Options o, TimeSpan timeout, CancellationToken ct)
+    {
+        string output = o.Require("--out");
+        int every = o.Int("--every") ?? 50;
+        var run = await SettingsAsync(session, o, timeout, ct);
+        using var file = new KrecFile.Writer(output);
+        await session.FpgaRunRecordedAsync(run, timeout, ct);
+        Console.WriteLine($"la FPGA de la placa corre grabando: {Describe(run)}. Ctrl-C la detiene y baja lo que falte.");
+        bool stopped = false;
+        FpgaRecordReply reply;
+        while (true)
+        {
+            if (ct.IsCancellationRequested && !stopped)
+            {
+                // Ctrl-C: the run stops (its recording ends with it) and what the board holds still comes.
+                await session.FpgaStopAsync(timeout, CancellationToken.None);
+                stopped = true;
+            }
+            reply = await session.FpgaRecordReadAsync(timeout, CancellationToken.None);
+            file.Append(reply.Data);
+            if (reply.Pending > 0) continue;
+            if (reply.State is FpgaRecordState.Ended or FpgaRecordState.Full or FpgaRecordState.None) break;
+            try
+            {
+                await Task.Delay(every, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                // Ctrl-C while waiting: handled at the top of the loop (the run stopped, the rest drained).
+            }
+        }
+        string end = reply.State switch
+        {
+            FpgaRecordState.Ended => $"la corrida terminó en el ciclo {reply.Cycles}",
+            FpgaRecordState.Full => $"el búfer de la placa se llenó en el ciclo {reply.Cycles}: la grabación se detuvo ahí y la corrida " +
+                                    "sigue en la placa (fpga stop la detiene); pide menos ciclos (--cycles) o un reloj más lento (--hz) para grabarla entera",
+            _ => "la placa ya no tiene la grabación (otra orden cerró el diseño mientras se bajaba): el archivo tiene lo bajado hasta ahí",
+        };
+        Console.WriteLine($"{output}: {file.Bytes} bytes; {end}. kmila-board fpga replay --kbit {o.Get("--kbit")} --rec {output} la reproduce.");
+        return reply.State == FpgaRecordState.None ? 1 : 0;
     }
 
     private static async Task<int> AutorunAsync(BoardSession session, Options o, TimeSpan timeout, CancellationToken ct)

@@ -248,7 +248,7 @@ public sealed class NativeFpga : IDisposable
         return list;
     }
 
-    private static void Check(int status, Native.Error error, string origin)
+    internal static void Check(int status, Native.Error error, string origin)
     {
         if (status == 0) return;
         throw new KvfpgaException($"{origin}: {Describe(error)}.");
@@ -374,5 +374,40 @@ public sealed class NativeFpga : IDisposable
         [DllImport(Library)] public static extern int kvfpga_power_up(IntPtr f, ref Error error);
         [DllImport(Library)] public static extern uint kvfpga_read(IntPtr f, uint vector, uint[]? words, uint wordCount);
         [DllImport(Library)] public static extern uint kvfpga_describe(ref Error error, byte[] text, uint size);
+        // The blocks' edge through another io (a recorder's, kvfpga_recorder_io).
+        [DllImport(Library, EntryPoint = "kvfpga_blocks_edge")] public static extern int kvfpga_blocks_edge_through(IntPtr b, uint clockPort, IntPtr io, ref Error error);
+
+        // Recording and replay (kvfpga_record.h, FpgaRecorder, FpgaReplay).
+        [StructLayout(LayoutKind.Sequential)]
+        public struct RecordInfo
+        {
+            public uint KbitCrc, ClockPort, CheckEvery, HostLength;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 16)] public byte[] Host;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct ReplayReport
+        {
+            public ulong Cycles, Recorded, Checked;
+            public uint Checks, End, Used;
+            public RecordInfo Info;
+        }
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] public delegate void ReplayStepFn(IntPtr user, ulong cycles, uint step);
+
+        [DllImport(Library)] public static extern uint kvfpga_recorder_measure(IntPtr f, uint bufferBytes);
+        [DllImport(Library)] public static extern IntPtr kvfpga_recorder_open(IntPtr f, IntPtr arena, uint arenaBytes, uint bufferBytes, ref RecordInfo info, ref Error error);
+        [DllImport(Library)] public static extern void kvfpga_recorder_input(IntPtr r, uint port, uint[] words, uint wordCount);
+        [DllImport(Library)] public static extern void kvfpga_recorder_step(IntPtr r, uint step);
+        [DllImport(Library)] public static extern void kvfpga_recorder_settled(IntPtr r);
+        [DllImport(Library)] public static extern IntPtr kvfpga_recorder_io(IntPtr r, ref NativeBlocks.Io inner);
+        [DllImport(Library)] public static extern void kvfpga_recorder_end(IntPtr r);
+        [DllImport(Library)] public static extern uint kvfpga_recorder_read(IntPtr r, byte[] output, uint capacity);
+        [DllImport(Library)] public static extern uint kvfpga_recorder_pending(IntPtr r);
+        [DllImport(Library)] public static extern uint kvfpga_recorder_state(IntPtr r, out ulong cycles);
+        [DllImport(Library)] public static extern int kvfpga_record_info_of(byte[] stream, uint length, out RecordInfo info, ref Error error);
+        [DllImport(Library)] public static extern uint kvfpga_replay_measure(IntPtr f);
+        [DllImport(Library)] public static extern int kvfpga_replay(IntPtr f, IntPtr arena, uint arenaBytes, uint kbitCrc, byte[] stream, uint length,
+                                                                   ReplayStepFn? step, IntPtr user, out ReplayReport report, ref Error error);
     }
 }

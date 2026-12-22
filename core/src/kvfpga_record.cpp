@@ -216,6 +216,10 @@ bool write(kvfpga_recorder* r, const Builder& rec, const uint8_t* payload, uint3
   const uint32_t steps_len = r->run_tag ? steps.n : 0;
   const uint32_t need = steps_len + rec.n + payload_len + 4 * word_count;
   if (r->size - r->used < need + kReserve) {
+    // Full: the steps waiting are not written, so the recording holds whole the cycles before their rises; that is
+    // the cycle it says (and the one kvfpga_recorder_state gives from now on).
+    const uint64_t lost = r->run_tag == kRises ? (r->run_count + 1) / 2 : r->run_tag == kFalls ? r->run_count / 2 : 0;
+    r->cycles -= lost;
     Builder full(kFull);
     full.var(r->cycles);
     ring_put(r, full.bytes, full.n);
@@ -343,18 +347,17 @@ void kvfpga_recorder_input(kvfpga_recorder* r, uint32_t port, const uint32_t* wo
 void kvfpga_recorder_step(kvfpga_recorder* r, uint32_t step) {
   if (r->state != KVFPGA_RECORDING) return;
   r->last_step = step;
-  if (step == KVFPGA_STEP_RISE) r->cycles++;
   if (step == KVFPGA_STEP_RISE || step == KVFPGA_STEP_FALL) {
     if (r->run_tag && r->run_next == step) {
       r->run_count++;
     } else {
-      if (r->run_tag) {
-        // A run that does not alternate (two rises in a row): the steps so far are written, a new run begins.
-        if (!write(r, Builder(), nullptr, 0)) return;
-      }
+      // A run that does not alternate (two rises in a row): the steps so far are written, a new run begins. (Before
+      // this rise is counted: if the buffer fills here, the recording holds the cycles before it.)
+      if (r->run_tag && !write(r, Builder(), nullptr, 0)) return;
       r->run_tag = step == KVFPGA_STEP_RISE ? kRises : kFalls;
       r->run_count = 1;
     }
+    if (step == KVFPGA_STEP_RISE) r->cycles++;
     r->run_next = step == KVFPGA_STEP_RISE ? KVFPGA_STEP_FALL : KVFPGA_STEP_RISE;
     return;
   }
@@ -546,7 +549,43 @@ int32_t step(Replay* r, uint32_t clock, uint32_t kind, kvfpga_error* e) {
 
 }  // namespace
 
+namespace {
+
+// The first record (kBegin) at the reader into `info`: KVFPGA_OK, or why the stream is not a recording this core reads.
+int32_t read_begin(Reader& in, kvfpga_record_info& info, kvfpga_error* error) {
+  memset(&info, 0, sizeof info);
+  const uint8_t* magic = (in.length > 0 && in.p[0] == kBegin) ? (in.at = 1, in.bytes(4)) : nullptr;
+  if (!magic || memcmp(magic, kMagic, 4) != 0)
+    return fail(error, KVFPGA_E_RECORD, KVFPGA_KIND_NONE, 0, KVFPGA_FIELD_NONE, 0, in.length, 0);
+  const uint64_t version = in.var();
+  if (!in.cut && version != KVFPGA_RECORD_VERSION)
+    return fail(error, KVFPGA_E_RECORD_VERSION, KVFPGA_KIND_NONE, 0, KVFPGA_FIELD_NONE, 0, KVFPGA_RECORD_VERSION, (uint32_t)version);
+  info.kbit_crc = in.u32();
+  const uint64_t clock = in.var();
+  info.clock_port = clock ? (uint32_t)(clock - 1) : KVFPGA_NO_CLOCK;
+  info.check_every = (uint32_t)in.var();
+  info.host_length = (uint32_t)in.var();
+  const uint8_t* host = info.host_length <= sizeof info.host ? in.bytes(info.host_length) : nullptr;
+  if (in.cut || !host) return fail(error, KVFPGA_E_RECORD, KVFPGA_KIND_NONE, 0, KVFPGA_FIELD_NONE, kBegin, in.length, in.at);
+  memcpy(info.host, host, info.host_length);
+  return KVFPGA_OK;
+}
+
+}  // namespace
+
 extern "C" {
+
+int32_t kvfpga_record_info_of(const uint8_t* stream, uint32_t length, kvfpga_record_info* info, kvfpga_error* error) {
+  Reader in;
+  in.p = stream;
+  in.length = length;
+  in.at = 0;
+  in.cut = false;
+  kvfpga_record_info got;
+  const int32_t s = read_begin(in, got, error);
+  if (s == KVFPGA_OK && info) *info = got;
+  return s;
+}
 
 uint32_t kvfpga_replay_measure(const kvfpga* f) {
   const uint32_t blocks = kvfpga_block_count(f);
@@ -589,21 +628,8 @@ int32_t kvfpga_replay(kvfpga* f, void* arena, uint32_t arena_bytes, uint32_t kbi
 
   // The first record: what the recording was made with.
   Reader& in = r->in;
-  const uint8_t* magic = (length > 0 && stream[0] == kBegin) ? (in.at = 1, in.bytes(4)) : nullptr;
-  if (!magic || memcmp(magic, kMagic, 4) != 0)
-    return fail(error, KVFPGA_E_RECORD, KVFPGA_KIND_NONE, 0, KVFPGA_FIELD_NONE, 0, length, 0);
-  const uint64_t version = in.var();
-  if (!in.cut && version != KVFPGA_RECORD_VERSION)
-    return fail(error, KVFPGA_E_RECORD_VERSION, KVFPGA_KIND_NONE, 0, KVFPGA_FIELD_NONE, 0, KVFPGA_RECORD_VERSION, (uint32_t)version);
   kvfpga_record_info& info = rep.info;
-  info.kbit_crc = in.u32();
-  const uint64_t clock = in.var();
-  info.clock_port = clock ? (uint32_t)(clock - 1) : KVFPGA_NO_CLOCK;
-  info.check_every = (uint32_t)in.var();
-  info.host_length = (uint32_t)in.var();
-  const uint8_t* host = info.host_length <= sizeof info.host ? in.bytes(info.host_length) : nullptr;
-  if (in.cut || !host) return fail(error, KVFPGA_E_RECORD, KVFPGA_KIND_NONE, 0, KVFPGA_FIELD_NONE, kBegin, length, in.at);
-  memcpy(info.host, host, info.host_length);
+  if (int32_t s = read_begin(in, info, error)) return s;
   if (report) report->info = info;
   if (info.kbit_crc != kbit_crc)
     return fail(error, KVFPGA_E_RECORD_KBIT, KVFPGA_KIND_NONE, 0, KVFPGA_FIELD_NONE, 0, info.kbit_crc, kbit_crc);
