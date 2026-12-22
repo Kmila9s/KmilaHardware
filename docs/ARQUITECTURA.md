@@ -24,12 +24,38 @@ temporizadores, PWM y ADC. Lo que Kmila use se declara aquí y, si es un pin, en
 | Un temporizador de `esp_timer` | El reloj de la placa del puente | Mientras corre |
 | Un temporizador de hardware (GPTimer, con su interrupción en el núcleo 1) y una tarea en el núcleo 1 | El reloj y la corrida de la FPGA de la placa: no dependen de la tarea de `esp_timer` del núcleo 0, que comparten el Wi-Fi y mDNS | El temporizador, mientras corre con reloj de la placa; la tarea, desde la primera corrida |
 | RAM: el `.kbit` y su arena | El diseño abierto | Mientras hay un diseño abierto |
+| Una tarea de E/S en el núcleo 0 (`kmila-blocks`) y las colas de los bloques | Los sockets de UDP y las notificaciones de BLE de los bloques del diseño (HW-E6) | Solo si el diseño tiene bloques, mientras corre |
+| Tabla de particiones propia (D-HW33) | `app0` de 2,5 MB (toma el lugar de `app1`) para que quepa BLE; `nvs`, `otadata`, `spiffs` y `coredump` en las mismas direcciones que la de Arduino, así que reflashear no pierde nada | Desde el firmware 0.6.0 |
 
 - **El firmware no usa ningún LED ni pin por su cuenta.** El LED de la placa (GPIO2) y BOOT (GPIO0) son del diseño, y
   un mapa los nombra `LED` y `BOOT`.
 - **Terminar una sesión no detiene ni suelta los pines del diseño que corre en la placa.** Solo `FPGA_STOP` y
   `FPGA_ERASE` lo hacen.
-- **Lo que sigue (V8, HW-E6):** la radio también para el diseño, con bloques de la placa como componentes HDL.
+- **Los periféricos del diseño son bloques (HW-E6, D-HW30–D-HW34, `docs/BLOQUES.md`):** PWM, UART, UDP, ESP-NOW y
+  BLE se usan desde el HDL como componentes. Kmila se reserva solo la UART0, el puerto TCP 7269, el UDP 5353 (mDNS) y
+  la red Wi-Fi que administra; un bloque que los pide no arranca y la placa dice por qué (problemas 16 y 17 de
+  `PROTOCOLO.md`).
+
+## Los bloques de la placa (HW-E6)
+- **La lógica de flanco está una sola vez** (D-HW32): `core/src/kvfpga_blocks.cpp`, en C++ sin memoria dinámica. La usan
+  la placa (`firmware/src/fpga.cpp`) y la PC (`NativeBlocks`, `kmila-board fpga sim --block`). Cada anfitrión solo pone
+  el transporte: en la placa, los drivers de `firmware/src/blocks.cpp`; en la PC, `loop`, `udp`, `air` o `tcp`.
+- **El flanco nunca espera a la radio.** La tarea de la FPGA (núcleo 1) solo toca colas de tamaño fijo; los sockets de
+  UDP y las notificaciones de BLE pasan por una tarea de E/S en el núcleo 0, así que la FPGA nunca llama a lwIP ni a
+  la pila BLE. Cuando una cola se llena, `tx_ready` baja.
+- **BLE usa NimBLE, no Bluedroid.** Bluedroid, el del SDK, toma toda la RAM que dejan el Wi-Fi y Kmila: se probó el
+  2026-12-21 y quedaron 888 bytes libres, y después la placa falló. NimBLE pide más o menos la mitad. Se fija su versión
+  (`platformio.ini`) y una nueva se prueba primero en la placa. BLE se enciende solo si el diseño lo usa y se apaga al
+  parar.
+- **ESP-NOW usa el canal de la red de Kmila.** Con el Wi-Fi apagado, enciende la estación sin conectarse
+  (`esp_wifi_set_mode`) y la deja como estaba al parar.
+- **El reloj por temporizador deja su turno al puente.** En modo temporizador, la FPGA corre flanco tras flanco mientras
+  le toque. Si en una ventana de 4 ms la tarea del puente (`loopTask`, la que atiende el protocolo) no dio ni una
+  vuelta, la FPGA cede un tick con `vTaskDelay(1)`.
+  - Sin esa regla, a partir de unos 4 kHz la FPGA dejaba sin CPU a la tarea del puente y la placa dejaba de contestar
+    (D-HW29). Cada flanco cuesta de 50 a 75 µs cuando despierta del temporizador, contra 9 µs uno tras otro.
+  - Con la regla, a 10 kHz el contador da unos 10 000 ciclos/s y el PING máximo se queda en unos 14 ms
+    (`MEDICIONES.md`).
 
 ## Variantes de firmware
 - **debug:** bus de depuración propio (mensajes `LOG` y `STATS`, eco de cada orden); más didáctico; cuesta tiempo de
