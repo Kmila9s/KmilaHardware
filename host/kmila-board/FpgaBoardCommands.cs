@@ -2,7 +2,6 @@ using System.Globalization;
 using Kmila.Hardware.Boards;
 using Kmila.Hardware.Fpga;
 using Kmila.Hardware.Protocol;
-using Kmila.Hardware.Secrets;
 using Kmila.Hardware.Service;
 using Kmila.Hardware.Transport;
 using Kmila.Shared.Services;
@@ -27,16 +26,18 @@ internal static class FpgaBoardCommands
         ["status"] = StatusAsync,
         ["watch"] = WatchAsync,
         ["autorun"] = AutorunAsync,
-        ["speed"] = SpeedAsync,
         ["erase"] = EraseAsync,
     };
 
-    // An array (not the dictionary's keys): FpgaCommands asks it whether a null command is one.
-    public static readonly string[] Names = [.. Commands.Keys];
+    // An array (not the dictionary's keys): FpgaCommands asks it whether a null command is one. speed measures the
+    // protocol itself, on its own session.
+    public static readonly string[] Names = [.. Commands.Keys, "speed"];
 
     /// <summary>Runs <paramref name="sub"/>, one of <see cref="Names"/>, on the board --port or --board names (BoardHost).</summary>
     public static async Task<int> RunAsync(string sub, Options o, CancellationToken ct)
     {
+        if (sub == "speed")
+            return await SpeedAsync(o, ct);
         var command = Commands[sub];
         await using var host = Host(o);
         await host.ConnectAsync(o.Address(), o.Connect(), ct);
@@ -48,7 +49,6 @@ internal static class FpgaBoardCommands
     {
         BoardsDir = o.Get("--boards"),
         IsClockName = ClockPortPolicy.IsClockPortName,
-        Secrets = SecretStores.ForThisSystem(),
         Timeout = o.Timeout,
     });
 
@@ -131,47 +131,41 @@ internal static class FpgaBoardCommands
     private static FpgaRunRequest Request(Options o)
     {
         var map = o.Get("--map") is { } mapPath ? PinMap.Load(mapPath) : null;
-        string? hz = o.Get("--hz") ?? (map?.TimerClockPort is null ? null : map.Clock!.EffectiveHz?.ToString(CultureInfo.InvariantCulture));
-        int modes = (hz is null ? 0 : 1) + (o.Flag("--fastest") ? 1 : 0) + (o.Flag("--free") ? 1 : 0);
+        double? frequency = o.Hz() ?? (map?.TimerClockPort is null ? null : map.Clock!.EffectiveHz);
+        int modes = (frequency is null ? 0 : 1) + (o.Flag("--fastest") ? 1 : 0) + (o.Flag("--free") ? 1 : 0);
         if (modes != 1)
             throw new UsageException("say how the board clocks the design: --hz F (its timer; or the map's timer clock), --fastest " +
                                      "(one cycle after another) or --free (no clock: inputs only), one of them.");
-        double? frequency = null;
-        if (hz is not null)
-            frequency = double.TryParse(hz, NumberStyles.Float, CultureInfo.InvariantCulture, out double f)
-                ? f
-                : throw new UsageException($"--hz expects a frequency in Hz greater than 0 (0.5, 2, 1000…), got '{hz}'.");
         var mode = o.Flag("--free") ? FpgaRunMode.Free : o.Flag("--fastest") ? FpgaRunMode.Fastest : FpgaRunMode.Timer;
         string? path = o.Get("--kbit");
         string? clock = o.Get("--clock") ?? (mode == FpgaRunMode.Free ? null : map?.TimerClockPort);
         return new FpgaRunRequest(path is null ? null : File.ReadAllBytes(path), path ?? "--kbit", mode, frequency, clock, (uint)(o.Int("--cycles") ?? 0));
     }
 
-    // The clock port's index in --kbit (by --clock's name, else the input named like a clock), once the board is seen to
-    // keep that very .kbit: for speed, which speaks to the session itself.
-    private static async Task<byte> ClockPortAsync(BoardSession session, Options o, TimeSpan timeout, CancellationToken ct)
+    // As fast as the board goes on --kbit's clock port (by --clock's name, else the input named like a clock), once the
+    // board is seen to keep that very .kbit.
+    private static async Task<FpgaRunSettings> FastestAsync(BoardSession session, Options o, TimeSpan timeout, CancellationToken ct)
     {
         string path = o.Get("--kbit") ?? throw new UsageException(
             "missing --kbit: the .kbit the board keeps, to find the clock port by its name (--clock, else clk, clock…).");
         byte[] image = File.ReadAllBytes(path);
-        await FpgaRunPlan.RequireKeptAsync(session, image, path, timeout, ct);
-        return FpgaRunPlan.Settings(new FpgaRunRequest(image, path, FpgaRunMode.Fastest, Clock: o.Get("--clock")), ClockPortPolicy.IsClockPortName).ClockPort;
+        await FpgaRunPlan.RequireKeptAsync(session, Crc32.Compute(image), path, timeout, ct);
+        return FpgaRunPlan.Settings(new FpgaRunRequest(image, path, FpgaRunMode.Fastest, Clock: o.Get("--clock")), ClockPortPolicy.IsClockPortName);
     }
 
     // The stored .kbit as fast as the board runs it, for --seconds (2): its cycles per second between two status reads,
     // then stopped. The rate includes the board's own pauses (the loop's turn on core 1 every slice). With --pings N,
     // N PINGs before the run and N during it: what the FPGA costs the protocol's answers.
-    private static Task<int> SpeedAsync(BoardHost host, Options o, CancellationToken ct) =>
-        host.WithSessionAsync((session, timeout) => SpeedAsync(session, o, timeout, ct));
-
-    private static async Task<int> SpeedAsync(BoardSession session, Options o, TimeSpan timeout, CancellationToken ct)
+    private static async Task<int> SpeedAsync(Options o, CancellationToken ct)
     {
         int seconds = o.Int("--seconds") ?? 2, pings = o.Int("--pings") ?? 0;
         if (seconds == 0) throw new UsageException("--seconds must be at least 1.");
-        byte port = await ClockPortAsync(session, o, timeout, ct);
+        await using var board = await o.ConnectAsync(ct);
+        var session = board.Session;
+        var timeout = o.Timeout ?? session.Timeout;
+        var run = await FastestAsync(session, o, timeout, ct);
         string? idle = pings > 0 ? await PingsAsync(session, pings, timeout, ct) : null;
         bool record = o.Flag("--recorded");
-        var run = new FpgaRunSettings(FpgaRunMode.Fastest, port, 0, 0);
         if (record) await session.FpgaRunRecordedAsync(run, timeout, ct);
         else await session.FpgaRunAsync(run, timeout, ct);
         Exception? failure = null;

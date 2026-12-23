@@ -9,11 +9,18 @@ namespace Kmila.Hardware.Boards;
 /// A pin map's text as an editor changes it (HW-E8; before, the App's PinMapDocument): the one writer of the format
 /// <see cref="PinMap"/> reads (<c>board</c>, <c>bindings</c> with <c>name[i]</c> and <c>dir</c>, <c>clock</c>,
 /// <c>blocks</c>). It edits the JSON in place, so what it does not show (displays, pulls, a clock's pin, active low…) stays
-/// as written; <see cref="ToMap"/> reads the result as the board does, and <see cref="PinMap.Validate"/> checks it.
+/// as written (its comments do not: JSON keeps none). It reads what <see cref="PinMap"/> reads (comments, a trailing
+/// comma, keys in any case); <see cref="ToMap"/> reads the result as the board does, and <see cref="PinMap.Validate"/> checks it.
 /// </summary>
 public sealed class PinMapDocument
 {
     private static readonly JsonSerializerOptions Indented = new() { WriteIndented = true };
+    private static readonly JsonNodeOptions Keys = new() { PropertyNameCaseInsensitive = BoardModel.Json.PropertyNameCaseInsensitive };
+    private static readonly JsonDocumentOptions Reading = new()
+    {
+        CommentHandling = BoardModel.Json.ReadCommentHandling,
+        AllowTrailingCommas = BoardModel.Json.AllowTrailingCommas,
+    };
 
     private readonly JsonObject _root;
 
@@ -35,7 +42,7 @@ public sealed class PinMapDocument
         JsonNode? root;
         try
         {
-            root = JsonNode.Parse(text);
+            root = JsonNode.Parse(text, Keys, Reading);
         }
         catch (JsonException e)
         {
@@ -57,10 +64,10 @@ public sealed class PinMapDocument
         var bindings = new JsonArray();
         foreach (var p in ports.Where(p => !string.Equals(p.Name, clock, StringComparison.OrdinalIgnoreCase)))
             foreach (string port in p.Width == 1 ? [p.Name] : Enumerable.Range(p.Low, p.High - p.Low + 1).Select(i => $"{p.Name}[{i}]"))
-                bindings.Add(new JsonObject { ["port"] = port, ["pin"] = "", ["dir"] = p.IsOutput && !p.IsInput ? "out" : "in" });
-        var root = new JsonObject { ["board"] = board, ["bindings"] = bindings };
+                bindings.Add(new JsonObject { ["port"] = port, ["pin"] = "", ["dir"] = Spelled(p.IsOutput && !p.IsInput ? BindingDirection.Out : BindingDirection.In) });
+        var root = new JsonObject(Keys) { ["board"] = board, ["bindings"] = bindings };
         if (clock is not null)
-            root["clock"] = new JsonObject { ["port"] = clock, ["source"] = "timer", ["hz"] = hz ?? MapClock.DefaultHz };
+            root["clock"] = new JsonObject { ["port"] = clock, ["source"] = Spelled(ClockKind.Timer), ["hz"] = hz ?? MapClock.DefaultHz };
         var blockPins = new JsonObject();
         foreach (var block in blocks)
             if (HardBlocks.Find(block.Type) is { } type)
@@ -115,6 +122,9 @@ public sealed class PinMapDocument
 
     /// <summary>The map as the board reads it (<see cref="PinMap.Parse"/>); throws as it does when something is not usable.</summary>
     public PinMap ToMap() => PinMap.Parse(ToText(), Source);
+
+    // An enum as the reader spells it ("in", "out", "timer"…).
+    private static JsonNode? Spelled<T>(T value) => JsonSerializer.SerializeToNode(value, BoardModel.Json);
 
     // A number as written in the file or as set here: a map written by hand or by Kmila reads hz as a double.
     private static double? Number(JsonNode? node) => node is JsonValue v && v.TryGetValue(out double d) ? d : null;

@@ -24,7 +24,8 @@ Así se describe en HDL lo que en C/C++ se haría con sus drivers.
    - Se analiza el paquete, **nunca una entidad del bloque**: GHDL deja la instancia sin ligar (avisa `-Wbinding`).
    - yosys lee `kmila_hw.v` con `read_verilog -lib`, así que cada bloque queda como una celda.
 4. **Compilar para la placa:** `kmila-board fpga build --netlist design.json --map mapa.json --out d.kbit`. Los pines
-   de cada bloque se eligen en el mapa, nunca en el VHDL:
+   de cada bloque se eligen en el mapa, nunca en el VHDL. `kmila-board map new --model esp32-devkitc --netlist
+   design.json --out mapa.json` escribe un mapa con cada bit de los puertos y cada pin de cada bloque por elegir:
    ```json
    "blocks": { "u_pwm": { "out": "LED" }, "u_uart": { "tx": "GPIO17", "rx": "GPIO16" } }
    ```

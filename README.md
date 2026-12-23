@@ -108,6 +108,7 @@ encenderla. Kmila no se queda con la placa (D-HW29): solo usa el USB, la sesión
 en la flash; terminar la sesión no detiene el diseño ni suelta sus pines.
 
 ```bash
+kmila-board map new --model esp32-devkitc --netlist contador.json --out mapa.json  # bits y bloques; pines por elegir
 kmila-board fpga build --netlist contador.json --map maps/counter8-fpga-esp32.json --out contador.kbit
 kmila-board fpga load    --kbit contador.kbit --port /dev/ttyUSB0      # o --board kmila-a1b2c3 (Wi-Fi firmado)
 kmila-board fpga run     --kbit contador.kbit --port /dev/ttyUSB0      # el reloj del mapa (2 Hz), o --hz F / --fastest

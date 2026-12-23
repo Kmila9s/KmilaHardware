@@ -26,21 +26,33 @@ public class WifiTests
 
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(3);
 
-    /// <summary>A revision-2 fake board on an in-memory cable and a TCP listener on loopback, with this PC paired.</summary>
-    private sealed class Bench : IAsyncDisposable
+    /// <summary>
+    /// A revision-2 fake board on an in-memory cable and a TCP listener on loopback, with this PC paired; with
+    /// an FPGA, its FPGA (and the firmware it claims), and with
+    /// a session silence it ends a session that long silent (BoardHostTests).
+    /// </summary>
+    internal sealed class Bench : IAsyncDisposable
     {
         private readonly CancellationTokenSource _cts = new();
         private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
         private readonly Task _usbTask;
         private readonly Task _tcpTask;
+        private bool _disposed;
 
-        public Bench()
+        public Bench(FakeFpga? fpga = null, Version? firmware = null, TimeSpan? sessionSilence = null)
         {
             var (host, boardEnd) = PipeEnd.Create();
             Cable = host;
             var usable = Esp32.Pins.Where(p => p.Reserved is null).Select(p => p.Number);
             var inputOnly = Esp32.Pins.Where(p => !p.Caps.Contains(PinCapability.Out)).Select(p => p.Number);
-            Board = new FakeBoard(boardEnd, "esp32-devkitc", usable, inputOnly) { Capabilities = Rev2, Revision2 = true };
+            Board = new FakeBoard(boardEnd, "esp32-devkitc", usable, inputOnly)
+            {
+                Capabilities = fpga is null ? Rev2 : Rev2 with { Features = Rev2.Features | BoardFeatures.Fpga },
+                Revision2 = true,
+                Fpga = fpga,
+                Firmware = firmware,
+                SessionSilence = sessionSilence,
+            };
             Board.InputLevels[0] = true;  // BOOT released: rst = '0'
             Board.InputLevels[13] = true; // en loose with its pull-up: '1'
             Board.Paired["mac"] = Key;
@@ -61,8 +73,11 @@ public class WifiTests
 
         public BoardSession UsbSession() => new(Cable, "fake-port");
 
+        /// <summary>The board goes away (its cable and its TCP server); once.</summary>
         public async ValueTask DisposeAsync()
         {
+            if (_disposed) return;
+            _disposed = true;
             await _cts.CancelAsync();
             _listener.Stop();
             Cable.Unplug();
@@ -78,7 +93,7 @@ public class WifiTests
         return await task;
     }
 
-    private static async Task WaitFor(Func<bool> condition, string what)
+    internal static async Task WaitFor(Func<bool> condition, string what)
     {
         var deadline = DateTime.UtcNow.AddSeconds(5);
         while (!condition())

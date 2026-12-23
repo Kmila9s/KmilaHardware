@@ -128,9 +128,13 @@ public sealed class NativeFpga : IDisposable
     public FpgaSignal Port(string name) =>
         FindPort(name) ?? throw new KvfpgaException($"{_origin}: the design has no port {name}; it has {string.Join(", ", Ports.Select(p => p.Name))}.");
 
+    /// <summary>The port, watch or pad (GPIOn) named <paramref name="name"/>, in any case; null when the design has none.</summary>
+    public FpgaWatchSignal? FindWatchSignal(string name) =>
+        WatchSignals.FirstOrDefault(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
+
     /// <summary>The number FPGA_WATCH (and FPGA_RUN's clock port) gives the signal named <paramref name="name"/>, case ignored.</summary>
     public ushort WatchNumber(string name) =>
-        WatchSignals.FirstOrDefault(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase))?.Number ??
+        FindWatchSignal(name)?.Number ??
         throw new KvfpgaException($"{_origin}: the design has no port, watch or pin {name}; it has {string.Join(", ", WatchSignals.Select(s => s.Name))}.");
 
     public int Width(FpgaSignal signal) =>

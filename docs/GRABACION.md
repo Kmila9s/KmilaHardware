@@ -81,6 +81,9 @@ más rápido que eso llena el búfer: con su temporizador a una frecuencia menor
   segundos o pierde bytes; NOTAS, «enlace a 921 600») se pide de nuevo desde el mismo byte: la grabación llega entera.
 - `FpgaRecordingReader` (host) pide de nuevo tras 400 ms, hasta 5 veces. `fpga record` dice al final cuántas tramas
   llegaron dañadas o tarde y cuántas lecturas se repitieron.
+- La App y kmila-mcp graban con `BoardHost.RecordAsync` (HW-E8), sobre el mismo lector; `fpga record` también lo usa.
+  Devuelve lo mismo que `fpga record` imprime: el estado y los ciclos finales, los bytes, las lecturas repetidas y las
+  tramas apartadas.
 
 ## Registros (el flujo)
 Cada registro empieza con su tipo (1 byte). Los números van como varint LEB128; las palabras y los CRC, como 4 bytes

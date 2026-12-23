@@ -26,12 +26,14 @@ public sealed class BoardHost(BoardHostOptions options) : IAsyncDisposable
     private readonly SemaphoreSlim _gate = new(1, 1);
     private BoardCatalog? _catalog;
     private ConnectedBoard? _board;
-    private CancellationTokenSource? _keepAlive;
-    private Task? _keepAliveLoop;
-    private long _lastCall;
+    private TimeSpan _timeout;
+    private (CancellationTokenSource Cts, Task Loop)? _keepAlive;
     // The CRC32 of the .kbit this session saw the board keep (it loaded it, or a status said so): a session is one PC's
     // at a time, so it stays until this session loads another or erases it. A clocked run or a watch then asks no status.
     private uint? _kept;
+    // The .kbit the last call named, read once: the core opened on it (its ports and watches) and its CRC32. A watch
+    // repeated on the same image reads it no more; another image replaces it.
+    private (byte[] Image, string Name, NativeFpga Fpga, uint Crc)? _image;
 
     /// <summary>The open connection, or null; <see cref="BoardConnectionInfo.Lost"/> says when it stopped working.</summary>
     public BoardConnectionInfo? Connection { get; private set; }
@@ -87,11 +89,11 @@ public sealed class BoardHost(BoardHostOptions options) : IAsyncDisposable
         new(HardBlockSources.ModelsFile, HardBlockSources.Models, "their simulation models (only to simulate; the board runs the real blocks)"),
     ];
 
-    /// <summary>The serial ports and the boards on the network (mDNS, <paramref name="wait"/>; 2 s by default).</summary>
+    /// <summary>The serial ports and the boards on the network (mDNS, <paramref name="wait"/>; as long as a connection waits by default).</summary>
     public async Task<BoardsFound> FindAsync(TimeSpan? wait = null, CancellationToken ct = default)
     {
         var serial = SerialLink.Ports();
-        var net = await MdnsBrowser.BrowseAsync(wait ?? TimeSpan.FromSeconds(2), ct).ConfigureAwait(false);
+        var net = await MdnsBrowser.BrowseAsync(wait ?? new ConnectOptions().DiscoveryWait, ct).ConfigureAwait(false);
         return new BoardsFound(serial, net.Boards, net.Problems);
     }
 
@@ -114,18 +116,19 @@ public sealed class BoardHost(BoardHostOptions options) : IAsyncDisposable
                 Secrets = connect.Secrets ?? options.Secrets ?? SecretStores.ForThisSystem(),
             }, ct).ConfigureAwait(false);
             _board = board;
-            Connection = new BoardConnectionInfo(board.Link.Where, board.Hello, board.Link);
+            _timeout = connect.Timeout ?? options.Timeout ?? board.Session.Timeout;
+            Connection = new BoardConnectionInfo(board.Hello, board.Link);
             board.Session.Faulted += fault => OnLost(board, fault);
             if (options.KeepAlive)
             {
-                _keepAlive = new CancellationTokenSource();
-                _keepAliveLoop = KeepAliveAsync(board, _keepAlive.Token);
+                var cts = new CancellationTokenSource();
+                _keepAlive = (cts, KeepAliveAsync(board, cts.Token));
             }
             return Connection;
         }, changes: true);
 
     /// <summary>Closes the connection; a design running on the board goes on running.</summary>
-    public Task DisconnectAsync() => LockedAsync(async () => { await CloseAsync().ConfigureAwait(false); return true; }, changes: true);
+    public Task DisconnectAsync() => LockedAsync(CloseAsync, changes: true);
 
     /// <summary>
     /// Sends <paramref name="kbit"/> (named <paramref name="name"/> in messages) to the board, which keeps it. The core reads
@@ -134,16 +137,15 @@ public sealed class BoardHost(BoardHostOptions options) : IAsyncDisposable
     public Task<FpgaLoadReport> LoadAsync(byte[] kbit, string name, IProgress<int>? progress = null, CancellationToken ct = default) =>
         OnBoardAsync(async session =>
         {
-            string? warning;
-            using (var fpga = NativeFpga.Open(kbit, name))
-                warning = fpga.Pins.Count == 0 && !fpga.Blocks.SelectMany(b => b.Params).Any(p => p.Kind == FpgaParamKind.Pin)
-                    ? $"{name} has no board pins: on the board the design runs without touching any pin (build it with a pin map: kmila-board fpga build --map)."
-                    : null;
+            var (fpga, crc) = Image(kbit, name);
+            string? warning = fpga.Pins.Count == 0 && !fpga.Blocks.SelectMany(b => b.Params).Any(p => p.Kind == FpgaParamKind.Pin)
+                ? $"{name} has no board pins: on the board the design runs without touching any pin (build it with a pin map: kmila-board fpga build --map)."
+                : null;
             var watch = Stopwatch.StartNew();
             _kept = null;
-            await session.FpgaLoadAsync(kbit, progress, TimeoutOf(session), ct).ConfigureAwait(false);
-            _kept = Crc32.Compute(kbit);
-            return new FpgaLoadReport(kbit.Length, Crc32.Compute(kbit), watch.Elapsed, warning);
+            await session.FpgaLoadAsync(kbit, progress, _timeout, ct).ConfigureAwait(false);
+            _kept = crc;
+            return new FpgaLoadReport(kbit.Length, crc, watch.Elapsed, warning);
         }, changes: true);
 
     /// <summary>
@@ -154,9 +156,9 @@ public sealed class BoardHost(BoardHostOptions options) : IAsyncDisposable
         OnBoardAsync(async session =>
         {
             var settings = await SettingsAsync(session, run, ct).ConfigureAwait(false);
-            await session.FpgaRunAsync(settings, TimeoutOf(session), ct).ConfigureAwait(false);
+            await session.FpgaRunAsync(settings, _timeout, ct).ConfigureAwait(false);
             if (autorun)
-                await session.FpgaAutorunAsync(settings, TimeoutOf(session), ct).ConfigureAwait(false);
+                await session.FpgaAutorunAsync(settings, _timeout, ct).ConfigureAwait(false);
             return settings;
         }, changes: true);
 
@@ -165,7 +167,7 @@ public sealed class BoardHost(BoardHostOptions options) : IAsyncDisposable
         OnBoardAsync(async session =>
         {
             var settings = run is null ? null : await SettingsAsync(session, run, ct).ConfigureAwait(false);
-            await session.FpgaAutorunAsync(settings, TimeoutOf(session), ct).ConfigureAwait(false);
+            await session.FpgaAutorunAsync(settings, _timeout, ct).ConfigureAwait(false);
             return settings;
         }, changes: true);
 
@@ -180,19 +182,16 @@ public sealed class BoardHost(BoardHostOptions options) : IAsyncDisposable
         OnBoardAsync(async session =>
         {
             var settings = await SettingsAsync(session, run, ct).ConfigureAwait(false);
-            var timeout = TimeoutOf(session);
             int setAside = 0;
-            long bytes = 0;
             void Count(string _) => Interlocked.Increment(ref setAside);
-            var reader = new FpgaRecordingReader(session, timeout);
+            var reader = new FpgaRecordingReader(session, _timeout);
             session.Dropped += Count;
             try
             {
-                await session.FpgaRunRecordedAsync(settings, timeout, ct).ConfigureAwait(false);
+                await session.FpgaRunRecordedAsync(settings, _timeout, ct).ConfigureAwait(false);
                 started?.Invoke(settings);
-                var last = await reader.DrainAsync(data => { bytes += data.Length; take(data); }, pause ?? FpgaRecordingReader.Pause, ct: ct)
-                    .ConfigureAwait(false);
-                return new FpgaRecordOutcome(settings, last, bytes, reader.Retries, setAside);
+                var last = await reader.DrainAsync(take, pause ?? FpgaRecordingReader.Pause, ct: ct).ConfigureAwait(false);
+                return new FpgaRecordOutcome(settings, last, (long)reader.Received, reader.Retries, setAside);
             }
             finally
             {
@@ -202,22 +201,21 @@ public sealed class BoardHost(BoardHostOptions options) : IAsyncDisposable
 
     /// <summary>Stops the FPGA; its pins go back to input and its .kbit stays.</summary>
     public Task StopAsync(CancellationToken ct = default) =>
-        OnBoardAsync(async session => { await session.FpgaStopAsync(TimeoutOf(session), ct).ConfigureAwait(false); return true; }, changes: true);
+        OnBoardAsync(session => session.FpgaStopAsync(_timeout, ct), changes: true);
 
     /// <summary>Stops the FPGA and erases its .kbit and autorun: the board is only the bridge again.</summary>
     public Task EraseAsync(CancellationToken ct = default) =>
-        OnBoardAsync(async session =>
+        OnBoardAsync(session =>
         {
             _kept = null;
-            await session.FpgaEraseAsync(TimeoutOf(session), ct).ConfigureAwait(false);
-            return true;
+            return session.FpgaEraseAsync(_timeout, ct);
         }, changes: true);
 
     /// <summary>The FPGA's status; with <paramref name="kbit"/>, also whether the board keeps that very .kbit.</summary>
     public Task<FpgaStatusReport> StatusAsync(byte[]? kbit = null, CancellationToken ct = default) =>
         OnBoardAsync(async session =>
         {
-            var s = await session.FpgaStatusAsync(TimeoutOf(session), ct).ConfigureAwait(false);
+            var s = await session.FpgaStatusAsync(_timeout, ct).ConfigureAwait(false);
             _kept = s.State == FpgaBoardState.Empty ? null : s.Crc32;
             bool? mine = kbit is null || s.State == FpgaBoardState.Empty ? null : Crc32.Compute(kbit) == s.Crc32;
             return new FpgaStatusReport(s, mine, s.Problem == FpgaProblem.None ? null : Messages.DescribeFpgaProblem(s, NativeFpga.Describe));
@@ -237,11 +235,10 @@ public sealed class BoardHost(BoardHostOptions options) : IAsyncDisposable
     public Task<FpgaWatchSample> WatchAsync(byte[] kbit, string name, IReadOnlyList<string>? signals, CancellationToken ct = default) =>
         OnBoardAsync(async session =>
         {
-            IReadOnlyList<FpgaWatchSignal> chosen;
-            using (var fpga = NativeFpga.Open(kbit, name))
-                chosen = FpgaPorts.Watched(fpga, signals, name);
-            await RequireKeptAsync(session, kbit, name, ct).ConfigureAwait(false);
-            var reply = await session.FpgaWatchAsync([.. chosen.Select(s => s.Number)], TimeoutOf(session), ct).ConfigureAwait(false);
+            var (fpga, crc) = Image(kbit, name);
+            var chosen = FpgaPorts.Watched(fpga, signals);
+            await RequireKeptAsync(session, crc, name, ct).ConfigureAwait(false);
+            var reply = await session.FpgaWatchAsync([.. chosen.Select(s => s.Number)], _timeout, ct).ConfigureAwait(false);
             return new FpgaWatchSample(reply.Cycles,
                 [.. reply.Values.Select((v, k) => (chosen[k].Name, FpgaBits.ToText(v.Words, chosen[k].Width)))]);
         }, changes: false);
@@ -250,42 +247,57 @@ public sealed class BoardHost(BoardHostOptions options) : IAsyncDisposable
     // checks that the board keeps its .kbit, whose clock port it names.
     private async Task<FpgaRunSettings> SettingsAsync(BoardSession session, FpgaRunRequest run, CancellationToken ct)
     {
-        var settings = FpgaRunPlan.Settings(run, options.IsClockName);
-        if (run.Mode != FpgaRunMode.Free)
-            await RequireKeptAsync(session, run.Kbit!, run.Name, ct).ConfigureAwait(false);
+        if (run.Mode == FpgaRunMode.Free || run.Kbit is null)
+            return FpgaRunPlan.Settings(run, options.IsClockName);  // a free run, or the request's own error
+        var (fpga, crc) = Image(run.Kbit, run.Name);
+        var settings = FpgaRunPlan.Settings(run, options.IsClockName, fpga);
+        await RequireKeptAsync(session, crc, run.Name, ct).ConfigureAwait(false);
         return settings;
     }
 
-    private async Task RequireKeptAsync(BoardSession session, byte[] kbit, string name, CancellationToken ct)
+    private async Task RequireKeptAsync(BoardSession session, uint crc, string name, CancellationToken ct)
     {
-        uint crc = Crc32.Compute(kbit);
         if (_kept == crc) return;
-        await FpgaRunPlan.RequireKeptAsync(session, kbit, name, TimeoutOf(session), ct).ConfigureAwait(false);
+        await FpgaRunPlan.RequireKeptAsync(session, crc, name, _timeout, ct).ConfigureAwait(false);
         _kept = crc;
     }
 
-    /// <summary>
-    /// <paramref name="work"/> on the session itself, with the answers' timeout, one call at a time like the rest: for
-    /// measurements and tools that speak the protocol (kmila-board fpga speed). What it changes on the board is its own.
-    /// </summary>
-    public Task<T> WithSessionAsync<T>(Func<BoardSession, TimeSpan, Task<T>> work) =>
-        OnBoardAsync(session => work(session, TimeoutOf(session)), changes: true);
-
-    private TimeSpan TimeoutOf(BoardSession session) => options.Timeout ?? session.Timeout;
-
-    // A call on the board's session, one at a time; a lost connection says so, with why.
-    private Task<T> OnBoardAsync<T>(Func<BoardSession, Task<T>> work, bool changes) =>
-        LockedAsync(() => work(SessionOrThrow()), changes);
-
-    private BoardSession SessionOrThrow()
+    // Under the gate: the core on `kbit` and its CRC32, opened once for the same image (a watch every half second).
+    private (NativeFpga Fpga, uint Crc) Image(byte[] kbit, string name)
     {
-        var board = _board ?? throw new BoardException(
-            "no board is connected: connect one first (a USB port, tcp:host, an IP or a kmila-* name; kmila-board find lists them).");
-        if (board.Session.Fault is { } fault)
-            throw new BoardException($"{board.Link.Where}: the connection with {board.Hello.BoardId} was lost ({fault.Message.TrimEnd('.')}); " +
-                                     "connect it again.", fault) { Kind = BoardFailure.SessionEnded };
-        return board.Session;
+        if (_image is { } image && ReferenceEquals(image.Image, kbit) && image.Name == name)
+            return (image.Fpga, image.Crc);
+        var fpga = NativeFpga.Open(kbit, name);  // throws for a .kbit the core refuses, saying why
+        _image?.Fpga.Dispose();
+        _image = (kbit, name, fpga, Crc32.Compute(kbit));
+        return (fpga, _image.Value.Crc);
     }
+
+    // A call on the board's session, one at a time. A session that ended (before or during the call) says the connection
+    // was lost, why, and to connect again.
+    private Task<T> OnBoardAsync<T>(Func<BoardSession, Task<T>> work, bool changes) =>
+        LockedAsync(async () =>
+        {
+            var board = _board ?? throw new BoardException(
+                "no board is connected: connect one first (a USB port, tcp:host, an IP or a kmila-* name; kmila-board find lists them).");
+            try
+            {
+                if (board.Session.Fault is { } fault)
+                    throw fault;
+                return await work(board.Session).ConfigureAwait(false);
+            }
+            catch (BoardException e) when (e.Kind == BoardFailure.SessionEnded)
+            {
+                throw new BoardException($"{board.Link.Where}: the connection with {board.Hello.BoardId} was lost ({e.Message.TrimEnd('.')}); " +
+                                         "connect it again.", e) { Kind = BoardFailure.SessionEnded };
+            }
+        }, changes);
+
+    private Task OnBoardAsync(Func<BoardSession, Task> work, bool changes) =>
+        OnBoardAsync(async session => { await work(session).ConfigureAwait(false); return true; }, changes);
+
+    private Task LockedAsync(Func<Task> work, bool changes) =>
+        LockedAsync(async () => { await work().ConfigureAwait(false); return true; }, changes);
 
     private async Task<T> LockedAsync<T>(Func<Task<T>> work, bool changes)
     {
@@ -296,7 +308,6 @@ public sealed class BoardHost(BoardHostOptions options) : IAsyncDisposable
         }
         finally
         {
-            Volatile.Write(ref _lastCall, Stopwatch.GetTimestamp());
             _gate.Release();
             if (changes) Changed?.Invoke();
         }
@@ -311,16 +322,16 @@ public sealed class BoardHost(BoardHostOptions options) : IAsyncDisposable
         Changed?.Invoke();
     }
 
-    // A PING once KeepOpenEvery passed since anything reached the board: a board ends a session after 3 s of silence over
-    // USB (and goes back to 115 200 baud), 15 s over Wi-Fi. A call on the board keeps it open by itself, so the PING waits
-    // its turn behind it and is skipped if the call just spoke to the board.
+    // A PING once KeepOpenEvery passed since the last frame reached the board: a board ends a session after 3 s of silence
+    // over USB (and goes back to 115 200 baud), 15 s over Wi-Fi. A call keeps it open by itself, so the PING waits its turn
+    // behind it (the session matches one PONG at a time) and is skipped if the call just spoke to the board.
     private async Task KeepAliveAsync(ConnectedBoard board, CancellationToken ct)
     {
         try
         {
             while (true)
             {
-                var due = BoardSession.KeepOpenEvery - Stopwatch.GetElapsedTime(Volatile.Read(ref _lastCall));
+                var due = BoardSession.KeepOpenEvery - board.Session.SinceLastSent;
                 if (due > TimeSpan.Zero)
                 {
                     await Task.Delay(due, ct).ConfigureAwait(false);
@@ -331,10 +342,8 @@ public sealed class BoardHost(BoardHostOptions options) : IAsyncDisposable
                 {
                     if (board.Session.Fault is not null)
                         return;  // OnLost said why
-                    if (Stopwatch.GetElapsedTime(Volatile.Read(ref _lastCall)) < BoardSession.KeepOpenEvery)
-                        continue;  // a call reached the board while this waited its turn
-                    Volatile.Write(ref _lastCall, Stopwatch.GetTimestamp());
-                    await board.Session.PingAsync(TimeoutOf(board.Session), ct).ConfigureAwait(false);
+                    if (board.Session.SinceLastSent >= BoardSession.KeepOpenEvery)
+                        await board.Session.PingAsync(_timeout, ct).ConfigureAwait(false);
                 }
                 catch (BoardException e) when (e.Kind != BoardFailure.SessionEnded)
                 {
@@ -365,13 +374,12 @@ public sealed class BoardHost(BoardHostOptions options) : IAsyncDisposable
         _board = null;
         _kept = null;
         Connection = null;
-        if (_keepAlive is { } keepAlive)
+        if (_keepAlive is var (cts, loop))
         {
-            await keepAlive.CancelAsync().ConfigureAwait(false);
-            await _keepAliveLoop!.ConfigureAwait(false);
-            keepAlive.Dispose();
             _keepAlive = null;
-            _keepAliveLoop = null;
+            await cts.CancelAsync().ConfigureAwait(false);
+            await loop.ConfigureAwait(false);
+            cts.Dispose();
         }
         if (board is not null)
             await board.DisposeAsync().ConfigureAwait(false);
@@ -379,15 +387,9 @@ public sealed class BoardHost(BoardHostOptions options) : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        await _gate.WaitAsync().ConfigureAwait(false);
-        try
-        {
-            await CloseAsync().ConfigureAwait(false);
-        }
-        finally
-        {
-            _gate.Release();
-        }
+        await LockedAsync(CloseAsync, changes: false).ConfigureAwait(false);
+        _image?.Fpga.Dispose();
+        _image = null;
         _gate.Dispose();
     }
 }

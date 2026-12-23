@@ -1,5 +1,6 @@
 using Kmila.Hardware.Boards;
 using Kmila.Hardware.Fpga;
+using Kmila.Hardware.Fpga.Yosys;
 using Kmila.Hardware.Service;
 using Kmila.Shared.Services;
 
@@ -18,27 +19,18 @@ internal static class MapCommands
         _ => throw new UsageException($"unknown map command '{sub}' (new)."),
     };
 
-    // The design's ports and blocks as fpga build sees them (the netlist compiled), its clock by --clock or by Kmila's rule.
+    // The design's ports and blocks as the synthesized netlist has them (nothing compiled: a map comes before the .kbit),
+    // its clock by --clock or by Kmila's rule.
     private static int New(Options o)
     {
         string output = o.Require("--out");
         if (File.Exists(output))
             throw new UsageException($"--out {output} already exists: choose another file or remove that one (a map is not overwritten).");
-        string model = o.Require("--model");
-        var board = BoardCatalog.Load(o.BoardsDir).Get(model);
+        var board = BoardCatalog.Load(o.BoardsDir).Get(o.Require("--model"));
         string netlist = o.Require("--netlist");
-        var compiled = FpgaCommands.Compile(netlist, o.Get("--top"), watches: false).Compiled.Bitstream;
-        string? clock;
-        using (var fpga = NativeFpga.Open(compiled.ToBytes(), netlist))
-            clock = o.Get("--clock") is { } name
-                ? FpgaPorts.Input(fpga, name, netlist, BoardRequestPart.Clock).Name
-                : FpgaPorts.FindClock(fpga, ClockPortPolicy.IsClockPortName)?.Name;
-        double? hz = o.Get("--hz") is { } text
-            ? double.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double f) && f > 0
-                ? f
-                : throw new UsageException($"--hz expects a frequency in Hz greater than 0 (0.5, 2, 1000…), got '{text}'.")
-            : null;
-        var map = PinMapDocument.New(board.Id, BoardLink.PortsOf(compiled), BoardLink.BlocksOf(compiled), clock, hz, output);
+        var (ports, blocks) = BoardLink.Of(new YosysJsonSource(FpgaFiles.ReadText(netlist), netlist).Read(o.Get("--top")));
+        string? clock = FpgaPorts.Clock(ports, o.Get("--clock"), netlist, ClockPortPolicy.IsClockPortName)?.Name;
+        var map = PinMapDocument.New(board.Id, ports, blocks, clock, o.Hz(), output);
         File.WriteAllText(output, map.ToText());
         Console.WriteLine($"{output}: mapa de {netlist} para {board.Id}: {map.Bindings.Count} bits de puertos y {map.BlockPins.Count} pines de bloques " +
                           $"por elegir{(clock is null ? ", sin reloj" : $", reloj {clock} en el temporizador de la placa")}. Pon un pin en cada \"pin\" vacío " +

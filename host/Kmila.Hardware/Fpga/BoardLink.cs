@@ -55,6 +55,14 @@ public static class BoardLink
     public static IReadOnlyList<DesignBlock> BlocksOf(Bitstream b) => [.. b.Blocks.Select(k => new DesignBlock(k.Name, k.Type))];
 
     /// <summary>
+    /// The same ports and blocks read from the synthesized netlist, before it is compiled (a new pin map): its ports bit
+    /// by bit from 0, and its cells of a block type.
+    /// </summary>
+    public static (IReadOnlyList<DesignPort> Ports, IReadOnlyList<DesignBlock> Blocks) Of(Netlist n) =>
+        ([.. n.Ports.Select(p => new DesignPort(p.Name, p.Direction == PortDirection.Input, p.Direction == PortDirection.Output, p.Bits.Count, 0, p.Bits.Count - 1))],
+         DesignBlock.Among(n.Cells.Select(c => (c.Name, c.Type))));
+
+    /// <summary>
     /// The block with its pins from the map as parameters (kind pin: the GPIO, and active low for a part that is, as
     /// in bindings), after its generics and clock; a pin parameter it had is replaced.
     /// </summary>

@@ -69,6 +69,22 @@ public class PinMapDocumentTests
             Assert.True(written.Contains(kept, StringComparison.Ordinal), $"editing a pin must keep {kept} as written; the map is now:\n{written}");
     }
 
+    [Fact]
+    public void A_map_the_board_reads_with_comments_a_trailing_comma_and_keys_in_any_case_is_read_too()
+    {
+        const string text = """
+            {
+              // written by hand
+              "Board": "esp32-devkitc",
+              "Bindings": [ { "Port": "led", "Pin": "LED", "Dir": "out" }, ],
+            }
+            """;
+        var map = PinMap.Parse(text, "hand.json");
+        var doc = PinMapDocument.Parse(text, "hand.json");
+        Assert.True(doc.Board == map.Board && doc.Bindings is [{ Port: "led", Pin: "LED", Dir: "out" }],
+            $"what PinMap reads ({map.Board}, {map.Bindings.Count} binding) the writer reads as well; got {doc.Board}, {string.Join(", ", doc.Bindings)}.");
+    }
+
     [Theory]
     [InlineData("{\n  \"board\": ,\n}", "line 2")]
     [InlineData("{ \"bindings\": [] }", "no \"board\"")]

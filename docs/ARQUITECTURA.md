@@ -67,6 +67,28 @@ temporizadores, PWM y ADC. Lo que Kmila use se declara aquí y, si es un pin, en
 - **Leer por posición:** la placa guarda lo enviado hasta la siguiente lectura, porque el enlace USB a 921 600 baudios
   pierde o retiene tramas (`GRABACION.md`).
 
+## El servicio de la placa (HW-E8)
+- **Una sola lógica para la CLI, la App y kmila-mcp:** `Service/BoardHost` tiene una conexión a la vez y atiende las
+  llamadas en serie. Devuelve datos tipados y nunca escribe en la consola.
+  - Ofrece: conectar, cargar, correr, grabar, detener, borrar, estado y watch; el catálogo, la revisión del mapa, los
+    tipos de bloque y la librería.
+  - `kmila-board fpga …` es una capa delgada encima: lee opciones e imprime en español.
+  - La App lo usa a través de su adaptador de `IBoardHost` (cola de la UI, P23).
+- **Qué decide el servicio:**
+  - el puerto del reloj, por nombre sin distinguir mayúsculas o por la regla del reloj, que la CLI y la App pasan
+    como función (`Kmila.Hardware` no referencia Shared);
+  - las señales de un watch;
+  - que la placa guarde ese mismo `.kbit` (lo dice con los dos CRC32).
+  Una petición sin sentido (`BoardRequestException`) dice qué parte falla: modo, Hz, reloj, entrada o señal.
+- **La sesión viva:** la placa cierra una sesión tras 3 s sin tramas por USB (vuelve a 115 200 baudios) o 15 s por
+  Wi-Fi. Mientras nadie llama, el servicio hace PING al cumplirse `BoardSession.KeepOpenEvery` (1 s) desde lo último que
+  llegó a la placa, así que una conexión abierta en la App sigue viva.
+- **La conexión que cae:** si la sesión falla (la placa se reinició, el cable, la red), `Connection.Lost` dice por qué
+  y `Changed` avisa. La siguiente llamada dice que se perdió y que hay que conectarla de nuevo.
+  - `BoardException.Kind` distingue: sin respuesta (se puede reintentar), rechazada y sesión terminada.
+- **Funciones del firmware:** `FirmwareFeatures` es la tabla de qué versión trae cada función (bloques 0.6.0,
+  grabación 0.7.0); la usan el servicio y los mensajes que piden actualizar el firmware.
+
 ## Variantes de firmware
 - **debug:** bus de depuración propio (mensajes `LOG` y `STATS`, eco de cada orden); más didáctico; cuesta tiempo de
   la placa.
@@ -94,6 +116,8 @@ La variante se compila con `-DKMILA_VARIANT_DEBUG=1` o `-DKMILA_VARIANT_DEBUG=0`
 | Núcleo de FPGA virtual | `core/` en C/C++ (`kvfpga`): el mismo código en el firmware (`lib_deps = symlink://../core`) y en la librería nativa de la PC (`NativeFpga`) |
 | La FPGA en la placa: carga por trozos, corrida, pines del `.kbit`, watches, estado, arranque automático | `firmware/lib/kmila_fpga` (lógica pura, con pruebas nativas); `firmware/src/fpga.cpp` solo pone la flash (LittleFS), la tarea del núcleo 1, el temporizador y los pads; en la PC, `BoardSession.Fpga` y `kmila-board fpga` |
 | Pines del `.kbit` (mapa → sección «Pines») | `Fpga/BoardLink` sobre `PinMap`, `PinMapValidator` y `BoardModel` (los mismos del puente) |
+| Escribir un mapa de pines | `Boards/PinMapDocument`, el único escritor (`kmila-board map new`, la App); lo lee `PinMap.Parse` |
+| La lógica de la placa para la CLI, la App y kmila-mcp | `Service/BoardHost` (`FpgaRunPlan`, `FpgaPorts`), con la sesión viva; `kmila-board fpga` y la App encima |
 | Grabar una corrida y reproducirla | `core/src/kvfpga_record.cpp` (placa y PC); en la PC, `Fpga/FpgaRecorder`, `FpgaReplay`, `KrecFile` y `Transport/FpgaRecordingReader` |
 
 ## Flujo de M-Puente

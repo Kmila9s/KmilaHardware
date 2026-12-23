@@ -12,6 +12,9 @@ internal static class TestDesigns
     public static NativeFpga Open(string json, string top, string origin) =>
         NativeFpga.Open(BitstreamCompiler.Compile(new YosysJsonSource(json, origin).Read(top)).Bitstream.ToBytes(), origin);
 
+    /// <summary>The path of the board's <paramref name="name"/> .kbit (conformance/kvfpga/board/NAME-esp32.kbit: counter8, lfsr8…).</summary>
+    public static string BoardKbit(string name) => Path.Combine(AppContext.BaseDirectory, "conformance", "kvfpga", "board", $"{name}-esp32.kbit");
+
     /// <summary>A netlist file (.json or .json.gz).</summary>
     public static NativeFpga OpenFile(string path, string top) => Open(FpgaFiles.ReadText(path), top, path);
 }

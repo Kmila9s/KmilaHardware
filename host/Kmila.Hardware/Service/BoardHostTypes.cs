@@ -33,8 +33,11 @@ public sealed record BoardHostOptions
 }
 
 /// <summary>The open connection: where, the board's hello, the link and, once it failed, why.</summary>
-public sealed record BoardConnectionInfo(string Where, BoardHello Hello, LinkInfo Link)
+public sealed record BoardConnectionInfo(BoardHello Hello, LinkInfo Link)
 {
+    /// <summary>Where the board is: its port, or its name and address on the network.</summary>
+    public string Where => Link.Where;
+
     /// <summary>Whether the board's firmware runs the board's blocks (.kbit format 2).</summary>
     public bool RunsBlocks => Hello.Has(FirmwareFeature.Blocks);
 

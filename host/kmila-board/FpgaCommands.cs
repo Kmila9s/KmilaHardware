@@ -94,14 +94,13 @@ internal static class FpgaCommands
     {
         int cycles = o.Int("--cycles") ?? 10;
         int every = o.Int("--every") ?? 1;
-        string origin = o.Get("--kbit") ?? o.Get("--netlist") ?? "the design";
-        var clock = FpgaPorts.Clock(fpga, o.Get("--clock"), origin, ClockPortPolicy.IsClockPortName);
+        var clock = FpgaPorts.Clock(fpga, o.Get("--clock"), ClockPortPolicy.IsClockPortName);
         var inputs = new List<(FpgaSignal, uint[])>();
         foreach (var set in o.Get("--set") is null ? Array.Empty<string>() : o.All("--set"))
         {
             int eq = set.IndexOf('=', StringComparison.Ordinal);
             if (eq <= 0) throw new UsageException($"--set expects PORT=VALUE (bits, or 0x and hex digits), got '{set}'.");
-            var port = FpgaPorts.Input(fpga, set[..eq], origin);
+            var port = FpgaPorts.Input(fpga, set[..eq]);
             inputs.Add((port, Value(set[(eq + 1)..], fpga.Width(port), set)));
         }
         using var blocks = Blocks(fpga, o);
@@ -222,7 +221,7 @@ internal static class FpgaCommands
         return (NativeFpga.Open(image, origin), Crc32.Compute(image));
     }
 
-    internal static (Netlist Netlist, FpgaCompileResult Compiled) Compile(string path, string? top, bool watches)
+    private static (Netlist Netlist, FpgaCompileResult Compiled) Compile(string path, string? top, bool watches)
     {
         var netlist = new YosysJsonSource(FpgaFiles.ReadText(path), path).Read(top);
         var compiled = BitstreamCompiler.Compile(netlist, new FpgaCompileOptions(Watches: watches));

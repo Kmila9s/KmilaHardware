@@ -20,7 +20,7 @@ public class FpgaRecordingTests
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(3);
     private static readonly FpgaRunSettings Timer2Hz = new(FpgaRunMode.Timer, 0, 2_000, 0);
 
-    private static string Kbit(string name) => Path.Combine(AppContext.BaseDirectory, "conformance", "kvfpga", "board", $"{name}-esp32.kbit");
+    private static string Kbit(string name) => TestDesigns.BoardKbit(name);
 
     // ---- Revision 5 ----
 

@@ -8,9 +8,9 @@ namespace Kmila.Hardware.Transport;
 /// </summary>
 public enum FirmwareFeature
 {
-    /// <summary>The board's blocks (.kbit format 2, HW-E6): <see cref="BoardSession.BlocksFirmware"/>.</summary>
+    /// <summary>The board's blocks (.kbit format 2, HW-E6): firmware 0.6.0.</summary>
     Blocks,
-    /// <summary>Recording a run (revision 5, HW-E7): <see cref="BoardSession.RecordingFirmware"/>.</summary>
+    /// <summary>Recording a run (revision 5, HW-E7): firmware 0.7.0.</summary>
     Recording,
 }
 
@@ -20,10 +20,12 @@ public static class FirmwareFeatures
     /// <summary>The first firmware that has <paramref name="feature"/>.</summary>
     public static Version Least(FirmwareFeature feature) => feature switch
     {
-        FirmwareFeature.Blocks => BoardSession.BlocksFirmware,
-        FirmwareFeature.Recording => BoardSession.RecordingFirmware,
+        FirmwareFeature.Blocks => Blocks,
+        FirmwareFeature.Recording => Recording,
         _ => throw new ArgumentOutOfRangeException(nameof(feature), feature, "a firmware feature without its first version in FirmwareFeatures.Least"),
     };
+
+    private static readonly Version Blocks = new(0, 6, 0), Recording = new(0, 7, 0);
 
     /// <summary>Whether the board that said <paramref name="hello"/> has <paramref name="feature"/>.</summary>
     public static bool Has(this BoardHello hello, FirmwareFeature feature) => hello.Firmware >= Least(feature);

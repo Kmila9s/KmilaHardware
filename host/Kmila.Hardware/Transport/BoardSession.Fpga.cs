@@ -9,12 +9,11 @@ namespace Kmila.Hardware.Transport;
 /// </summary>
 public sealed partial class BoardSession
 {
-    /// <summary>The first firmware that runs the board's blocks (.kbit format 2, HW-E6). The hello has no capability bit
-    /// for them (its byte is full, and one more would break 0.5.0 hosts): the firmware version says it.</summary>
-    public static readonly Version BlocksFirmware = new(0, 6, 0);
+    /// <summary>The first firmware that runs the board's blocks (<see cref="FirmwareFeature.Blocks"/>).</summary>
+    public static Version BlocksFirmware => FirmwareFeatures.Least(FirmwareFeature.Blocks);
 
-    /// <summary>The first firmware that records a run (revision 5, HW-E7): said by the version too, as the blocks.</summary>
-    public static readonly Version RecordingFirmware = new(0, 7, 0);
+    /// <summary>The first firmware that records a run (<see cref="FirmwareFeature.Recording"/>).</summary>
+    public static Version RecordingFirmware => FirmwareFeatures.Least(FirmwareFeature.Recording);
 
     /// <summary>
     /// Sends <paramref name="image"/> in chunks of <see cref="Messages.FpgaMaxChunk"/> bytes, one ACK each, and waits for

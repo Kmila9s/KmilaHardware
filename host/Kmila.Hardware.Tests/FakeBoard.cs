@@ -167,7 +167,7 @@ internal sealed class FakeBoard
     public int DamagedHellos { get; set; }
     private long _garbledUntil;
     private FakeLink? _owner;
-    private long _ownerHeardAt;
+    private TimeSpan _ownerHeardAt;
 
     /// <summary>
     /// Test knob: the board ends a session after this long without a frame from its owner, as the firmware does (3 s over
@@ -328,7 +328,7 @@ internal sealed class FakeBoard
 
     private async Task HandleAsync(FakeLink link, Frame f)
     {
-        if (_owner == link && SessionSilence is { } silence && System.Diagnostics.Stopwatch.GetElapsedTime(_ownerHeardAt) > silence
+        if (_owner == link && SessionSilence is { } silence && _clock.Elapsed - _ownerHeardAt > silence
             && f.Type != MessageType.Hello)
             EndSession();
         try
@@ -338,7 +338,7 @@ internal sealed class FakeBoard
         finally
         {
             // Heard from the owner: also the frame that made it the owner (HELLO over USB, AUTH over TCP).
-            if (_owner == link) _ownerHeardAt = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (_owner == link) _ownerHeardAt = _clock.Elapsed;
         }
     }
 
@@ -544,7 +544,6 @@ internal sealed class FakeBoard
                     watched[11 + 7 * i] = 1;
                     BinaryPrimitives.WriteUInt32LittleEndian(watched.AsSpan(12 + 7 * i), fpga.WatchValue(signals[i]));
                 }
-                fpga.Watched.Add(signals);
                 await SendAsync(link, new Frame(MessageType.FpgaWatchReply, f.Seq, watched)).ConfigureAwait(false);
                 return true;
             }
@@ -938,9 +937,6 @@ internal sealed class FakeFpga
 
     /// <summary>The value FPGA_WATCH gives each signal (one word).</summary>
     public Func<ushort, uint> WatchValue { get; init; } = _ => 0;
-
-    /// <summary>The signals of each FPGA_WATCH, in order.</summary>
-    public List<ushort[]> Watched { get; } = [];
 
     /// <summary>How many FPGA_STATUS the board answered.</summary>
     public int StatusAsked { get; set; }

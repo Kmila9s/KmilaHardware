@@ -18,7 +18,7 @@ namespace Kmila.Hardware.Tests;
 public class Esp32BoardHostHardwareTests(ITestOutputHelper output)
 {
     private const string Name = "counter8-esp32.kbit";
-    private static readonly byte[] Counter = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "conformance", "kvfpga", "board", Name));
+    private static readonly byte[] Counter = File.ReadAllBytes(TestDesigns.BoardKbit("counter8"));
 
     private BoardHost NewHost() => new(new BoardHostOptions
     {

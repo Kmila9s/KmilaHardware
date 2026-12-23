@@ -1,6 +1,4 @@
 using System.Buffers.Binary;
-using System.Net;
-using System.Net.Sockets;
 using Kmila.Hardware.Boards;
 using Kmila.Hardware.Fpga;
 using Kmila.Hardware.Protocol;
@@ -19,40 +17,21 @@ namespace Kmila.Hardware.Tests;
 public class BoardHostTests
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(3);
-    private static readonly string Boards = Path.Combine(AppContext.BaseDirectory, "boards");
-    private static readonly BoardModel Esp32 = BoardCatalog.Load(Boards).Get("esp32-devkitc");
 
-    private static byte[] Kbit(string name) =>
-        File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "conformance", "kvfpga", "board", $"{name}-esp32.kbit"));
+    private static byte[] Kbit(string name) => File.ReadAllBytes(TestDesigns.BoardKbit(name));
 
-    /// <summary>A fake ESP32 with firmware 0.7.0 that keeps what it loads, served over TCP, and a BoardHost on it.</summary>
+    /// <summary>WifiTests' fake board, with an FPGA that keeps what it loads and firmware 0.7.0, and a BoardHost on it.</summary>
     private sealed class Bench : IAsyncDisposable
     {
-        private readonly CancellationTokenSource _cts = new();
-        private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
-        private readonly Task _usbTask;
-        private readonly Task _tcpTask;
-        private readonly byte[] _key = LinkAuth.NewKey();
+        private readonly WifiTests.Bench _board;
 
         public Bench(TimeSpan? silence = null, bool keepAlive = true, Func<ushort, uint>? watch = null)
         {
-            var (_, boardEnd) = PipeEnd.Create();
             Fpga = new FakeFpga { KeepsWhatItLoads = true, WatchValue = watch ?? (_ => 0) };
-            Board = new FakeBoard(boardEnd, "esp32-devkitc", Esp32.Pins.Where(p => p.Reserved is null).Select(p => p.Number))
-            {
-                Capabilities = WifiTests.Rev2 with { Features = WifiTests.Rev2.Features | BoardFeatures.Fpga },
-                Revision2 = true,
-                Fpga = Fpga,
-                Firmware = new Version(0, 7, 0),
-                SessionSilence = silence,
-            };
-            Board.Paired["mac"] = _key;
-            _listener.Start();
-            _usbTask = Board.RunAsync(_cts.Token);
-            _tcpTask = Board.ServeTcpAsync(_listener, _cts.Token);
+            _board = new WifiTests.Bench(Fpga, new Version(0, 7, 0), silence);
             Host = new BoardHost(new BoardHostOptions
             {
-                BoardsDir = Boards,
+                BoardsDir = Path.Combine(AppContext.BaseDirectory, "boards"),
                 IsClockName = ClockPortPolicy.IsClockPortName,
                 Secrets = new Secrets.InMemorySecretStore(),
                 Timeout = Timeout,
@@ -60,27 +39,19 @@ public class BoardHostTests
             });
         }
 
-        public FakeBoard Board { get; }
         public FakeFpga Fpga { get; }
         public BoardHost Host { get; }
 
         public Task<BoardConnectionInfo> ConnectAsync() =>
-            Host.ConnectAsync(BoardAddress.Parse($"tcp:127.0.0.1:{((IPEndPoint)_listener.LocalEndpoint).Port}"),
-                new ConnectOptions { Key = _key }, CancellationToken.None);
+            Host.ConnectAsync(_board.Address, new ConnectOptions { Key = _board.Key }, CancellationToken.None);
 
         /// <summary>The board's side goes away (its TCP server stops), as when the board restarts or the network drops.</summary>
-        public async Task UnplugAsync()
-        {
-            await _cts.CancelAsync();
-            _listener.Stop();
-            await Task.WhenAll(_usbTask, _tcpTask);
-        }
+        public ValueTask UnplugAsync() => _board.DisposeAsync();
 
         public async ValueTask DisposeAsync()
         {
             await Host.DisposeAsync();
-            if (!_cts.IsCancellationRequested) await UnplugAsync();
-            _cts.Dispose();
+            await _board.DisposeAsync();
         }
     }
 
@@ -188,8 +159,10 @@ public class BoardHostTests
             return;
         }
         var ex = await Assert.ThrowsAsync<BoardException>(() => bench.Host.StatusAsync());
-        Assert.True(ex.Kind == BoardFailure.Refused && ex.Message.Contains("no session", StringComparison.Ordinal),
-            $"without the keep-alive, the board ends the session after 1.5 s of silence and refuses the next order with NO_SESSION; got {ex.Kind}: {ex.Message}");
+        Assert.True(ex.Kind == BoardFailure.SessionEnded && ex.Message.Contains("no session", StringComparison.Ordinal)
+                    && ex.Message.Contains("connect it again", StringComparison.Ordinal) && bench.Host.Connection?.Lost is not null,
+            $"without the keep-alive, the board ends the session after 1.5 s of silence: the next order gets NO_SESSION, and the " +
+            $"connection is lost, saying why and to connect again; got {ex.Kind}: {ex.Message}; lost: {bench.Host.Connection?.Lost ?? "null"}.");
     }
 
     [Fact]
@@ -200,9 +173,9 @@ public class BoardHostTests
         int changes = 0;
         bench.Host.Changed += () => Interlocked.Increment(ref changes);
         await bench.UnplugAsync();
-        var deadline = DateTime.UtcNow.AddSeconds(5);
-        while (bench.Host.Connection?.Lost is null && DateTime.UtcNow < deadline)
-            await Task.Delay(20);
+        // Lost is set before Changed is raised (on the session's reader): wait for both.
+        await WifiTests.WaitFor(() => bench.Host.Connection?.Lost is not null && Volatile.Read(ref changes) > 0,
+            "the service to see the connection lost and say so with Changed");
         Assert.True(bench.Host.Connection?.Lost is { Length: > 0 } && Volatile.Read(ref changes) > 0,
             $"when the board's side goes away the connection says why and Changed tells; lost: {bench.Host.Connection?.Lost ?? "null"}, changes: {changes}.");
         var ex = await Assert.ThrowsAsync<BoardException>(() => bench.Host.StatusAsync());

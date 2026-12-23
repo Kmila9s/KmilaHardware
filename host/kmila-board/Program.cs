@@ -375,6 +375,13 @@ internal sealed class Options
             ? n
             : throw new UsageException($"{name} expects a whole number ≥ 0, got '{s}'.");
 
+    /// <summary>--hz, a frequency in Hz greater than 0, else null.</summary>
+    public double? Hz() => Get("--hz") is not { } s
+        ? null
+        : double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out double f) && f > 0
+            ? f
+            : throw new UsageException($"--hz expects a frequency in Hz greater than 0 (0.5, 2, 1000…), got '{s}'.");
+
     /// <summary>--timeout, else null: the link's own wait (3 s over USB, 15 s over Wi-Fi; BoardSession).</summary>
     public TimeSpan? Timeout => Int("--timeout") is { } s ? TimeSpan.FromSeconds(s) : null;
 
