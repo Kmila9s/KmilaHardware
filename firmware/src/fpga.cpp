@@ -5,13 +5,13 @@
 // settings, pins, runner, status and watch bodies, autorun record) is lib/kmila_fpga, tested natively.
 #include <LittleFS.h>
 #include <driver/gpio.h>
-#include <driver/gptimer.h>
 #include <esp_heap_caps.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 
 #include "bridge.h"
+#include "periodic_timer.h"
 #include "kmila_clock.h"
 #include "kmila_fpga.h"
 
@@ -311,8 +311,8 @@ void fpga_task(void*) {
 // values).
 void end_run() {
   if (half_timer) {
-    const esp_err_t err = gptimer_stop(half_timer);
-    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE)
+    const esp_err_t err = periodic_timer_stop(half_timer);
+    if (err != ESP_OK)
       DEBUG_LOG(2, "fpga: gptimer_stop failed (%s); the clock timer may still tick", esp_err_to_name(err));
   }
   blocks_stop();  // the drivers first: then their pins go back to input
@@ -386,13 +386,7 @@ AckStatus start_run(const FpgaRun& run, bool record, FpgaProblemRecord& p) {
   running = true;
   xSemaphoreGive(task_go);
   if (run.mode == kFpgaTimer) {
-    gptimer_alarm_config_t alarm = {};
-    alarm.alarm_count = BoardClock::half_period_us(run.milli_hz);  // the timer counts microseconds
-    alarm.reload_count = 0;
-    alarm.flags.auto_reload_on_alarm = true;
-    esp_err_t err = gptimer_set_raw_count(half_timer, 0);
-    if (err == ESP_OK) err = gptimer_set_alarm_action(half_timer, &alarm);
-    if (err == ESP_OK) err = gptimer_start(half_timer);
+    const esp_err_t err = periodic_timer_start(half_timer, BoardClock::half_period_us(run.milli_hz));
     if (err != ESP_OK) {
       stop_run();
       DEBUG_LOG(2, "fpga: the clock timer did not start (%s)", esp_err_to_name(err));
@@ -583,7 +577,7 @@ void record_read_order(const Frame& f) {
   if (s != kOk) {
     char why[200];
     kvfpga_describe(&e, why, sizeof why);
-    DEBUG_LOG(2, "fpga: FPGA_RECORD_READ refused: %s", why);
+    DEBUG_LOG(2, "fpga: FPGA_RECORD_READ refused: %.165s", why);  // what fits in a LOG frame
     return ack(f.seq, s);
   }
   send(kFpgaRecordReply, f.seq, body, uint8_t(length));
@@ -621,18 +615,8 @@ void fpga_begin() {
   task_exit = xSemaphoreCreateBinary();
   // Created here, in setup on core 1: its interrupt is allocated on the core that registers the callback. Any step that
   // fails leaves no timer: FPGA_RUN's timer mode is then NOT_SUPPORTED, and the other modes work.
-  gptimer_config_t clock = {};
-  clock.clk_src = GPTIMER_CLK_SRC_DEFAULT;
-  clock.direction = GPTIMER_COUNT_UP;
-  clock.resolution_hz = 1000000;
-  gptimer_event_callbacks_t on_alarm = {};
-  on_alarm.on_alarm = on_half_period;
-  if (gptimer_new_timer(&clock, &half_timer) != ESP_OK) {
-    half_timer = nullptr;
-  } else if (gptimer_register_event_callbacks(half_timer, &on_alarm, nullptr) != ESP_OK || gptimer_enable(half_timer) != ESP_OK) {
-    gptimer_del_timer(half_timer);
-    half_timer = nullptr;
-  }
+  if (const esp_err_t err = periodic_timer_create(on_half_period, nullptr, half_timer); err != ESP_OK)
+    DEBUG_LOG(2, "fpga: no GPTimer for the clock (%s): FPGA_RUN's timer mode is NOT_SUPPORTED", esp_err_to_name(err));
   // The factory partition table's «spiffs» partition, formatted for LittleFS the first time (D-HW27).
   mounted = design_lock && task_go && task_exit && LittleFS.begin(true, "/littlefs", 4, "spiffs");
   if (mounted) restore();

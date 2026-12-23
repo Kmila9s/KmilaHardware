@@ -215,14 +215,32 @@ internal static class FpgaBoardCommands
         if (seconds == 0) throw new UsageException("--seconds must be at least 1.");
         byte port = await ClockPortAsync(session, o, o.Get("--clock"), timeout, ct);
         string? idle = pings > 0 ? await PingsAsync(session, pings, timeout, ct) : null;
-        await session.FpgaRunAsync(new FpgaRunSettings(FpgaRunMode.Fastest, port, 0, 0), timeout, ct);
+        bool record = o.Flag("--recorded");
+        var run = new FpgaRunSettings(FpgaRunMode.Fastest, port, 0, 0);
+        if (record) await session.FpgaRunRecordedAsync(run, timeout, ct);
+        else await session.FpgaRunAsync(run, timeout, ct);
         Exception? failure = null;
         try
         {
-            await Task.Delay(200, ct);  // past the start
+            // With --recorded, the PC reads the recording without a pause the whole time, as fpga record does: what the
+            // board then gives is the cost of recording and of answering the reads.
+            var reader = record ? new FpgaRecordingReader(session, timeout) : null;
+            FpgaRecordReply? last = null;
+            async Task WaitAsync(TimeSpan span)
+            {
+                if (reader is null)
+                {
+                    await session.KeepOpenAsync(span, ct);
+                    return;
+                }
+                var until = System.Diagnostics.Stopwatch.StartNew();
+                while (until.Elapsed < span) last = await reader.NextAsync(ct);
+            }
+            await WaitAsync(TimeSpan.FromMilliseconds(200));  // past the start
+            ulong drainedBefore = reader?.Received ?? 0;
             var first = await session.FpgaStatusAsync(timeout, ct);
             var watch = System.Diagnostics.Stopwatch.StartNew();
-            await session.KeepOpenAsync(TimeSpan.FromSeconds(seconds), ct);
+            await WaitAsync(TimeSpan.FromSeconds(seconds));
             var second = await session.FpgaStatusAsync(timeout, ct);
             watch.Stop();
             if (second.State != FpgaBoardState.Running)
@@ -232,6 +250,15 @@ internal static class FpgaBoardCommands
             Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
                 $"{cycles / watch.Elapsed.TotalSeconds:0} ciclos/s lo más rápido en la placa ({cycles} ciclos en {watch.Elapsed.TotalSeconds:0.00} s; " +
                 $"arena de {second.ArenaBytes} bytes, {second.HeapFree} bytes libres)"));
+            if (reader is not null)
+            {
+                ulong drained = reader.Received - drainedBefore;
+                string end = last?.State == FpgaRecordState.Full
+                    ? $"el búfer se llenó en el ciclo {last.Cycles}: desde ahí la placa ya no grababa y los ciclos/s no son los de grabar"
+                    : "la grabación siguió todo el tiempo";
+                Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                    $"grabando: la PC bajó {drained / watch.Elapsed.TotalSeconds / 1024:0.0} KB/s ({drained} bytes, {reader.Retries} lecturas pedidas de nuevo); {end}"));
+            }
             if (pings > 0)
             {
                 Console.WriteLine($"PING sin la FPGA corriendo: {idle}");

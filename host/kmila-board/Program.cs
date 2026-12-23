@@ -71,9 +71,10 @@ public static class Program
                                                                 puertos y watches, y GPIOn, el pad de uno de sus pines
           kmila-board fpga autorun (--port P | --board B) (--off | --hz F … como run)
                                                                 correr o no el .kbit al encender la placa
-          kmila-board fpga speed (--port P | --board B) --kbit F.kbit [--clock C] [--seconds S] [--pings N]
+          kmila-board fpga speed (--port P | --board B) --kbit F.kbit [--clock C] [--seconds S] [--pings N] [--recorded]
                                                                 ciclos/s del .kbit guardado, lo más rápido (y lo detiene);
                                                                 con --pings, la ida y vuelta sin y con la FPGA corriendo
+                                                                con --recorded, grabando y bajando la grabación sin pausa
 
         --board: dónde está la placa. Un puerto serie (/dev/ttyUSB0, COM3), su nombre (kmila-a1b2c3 o
           kmila-a1b2c3.local, como lo muestran find y wifi status) o tcp:DIRECCIÓN[:PUERTO]. Por Wi-Fi la PC se
@@ -305,7 +306,7 @@ public sealed class UsageException(string message) : Exception(message);
 internal sealed class Options
 {
     // Options that take no value.
-    private static readonly HashSet<string> FlagNames = new(StringComparer.Ordinal) { "--password-stdin", "--key-stdin", "--all", "--open", "--auto", "--watches", "--fastest", "--free", "--off", "--autorun" };
+    private static readonly HashSet<string> FlagNames = new(StringComparer.Ordinal) { "--password-stdin", "--key-stdin", "--all", "--open", "--auto", "--watches", "--fastest", "--free", "--off", "--autorun", "--recorded" };
 
     private readonly Dictionary<string, List<string>> _values = new(StringComparer.Ordinal);
     private readonly HashSet<string> _flags = new(StringComparer.Ordinal);

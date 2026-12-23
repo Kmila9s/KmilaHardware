@@ -38,13 +38,20 @@ bool fell_back = false;  // auto mode created its own network until the next sta
 bool dropped = false;    // WIFI_DROP (debug): off the network until drop_until_ms
 uint32_t drop_until_ms = 0;
 bool mdns_on = false;
-bool blocks_radio = false;  // a design's ESP-NOW block runs: the station stays on, unjoined if need be (D-HW34)
+wifi_mode_t kmila_mode = WIFI_OFF;  // the radio as Kmila wants it (its network, its own network, a scan, off)
+bool blocks_radio = false;          // a design's ESP-NOW block runs: it needs the station interface (D-HW34)
 
-// Every radio mode change of Kmila's goes here: with an ESP-NOW block running, the station interface stays on (an
-// unjoined station when Kmila wants the radio off), so the design's ESP-NOW outlives Kmila's network changes.
+// The radio is Kmila's mode plus the station while a block uses it (an unjoined station when Kmila wants the radio
+// off), so the design's ESP-NOW outlives Kmila's network changes, and the radio goes back to Kmila's mode when it stops.
+void apply_radio() {
+  if (blocks_radio && !(kmila_mode & WIFI_MODE_STA) && WiFi.isConnected()) WiFi.disconnect(false, false);
+  WiFi.mode(blocks_radio ? wifi_mode_t(kmila_mode | WIFI_MODE_STA) : kmila_mode);
+}
+
+// Every radio mode change of Kmila's goes here.
 void set_mode(wifi_mode_t mode) {
-  if (blocks_radio && !(mode & WIFI_MODE_STA) && WiFi.isConnected()) WiFi.disconnect(false, false);
-  WiFi.mode(blocks_radio ? wifi_mode_t(mode | WIFI_MODE_STA) : mode);
+  kmila_mode = mode;
+  apply_radio();
 }
 bool busy_announced = false;
 
@@ -317,9 +324,7 @@ bool wifi_has_network() { return state == kStateConnected || state == kStateAcce
 
 void wifi_blocks_radio(bool on) {
   blocks_radio = on;
-  if (on && WiFi.getMode() == WIFI_OFF) set_mode(WIFI_STA);  // radio on, joined to nothing: ESP-NOW's channel 1
-  if (!on && !scan_pending && state == kStateOff) set_mode(WIFI_OFF);  // the radio back as Kmila had it
-  if (!on && !scan_pending && state == kStateAccessPoint) set_mode(WIFI_AP);
+  apply_radio();  // on with the radio off: a station joined to nothing, on ESP-NOW's channel 1
 }
 
 void wifi_scan(const Frame& f) {

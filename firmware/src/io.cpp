@@ -2,11 +2,11 @@
 // that is Kmila's hands and eyes. It keeps no design: Kmila runs the HDL and says which pins to drive; the board
 // reports its inputs. The FPGA on the board (fpga.cpp) takes its pins through the same rules and owners. It wires lib/kmila_{clock,display,inputs,pins} to the ESP32's timers, interrupts and pads.
 #include <driver/gpio.h>
-#include <driver/gptimer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
 #include "bridge.h"
+#include "periodic_timer.h"
 #include "kmila_clock.h"
 #include "kmila_debounce.h"
 #include "kmila_display.h"
@@ -90,35 +90,16 @@ bool IRAM_ATTR on_tick(gptimer_handle_t, const gptimer_alarm_event_data_t*, void
 // The source's timer, made the first time (here, on core 1: its interrupt is allocated on the core that registers it).
 bool tick_create(uint8_t source) {
   if (tick_timer[source]) return true;
-  gptimer_config_t config = {};
-  config.clk_src = GPTIMER_CLK_SRC_DEFAULT;
-  config.direction = GPTIMER_COUNT_UP;
-  config.resolution_hz = 1000000;
-  gptimer_event_callbacks_t on_alarm = {};
-  on_alarm.on_alarm = on_tick;
-  gptimer_handle_t t = nullptr;
-  esp_err_t err = gptimer_new_timer(&config, &t);
-  if (err == ESP_OK) err = gptimer_register_event_callbacks(t, &on_alarm, reinterpret_cast<void*>(intptr_t(source)));
-  if (err == ESP_OK) err = gptimer_enable(t);
-  if (err != ESP_OK) {
+  const esp_err_t err = periodic_timer_create(on_tick, reinterpret_cast<void*>(intptr_t(source)), tick_timer[source]);
+  if (err != ESP_OK)
     DEBUG_LOG(2, "timer %u: no GPTimer (%s); the ESP32 has 4 and the FPGA keeps one", source, esp_err_to_name(err));
-    if (t) gptimer_del_timer(t);
-    return false;
-  }
-  tick_timer[source] = t;
-  return true;
+  return err == ESP_OK;
 }
 
 // Ticks every `period_us`, the first one a full period from now. kOk, NOT_SUPPORTED (no timer free) or BAD_ARGUMENT.
 AckStatus tick_start(uint8_t source, uint32_t period_us) {
   if (!tick_create(source)) return kNotSupported;
-  gptimer_alarm_config_t alarm = {};
-  alarm.alarm_count = period_us;
-  alarm.reload_count = 0;
-  alarm.flags.auto_reload_on_alarm = true;
-  esp_err_t err = gptimer_set_raw_count(tick_timer[source], 0);
-  if (err == ESP_OK) err = gptimer_set_alarm_action(tick_timer[source], &alarm);
-  if (err == ESP_OK) err = gptimer_start(tick_timer[source]);
+  const esp_err_t err = periodic_timer_start(tick_timer[source], period_us);
   if (err != ESP_OK) {
     DEBUG_LOG(2, "timer %u: starting it every %lu us failed (%s)", source, (unsigned long)period_us, esp_err_to_name(err));
     return kBadArgument;
@@ -129,8 +110,8 @@ AckStatus tick_start(uint8_t source, uint32_t period_us) {
 // Stops the source's ticks, the counted ones included.
 void tick_stop(uint8_t source) {
   if (tick_timer[source]) {
-    const esp_err_t err = gptimer_stop(tick_timer[source]);
-    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE)
+    const esp_err_t err = periodic_timer_stop(tick_timer[source]);
+    if (err != ESP_OK)
       DEBUG_LOG(2, "timer %u: gptimer_stop failed (%s); it may still tick", source, esp_err_to_name(err));
   }
   portENTER_CRITICAL(&ticks_lock);
