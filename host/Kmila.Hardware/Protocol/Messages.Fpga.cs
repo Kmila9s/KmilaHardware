@@ -76,7 +76,11 @@ public enum FpgaRecordState : byte
 }
 
 /// <summary>FPGA_RECORD_REPLY: the recording's state, its cycles, the bytes still waiting after these, and these.</summary>
-public sealed record FpgaRecordReply(FpgaRecordState State, ulong Cycles, uint Pending, byte[] Data);
+public sealed record FpgaRecordReply(FpgaRecordState State, ulong Cycles, uint Pending, byte[] Data)
+{
+    /// <summary>The recording is all read: it no longer grows (ended, full or none) and nothing of it waits on the board.</summary>
+    public bool Done => Pending == 0 && State != FpgaRecordState.Recording;
+}
 
 /// <summary>A kvfpga_error as the board's core gave it (code 0: the problem did not come from the core).</summary>
 public sealed record FpgaCoreError(int Code, uint Kind, uint Index, uint Field, uint Op, uint Expected, uint Got);
@@ -161,9 +165,12 @@ public static partial class Messages
             BinaryPrimitives.ReadUInt32LittleEndian(f.Body.AsSpan(9)), f.Body[FpgaRecordHeader..]);
     }
 
+    /// <summary>FPGA_RUN's body without revision 5's «record» byte: mode, clock port, millihertz and cycles.</summary>
+    public const int FpgaRunBody = 10;
+
     /// <summary>FPGA_RUN's 10 bytes (as a board keeps them in its recording's first record, docs/GRABACION.md).</summary>
     public static FpgaRunSettings ReadRun(ReadOnlySpan<byte> bytes) =>
-        bytes.Length >= 10 && bytes[0] <= (byte)FpgaRunMode.Free
+        bytes.Length >= FpgaRunBody && bytes[0] <= (byte)FpgaRunMode.Free
             ? new FpgaRunSettings((FpgaRunMode)bytes[0], bytes[1], BinaryPrimitives.ReadUInt32LittleEndian(bytes[2..]),
                 BinaryPrimitives.ReadUInt32LittleEndian(bytes[6..]))
             : throw new InvalidDataException($"{Convert.ToHexStringLower(bytes)} are not FPGA_RUN's 10 bytes (mode 0 to 2, then clock port, millihertz and cycles).");

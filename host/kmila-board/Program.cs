@@ -50,7 +50,7 @@ public static class Program
                                                                 entrada de un bit con nombre de reloj, como en bench) N ciclos; las
                                                                 salidas tras cada K flancos (0: solo la velocidad); --record la
                                                                 graba como la placa (docs/GRABACION.md)
-          kmila-board fpga replay --kbit F.kbit --rec R.krec [--vcd S.vcd]
+          kmila-board fpga replay (--kbit F.kbit | --netlist N.json [--top T]) --rec R.krec [--vcd S.vcd]
                                                                 reproduce en la PC una corrida grabada (en la placa o con sim
                                                                 --record): igual que lo grabado o dónde se separa; --vcd, sus
                                                                 puertos para Surfer o Kmila
@@ -74,7 +74,7 @@ public static class Program
           kmila-board fpga speed (--port P | --board B) --kbit F.kbit [--clock C] [--seconds S] [--pings N] [--recorded]
                                                                 ciclos/s del .kbit guardado, lo más rápido (y lo detiene);
                                                                 con --pings, la ida y vuelta sin y con la FPGA corriendo
-                                                                con --recorded, grabando y bajando la grabación sin pausa
+                                                                con --recorded, grabando y bajando la grabación como fpga record
 
         --board: dónde está la placa. Un puerto serie (/dev/ttyUSB0, COM3), su nombre (kmila-a1b2c3 o
           kmila-a1b2c3.local, como lo muestran find y wifi status) o tcp:DIRECCIÓN[:PUERTO]. Por Wi-Fi la PC se

@@ -17,7 +17,8 @@ public class FpgaSessionTests
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(3);
     private static readonly BoardModel Esp32 = BoardCatalog.Load(Path.Combine(AppContext.BaseDirectory, "boards")).Get("esp32-devkitc");
 
-    private static async Task<(FakeBoard Board, BoardSession Session, CancellationTokenSource Stop)> ConnectAsync(Version? firmware = null)
+    // A session with a fake ESP32 that runs the FPGA orders; FpgaRecordingTests uses it too.
+    internal static async Task<(FakeBoard Board, BoardSession Session, CancellationTokenSource Stop)> ConnectAsync(Version? firmware = null)
     {
         var (host, boardEnd) = PipeEnd.Create();
         var board = new FakeBoard(boardEnd, "esp32-devkitc", Esp32.Pins.Where(p => p.Reserved is null).Select(p => p.Number)) {

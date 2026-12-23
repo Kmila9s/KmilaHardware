@@ -15,7 +15,7 @@ dice en qué ciclo se separa.
 kmila-board fpga load   --port /dev/ttyUSB0 --kbit uart_probe-esp32.kbit
 kmila-board fpga record --port /dev/ttyUSB0 --kbit uart_probe-esp32.kbit --fastest --cycles 200000 --out corrida.krec
 
-# En la PC: la reproduce con el mismo .kbit; --vcd escribe sus puertos para Surfer o Kmila.
+# En la PC: la reproduce con el mismo .kbit (o --netlist, como fpga sim); --vcd escribe sus puertos para Surfer o Kmila.
 kmila-board fpga replay --kbit uart_probe-esp32.kbit --rec corrida.krec --vcd corrida.vcd
 
 # Grabar también en la PC (sin placa, con los transportes virtuales de fpga sim):
@@ -121,7 +121,8 @@ debería dar lo mismo.
 ## Archivo `.krec` (D-HW37)
 - **Encabezado:** `"KREC"`, versión del archivo (1) y 3 bytes en cero.
 - **Después, el flujo en trozos, como llegó:** `largo:u32, crc32:u32, bytes`.
-- Cada trozo se escribe y se baja al disco al llegar: si la sesión cae, queda lo bajado hasta ahí.
+- Cada trozo va al sistema al llegar (si el programa o la sesión caen, queda lo bajado hasta ahí) y al disco al menos
+  cada segundo y al cerrar (un corte de luz deja lo sincronizado; un trozo a medias se ignora por su largo y su CRC32).
 - **Lectura** (`KrecFile.Read`): se detiene en el primer trozo que no está entero (cortado o con otro CRC32), dice en
   qué trozo y byte, y reproduce lo que hay antes.
 - Una grabación sin su registro End se reproduce hasta su último registro entero y lo dice («cut»).

@@ -17,11 +17,18 @@ public static class KrecFile
     /// <summary>What a .krec holds: the stream of its whole chunks, and where the file stopped being whole (null: it is).</summary>
     public sealed record Contents(byte[] Stream, int Chunks, string? Damage);
 
-    /// <summary>Writes a .krec chunk by chunk.</summary>
+    /// <summary>
+    /// Writes a .krec chunk by chunk: each one goes to the system as it comes (a program that dies leaves it), and to the
+    /// disk at least every <see cref="SyncEvery"/> and at the end (a power cut leaves what was synced; every chunk is whole
+    /// or ignored by its length and CRC32).
+    /// </summary>
     public sealed class Writer : IDisposable
     {
+        public static readonly TimeSpan SyncEvery = TimeSpan.FromSeconds(1);
+
         private readonly FileStream _file;
         private readonly byte[] _head = new byte[ChunkHeaderBytes];
+        private long _synced = System.Diagnostics.Stopwatch.GetTimestamp();
 
         public Writer(string path)
         {
@@ -43,11 +50,17 @@ public static class KrecFile
             BinaryPrimitives.WriteUInt32LittleEndian(_head.AsSpan(4), Crc32.Compute(chunk));
             _file.Write(_head);
             _file.Write(chunk);
-            _file.Flush(flushToDisk: true);
+            bool sync = System.Diagnostics.Stopwatch.GetElapsedTime(_synced) >= SyncEvery;
+            _file.Flush(flushToDisk: sync);
+            if (sync) _synced = System.Diagnostics.Stopwatch.GetTimestamp();
             Bytes += chunk.Length;
         }
 
-        public void Dispose() => _file.Dispose();
+        public void Dispose()
+        {
+            _file.Flush(flushToDisk: true);
+            _file.Dispose();
+        }
     }
 
     public static Contents Read(string path)

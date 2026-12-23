@@ -29,36 +29,21 @@ public partial class Esp32FpgaHardwareTests
         return rig;
     }
 
-    /// <summary>What the PC took of a recording: its stream, the last reply, and how many reads it took.</summary>
-    private sealed record Taken(byte[] Stream, FpgaRecordReply Last, int Reads);
+    /// <summary>What the PC took of a recording: its stream and the last reply.</summary>
+    private sealed record Taken(byte[] Stream, FpgaRecordReply Last);
 
     /// <summary>
-    /// The recording drained into <paramref name="file"/> (and memory) until it ends or fills, or until <paramref name="stop"/>
-    /// says so (then the run is stopped and the rest drained). Each read is an order, so the session stays open.
+    /// The recording read as kmila-board fpga record reads it (FpgaRecordingReader.DrainAsync, every 20 ms when the board
+    /// holds nothing new) until it ends or fills, or until <paramref name="stop"/> or <paramref name="limit"/> says so: then
+    /// the run is stopped and the rest read. Each read is an order, so the session stays open.
     /// </summary>
-    private static async Task<Taken> DrainAsync(BoardSession session, Func<bool>? stop, TimeSpan limit, KrecFile.Writer? file = null)
+    private static async Task<Taken> DrainAsync(BoardSession session, Func<bool>? stop, TimeSpan limit)
     {
         var stream = new MemoryStream();
         var waited = Stopwatch.StartNew();
-        var reader = new FpgaRecordingReader(session, Step);
-        bool stopped = false;
-        int reads = 0;
-        while (true)
-        {
-            if (!stopped && (stop?.Invoke() == true || waited.Elapsed > limit))
-            {
-                await session.FpgaStopAsync(Step);
-                stopped = true;
-            }
-            var reply = await reader.NextAsync();
-            reads++;
-            stream.Write(reply.Data);
-            file?.Append(reply.Data);
-            if (reply.Pending > 0) continue;
-            if (reply.State is FpgaRecordState.Ended or FpgaRecordState.Full or FpgaRecordState.None)
-                return new Taken(stream.ToArray(), reply, reads);
-            await Task.Delay(20);
-        }
+        var last = await new FpgaRecordingReader(session, Step).DrainAsync(data => stream.Write(data), TimeSpan.FromMilliseconds(20),
+            () => stop?.Invoke() == true || waited.Elapsed > limit);
+        return new Taken(stream.ToArray(), last);
     }
 
     private static async Task<(BlockDesign Design, uint Crc)> LoadAndRecordAsync(Rig rig, string top, FpgaRunMode mode, uint milliHz, uint cycles,
@@ -76,13 +61,7 @@ public partial class Esp32FpgaHardwareTests
     {
         using var fpga = NativeFpga.Open(File.ReadAllBytes(design.Kbit), design.Kbit);
         var report = FpgaReplay.Run(fpga, crc, stream);
-        var values = outputs.Select(o =>
-        {
-            var p = fpga.FindPort(o)!;
-            var w = new uint[Bitstream.WordsOf(fpga.Width(p))];
-            fpga.Read(p, w);
-            return (long)w[0];
-        }).ToArray();
+        var values = outputs.Select(o => (long)fpga.Read(fpga.FindPort(o)!)[0]).ToArray();
         output.WriteLine($"{design.Top}: {stream.Length} bytes recorded; on the PC: {report.Describe()}; " +
                          string.Join(", ", outputs.Select((o, i) => $"{o} {values[i]}")));
         return (report, values);
@@ -275,7 +254,7 @@ public partial class Esp32FpgaHardwareTests
             reply = await reader.NextAsync();
             slowest = Math.Max(slowest, one.Elapsed.TotalMilliseconds);
             stream.Write(reply.Data);
-        } while (reply.State == FpgaRecordState.Recording || reply.Pending > 0);
+        } while (!reply.Done);
         string link = $"{stream.Length} bytes in {watch.Elapsed.TotalSeconds:F2} s, the slowest read {slowest:F0} ms, {reader.Retries} reads " +
                       $"asked again, {setAside.Count} frames set aside ({string.Join(" | ", setAside.Take(3))}); ended {reply.State} at {reply.Cycles}";
         var (report, _) = ReplayOnThePc(design, crc, stream.ToArray(), "rises");

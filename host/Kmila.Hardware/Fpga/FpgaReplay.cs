@@ -19,11 +19,16 @@ public enum ReplayEnd
 /// <summary>What a recording says of itself (its first record, docs/GRABACION.md).</summary>
 public sealed record RecordingInfo(uint KbitCrc, int? ClockPort, uint CheckEvery, byte[] Host)
 {
+    /// <summary>A board's host bytes (firmware/lib/kmila_fpga board_record_info): FPGA_RUN's body and its firmware's version.</summary>
+    public const int BoardHostBytes = Messages.FpgaRunBody + 3;
+
     /// <summary>The run a board recorded (FPGA_RUN's 10 bytes in its host bytes); null for a recording made on the PC.</summary>
-    public FpgaRunSettings? BoardRun => Host.Length == 13 ? Messages.ReadRun(Host) : null;
+    public FpgaRunSettings? BoardRun { get; } = Host.Length == BoardHostBytes ? Messages.ReadRun(Host) : null;
 
     /// <summary>The firmware of the board that recorded it; null for a recording made on the PC.</summary>
-    public Version? BoardFirmware => Host.Length == 13 ? new Version(Host[10], Host[11], Host[12]) : null;
+    public Version? BoardFirmware { get; } = Host.Length == BoardHostBytes
+        ? new Version(Host[Messages.FpgaRunBody], Host[Messages.FpgaRunBody + 1], Host[Messages.FpgaRunBody + 2])
+        : null;
 
     internal static RecordingInfo Of(NativeFpga.Native.RecordInfo i) =>
         new(i.KbitCrc, i.ClockPort == uint.MaxValue ? null : (int)i.ClockPort, i.CheckEvery,

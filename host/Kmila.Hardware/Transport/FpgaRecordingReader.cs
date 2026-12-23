@@ -13,6 +13,9 @@ public sealed class FpgaRecordingReader(BoardSession session, TimeSpan timeout)
     public const int Tries = 5;
     public static readonly TimeSpan Retry = TimeSpan.FromMilliseconds(400);
 
+    /// <summary>How long <see cref="DrainAsync"/> waits after a read that left nothing on the board (kmila-board's --every).</summary>
+    public static readonly TimeSpan Pause = TimeSpan.FromMilliseconds(50);
+
     /// <summary>The stream's bytes received so far.</summary>
     public ulong Received { get; private set; }
 
@@ -40,6 +43,37 @@ public sealed class FpgaRecordingReader(BoardSession session, TimeSpan timeout)
                 throw new BoardException($"{ex.Message} The recording was read up to byte {Received}; {Tries} reads from there got no " +
                                          "answer: the board may have restarted or the cable come loose (kmila-board hello says which).", ex)
                     { NoAnswer = true };
+            }
+        }
+    }
+
+    /// <summary>
+    /// Reads the recording into <paramref name="take"/> until it is <see cref="FpgaRecordReply.Done"/>, reading again at once
+    /// while the board holds more and after <paramref name="pause"/> otherwise. When <paramref name="stop"/> says so, or
+    /// <paramref name="ct"/> is cancelled (Ctrl-C), the run is stopped once (its recording ends with it) and the rest is
+    /// still read. Gives the last reply: how the recording ended.
+    /// </summary>
+    public async Task<FpgaRecordReply> DrainAsync(Action<byte[]> take, TimeSpan pause, Func<bool>? stop = null, CancellationToken ct = default)
+    {
+        bool stopped = false;
+        while (true)
+        {
+            if (!stopped && (ct.IsCancellationRequested || stop?.Invoke() == true))
+            {
+                await session.FpgaStopAsync(timeout, CancellationToken.None).ConfigureAwait(false);
+                stopped = true;
+            }
+            var reply = await NextAsync(CancellationToken.None).ConfigureAwait(false);
+            take(reply.Data);
+            if (reply.Done) return reply;
+            if (reply.Pending > 0) continue;
+            try
+            {
+                await Task.Delay(pause, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // Cancelled while waiting: the top of the loop stops the run and the rest is read.
             }
         }
     }

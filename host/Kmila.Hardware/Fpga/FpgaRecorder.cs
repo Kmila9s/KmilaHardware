@@ -31,20 +31,17 @@ public sealed class FpgaRecorder : IDisposable
     /// <param name="clock">The clock the run drives; null in a run without one.</param>
     /// <param name="checkEvery">Cycles between checks of the outputs' CRC; 0: only at the end.</param>
     /// <param name="bufferBytes">The recorder's buffer: <see cref="Drain"/> before it fills, or the recording stops there.</param>
-    /// <param name="host">Up to 16 bytes the recording keeps for whoever made it (the board: its run and firmware).</param>
-    public FpgaRecorder(NativeFpga fpga, uint kbitCrc, FpgaSignal? clock, int checkEvery, int bufferBytes, ReadOnlySpan<byte> host = default)
+    /// <remarks>The recording keeps no host bytes: those are the board's (its run and firmware, RecordingInfo).</remarks>
+    public FpgaRecorder(NativeFpga fpga, uint kbitCrc, FpgaSignal? clock, int checkEvery, int bufferBytes)
     {
-        if (host.Length > 16) throw new ArgumentOutOfRangeException(nameof(host), host.Length, "a recording keeps at most 16 host bytes");
         _fpga = fpga;
         var info = new NativeFpga.Native.RecordInfo
         {
             KbitCrc = kbitCrc,
             ClockPort = clock is null ? uint.MaxValue : (uint)fpga.IndexOf(clock),
             CheckEvery = (uint)checkEvery,
-            HostLength = (uint)host.Length,
             Host = new byte[16],
         };
-        host.CopyTo(info.Host);
         uint bytes = NativeFpga.Native.kvfpga_recorder_measure(fpga.Handle, (uint)bufferBytes);
         _arena = Marshal.AllocHGlobal((nint)bytes);
         var error = default(NativeFpga.Native.Error);
@@ -66,8 +63,12 @@ public sealed class FpgaRecorder : IDisposable
     /// <summary>The run ended: the last check and the end record.</summary>
     public void End() => NativeFpga.Native.kvfpga_recorder_end(Live());
 
-    /// <summary>The recording's state and the cycles it holds (where it filled, when full).</summary>
-    public FpgaRecordState State(out ulong cycles) => (FpgaRecordState)NativeFpga.Native.kvfpga_recorder_state(Live(), out cycles);
+    /// <summary>The run ended (<see cref="End"/>) and the rest of the recording handed to <paramref name="take"/>.</summary>
+    public int Finish(Action<ReadOnlySpan<byte>> take)
+    {
+        End();
+        return Drain(take);
+    }
 
     /// <summary>Hands every byte written since the last call to <paramref name="take"/>, in chunks; their total.</summary>
     public int Drain(Action<ReadOnlySpan<byte>> take)

@@ -398,13 +398,12 @@ public sealed class NativeFpga : IDisposable
         [DllImport(Library)] public static extern uint kvfpga_recorder_measure(IntPtr f, uint bufferBytes);
         [DllImport(Library)] public static extern IntPtr kvfpga_recorder_open(IntPtr f, IntPtr arena, uint arenaBytes, uint bufferBytes, ref RecordInfo info, ref Error error);
         [DllImport(Library)] public static extern void kvfpga_recorder_input(IntPtr r, uint port, uint[] words, uint wordCount);
-        [DllImport(Library)] public static extern void kvfpga_recorder_step(IntPtr r, uint step);
-        [DllImport(Library)] public static extern void kvfpga_recorder_settled(IntPtr r);
+        // Called around every step: short, never blocking nor calling back, so without the GC transition.
+        [DllImport(Library), SuppressGCTransition] public static extern void kvfpga_recorder_step(IntPtr r, uint step);
+        [DllImport(Library), SuppressGCTransition] public static extern void kvfpga_recorder_settled(IntPtr r);
         [DllImport(Library)] public static extern IntPtr kvfpga_recorder_io(IntPtr r, ref NativeBlocks.Io inner);
         [DllImport(Library)] public static extern void kvfpga_recorder_end(IntPtr r);
         [DllImport(Library)] public static extern int kvfpga_recorder_read(IntPtr r, ulong from, byte[] output, uint capacity, out uint length, ref Error error);
-        [DllImport(Library)] public static extern uint kvfpga_recorder_pending(IntPtr r);
-        [DllImport(Library)] public static extern uint kvfpga_recorder_state(IntPtr r, out ulong cycles);
         [DllImport(Library)] public static extern int kvfpga_record_info_of(byte[] stream, uint length, out RecordInfo info, ref Error error);
         [DllImport(Library)] public static extern uint kvfpga_replay_measure(IntPtr f);
         [DllImport(Library)] public static extern int kvfpga_replay(IntPtr f, IntPtr arena, uint arenaBytes, uint kbitCrc, byte[] stream, uint length,

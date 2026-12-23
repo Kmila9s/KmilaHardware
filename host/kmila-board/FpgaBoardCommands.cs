@@ -88,7 +88,7 @@ internal static class FpgaBoardCommands
     private static async Task<int> RecordAsync(BoardSession session, Options o, TimeSpan timeout, CancellationToken ct)
     {
         string output = o.Require("--out");
-        int every = o.Int("--every") ?? 50;
+        var every = o.Int("--every") is int ms ? TimeSpan.FromMilliseconds(ms) : FpgaRecordingReader.Pause;
         var run = await SettingsAsync(session, o, timeout, ct);
         // Frames the PC sets aside (damaged on the link, or late): the reader asks those bytes again; counted, and each one
         // said with KMILA_BOARD_TRACE=1.
@@ -101,36 +101,9 @@ internal static class FpgaBoardCommands
         };
         var reader = new FpgaRecordingReader(session, timeout);
         using var file = new KrecFile.Writer(output);
-        var took = System.Diagnostics.Stopwatch.StartNew();
         await session.FpgaRunRecordedAsync(run, timeout, ct);
-        if (trace) Console.Error.WriteLine($"traza: FPGA_RUN con grabación respondida en {took.ElapsedMilliseconds} ms");
         Console.WriteLine($"la FPGA de la placa corre grabando: {Describe(run)}. Ctrl-C la detiene y baja lo que falte.");
-        bool stopped = false;
-        FpgaRecordReply reply;
-        while (true)
-        {
-            if (ct.IsCancellationRequested && !stopped)
-            {
-                // Ctrl-C: the run stops (its recording ends with it) and what the board holds still comes.
-                await session.FpgaStopAsync(timeout, CancellationToken.None);
-                stopped = true;
-            }
-            took.Restart();
-            reply = await reader.NextAsync(CancellationToken.None);
-            if (trace && took.ElapsedMilliseconds > 200)
-                Console.Error.WriteLine($"traza: la lectura hasta el byte {reader.Received} tardó {took.ElapsedMilliseconds} ms");
-            file.Append(reply.Data);
-            if (reply.Pending > 0) continue;
-            if (reply.State is FpgaRecordState.Ended or FpgaRecordState.Full or FpgaRecordState.None) break;
-            try
-            {
-                await Task.Delay(every, ct);
-            }
-            catch (OperationCanceledException)
-            {
-                // Ctrl-C while waiting: handled at the top of the loop (the run stopped, the rest drained).
-            }
-        }
+        var reply = await reader.DrainAsync(data => file.Append(data), every, ct: ct);
         string end = reply.State switch
         {
             FpgaRecordState.Ended => $"la corrida terminó en el ciclo {reply.Cycles}",
@@ -222,8 +195,9 @@ internal static class FpgaBoardCommands
         Exception? failure = null;
         try
         {
-            // With --recorded, the PC reads the recording without a pause the whole time, as fpga record does: what the
-            // board then gives is the cost of recording and of answering the reads.
+            // With --recorded, the PC reads the recording the whole time as fpga record does (at once while the board holds
+            // more, every FpgaRecordingReader.Pause otherwise): what the board then gives is the cost of recording and of
+            // answering those reads.
             var reader = record ? new FpgaRecordingReader(session, timeout) : null;
             FpgaRecordReply? last = null;
             async Task WaitAsync(TimeSpan span)
@@ -234,7 +208,11 @@ internal static class FpgaBoardCommands
                     return;
                 }
                 var until = System.Diagnostics.Stopwatch.StartNew();
-                while (until.Elapsed < span) last = await reader.NextAsync(ct);
+                while (until.Elapsed < span)
+                {
+                    last = await reader.NextAsync(ct);
+                    if (last.Pending == 0) await Task.Delay(FpgaRecordingReader.Pause, ct);
+                }
             }
             await WaitAsync(TimeSpan.FromMilliseconds(200));  // past the start
             ulong drainedBefore = reader?.Received ?? 0;

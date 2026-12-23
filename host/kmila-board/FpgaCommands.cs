@@ -106,6 +106,7 @@ internal static class FpgaCommands
         string? recordPath = o.Get("--record");
         using var recorder = recordPath is null ? null : new FpgaRecorder(fpga, kbitCrc, clock, o.Int("--check-every") ?? 1024, RecordBuffer);
         using var file = recordPath is null ? null : new KrecFile.Writer(recordPath);
+        Action<ReadOnlySpan<byte>>? append = file is null ? null : file.Append;  // made once: drained every DrainEvery cycles
         var drive = new FpgaDriver(fpga, clock, blocks, recorder);
         drive.PowerUp(inputs);
 
@@ -129,7 +130,7 @@ internal static class FpgaCommands
                 output.WriteLine();
             }
             drive.Fall();
-            if (file is not null && c % DrainEvery == 0) recorder!.Drain(file.Append);
+            if (append is not null && c % DrainEvery == 0) recorder!.Drain(append);
         }
         watch.Stop();
         output.Flush();
@@ -139,8 +140,7 @@ internal static class FpgaCommands
             $"{cycles} cycles of {clock.Name} in {watch.Elapsed.TotalMilliseconds:0.###} ms: {cycles / seconds:0} cycles/s {what}"));
         if (file is not null)
         {
-            recorder!.End();
-            recorder.Drain(file.Append);
+            recorder!.Finish(append!);
             Console.Error.WriteLine($"{file.Path}: {file.Bytes} bytes recorded; kmila-board fpga replay --rec {file.Path} replays them.");
         }
         return 0;
@@ -150,68 +150,23 @@ internal static class FpgaCommands
     // its ports as a VCD. Exit 0 only when everything replayed matched.
     private static int Replay(Options o)
     {
-        string kbit = o.Require("--kbit"), recPath = o.Require("--rec");
-        byte[] image = File.ReadAllBytes(kbit);
+        string recPath = o.Require("--rec");
         var contents = KrecFile.Read(recPath);
         if (contents.Damage is { } damage)
             Console.Error.WriteLine($"aviso: {damage}; se reproduce lo que hay antes.");
-        using var fpga = NativeFpga.Open(image, kbit);
+        var (fpga, crc) = Open(o);
+        using var _ = fpga;
         var info = FpgaReplay.Info(contents.Stream, recPath);
         if (info.BoardRun is { } run)
             Console.WriteLine($"{recPath}: grabada en la placa (firmware {info.BoardFirmware}), corrida en modo {run.Mode}" +
                               (run.Mode == Protocol.FpgaRunMode.Timer ? string.Create(CultureInfo.InvariantCulture, $" a {run.MilliHz / 1000.0:0.###} Hz") : ""));
-        VcdSteps? vcd = o.Get("--vcd") is { } vcdPath ? VcdSteps.Create(vcdPath, fpga, info) : null;
+        ReplayVcd? vcd = o.Get("--vcd") is { } vcdPath ? new ReplayVcd(vcdPath, fpga, info) : null;
         ReplayReport report;
         using (vcd)
-            report = FpgaReplay.Run(fpga, Crc32.Compute(image), contents.Stream, vcd is null ? null : vcd.Step);
+            report = FpgaReplay.Run(fpga, crc, contents.Stream, vcd is null ? null : vcd.Step);
         Console.WriteLine($"{recPath}: {report.Describe()}");
         if (vcd is not null) Console.WriteLine($"{vcd.Path}: los puertos de la reproducción, paso a paso.");
         return report.Matches ? 0 : 1;
-    }
-
-    // The replay's steps into a VCD: a board's timer gives each half period its time (in ps); without one (fastest,
-    // free, or recorded on the PC) a unit is half a cycle, and the file says so.
-    private sealed class VcdSteps : IDisposable
-    {
-        private readonly StreamWriter _file;
-        private readonly VcdWriter _vcd;
-        private readonly ulong _half;
-        private readonly bool _clocked;
-        private ulong _halves;
-
-        private VcdSteps(string path, StreamWriter file, VcdWriter vcd, ulong half, bool clocked)
-        {
-            Path = path;
-            _file = file;
-            _vcd = vcd;
-            _half = half;
-            _clocked = clocked;
-        }
-
-        public string Path { get; }
-
-        public static VcdSteps Create(string path, NativeFpga fpga, RecordingInfo info)
-        {
-            var file = new StreamWriter(path);
-            string scope = System.IO.Path.GetFileNameWithoutExtension(fpga.Origin);
-            VcdWriter vcd = info.BoardRun is { Mode: Protocol.FpgaRunMode.Timer, MilliHz: > 0 } run
-                ? new VcdWriter(file, fpga, scope, "1 ps", string.Create(CultureInfo.InvariantCulture, $"the board's timer at {run.MilliHz / 1000.0:0.###} Hz"))
-                : new VcdWriter(file, fpga, scope, "1 ns", "no real-time clock (as fast as it went, free, or recorded on the PC): one unit is half a cycle");
-            ulong half = info.BoardRun is { Mode: Protocol.FpgaRunMode.Timer, MilliHz: > 0 } r ? 500_000_000_000_000UL / r.MilliHz : 1;
-            return new VcdSteps(path, file, vcd, half, info.ClockPort is not null);
-        }
-
-        public void Step(ulong cycles, FpgaStep step)
-        {
-            if (step is FpgaStep.Rise or FpgaStep.Fall || step == FpgaStep.Settle && !_clocked) _halves++;
-            _vcd.Sample(_halves * _half);
-        }
-
-        public void Dispose()
-        {
-            _vcd.Dispose();
-            _file.Dispose();
-        }
     }
 
     /// <summary>

@@ -466,8 +466,9 @@ void load_end(const Frame& f) {
 
 void run_order(const Frame& f) {
   if (f.body_len != kFpgaRunBody && f.body_len != kFpgaRunRecordBody) return ack(f.seq, kBadLength);
-  const bool record = f.body_len == kFpgaRunRecordBody && f.body[kFpgaRunBody] == 1;
-  if (f.body_len == kFpgaRunRecordBody && f.body[kFpgaRunBody] > 1) return ack(f.seq, kBadArgument);
+  const uint8_t record_flag = f.body_len == kFpgaRunRecordBody ? f.body[kFpgaRunBody] : 0;  // revision 5's 11th byte
+  if (record_flag > 1) return ack(f.seq, kBadArgument);
+  const bool record = record_flag == 1;
   if (running) return ack(f.seq, kFpgaRunning);
   FpgaProblemRecord p;
   const FpgaRun run = FpgaRun::read(f.body);

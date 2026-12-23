@@ -36,6 +36,10 @@ uint32_t buffer_size(uint32_t asked) {
   return align8(asked < least ? least : asked);
 }
 
+void put_le(uint8_t* to, uint32_t v) {
+  for (int i = 0; i < 4; i++) to[i] = (uint8_t)(v >> (8 * i));
+}
+
 // A record built before it goes to the ring, so a record is written whole or not at all.
 struct Builder {
   uint8_t bytes[kHead];
@@ -51,7 +55,8 @@ struct Builder {
     return *this;
   }
   Builder& u32(uint32_t v) {
-    for (int i = 0; i < 4; i++) bytes[n++] = (uint8_t)(v >> (8 * i));
+    put_le(bytes + n, v);
+    n += 4;
     return *this;
   }
   Builder& raw(const uint8_t* p, uint32_t len) {
@@ -124,8 +129,22 @@ void watch_open(Watch& w, const kvfpga* f, uint8_t* at) {
   w.crc = 0;
 }
 
-void put_le(uint8_t* to, uint32_t v) {
-  for (int i = 0; i < 4; i++) to[i] = (uint8_t)(v >> (8 * i));
+// Words as the stream and the CRCs carry them, little-endian: in place on a little-endian host (the ESP32 and the PCs),
+// a word at a time elsewhere.
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+const bool kLittleEndian = true;
+#else
+const bool kLittleEndian = false;
+#endif
+
+uint32_t crc_words(uint32_t crc, const uint32_t* words, uint32_t n) {
+  if (kLittleEndian) return kvfpga_crc32_update(crc, reinterpret_cast<const uint8_t*>(words), n * 4);
+  for (uint32_t i = 0; i < n; i++) {
+    uint8_t b[4];
+    put_le(b, words[i]);
+    crc = kvfpga_crc32_update(crc, b, 4);
+  }
+  return crc;
 }
 
 // After a step: each watched port that changed, with the cycle and the step, into the CRC.
@@ -141,12 +160,7 @@ void watch_fold(Watch& w, const kvfpga* f, uint64_t cycles, uint32_t step) {
       put_le(head + 4, (uint32_t)(cycles >> 32));
       head[8] = (uint8_t)step;
       put_le(head + 9, w.port[k]);
-      w.crc = kvfpga_crc32_update(w.crc, head, sizeof head);
-      for (uint32_t i = 0; i < n; i++) {
-        uint8_t b[4];
-        put_le(b, last[i]);
-        w.crc = kvfpga_crc32_update(w.crc, b, 4);
-      }
+      w.crc = crc_words(kvfpga_crc32_update(w.crc, head, sizeof head), last, n);
     }
     last += n;
   }
@@ -203,8 +217,9 @@ void ring_put(kvfpga_recorder* r, const uint8_t* p, uint32_t n) {
 
 // The steps waiting, as one record.
 Builder pending(const kvfpga_recorder* r) {
+  if (!r->run_tag) return Builder();
   Builder b(r->run_tag);
-  if (r->run_tag) b.var(r->run_count);
+  b.var(r->run_count);
   return b;
 }
 
@@ -214,8 +229,7 @@ bool write(kvfpga_recorder* r, const Builder& rec, const uint8_t* payload, uint3
            const uint32_t* words = nullptr, uint32_t word_count = 0) {
   if (r->state != KVFPGA_RECORDING) return false;
   const Builder steps = pending(r);
-  const uint32_t steps_len = r->run_tag ? steps.n : 0;
-  const uint32_t need = steps_len + rec.n + payload_len + 4 * word_count;
+  const uint32_t need = steps.n + rec.n + payload_len + 4 * word_count;
   if (r->size - r->used < need + kReserve) {
     // Full: the steps waiting are not written, so the recording holds whole the cycles before their rises; that is
     // the cycle it says (and the one kvfpga_recorder_state gives from now on).
@@ -227,14 +241,18 @@ bool write(kvfpga_recorder* r, const Builder& rec, const uint8_t* payload, uint3
     r->state = KVFPGA_RECORD_FULL;
     return false;
   }
-  if (steps_len) ring_put(r, steps.bytes, steps.n);
+  if (steps.n) ring_put(r, steps.bytes, steps.n);
   r->run_tag = 0;
   ring_put(r, rec.bytes, rec.n);
   if (payload_len) ring_put(r, payload, payload_len);
-  for (uint32_t i = 0; i < word_count; i++) {
-    uint8_t b[4];
-    put_le(b, words[i]);
-    ring_put(r, b, 4);
+  if (kLittleEndian) {
+    ring_put(r, reinterpret_cast<const uint8_t*>(words), 4 * word_count);
+  } else {
+    for (uint32_t i = 0; i < word_count; i++) {
+      uint8_t b[4];
+      put_le(b, words[i]);
+      ring_put(r, b, 4);
+    }
   }
   return true;
 }
@@ -553,10 +571,6 @@ int32_t step(Replay* r, uint32_t clock, uint32_t kind, kvfpga_error* e) {
   return kvfpga_settle(r->f, e);
 }
 
-}  // namespace
-
-namespace {
-
 // The first record (kBegin) at the reader into `info`: KVFPGA_OK, or why the stream is not a recording this core reads.
 int32_t read_begin(Reader& in, kvfpga_record_info& info, kvfpga_error* error) {
   memset(&info, 0, sizeof info);
@@ -582,11 +596,7 @@ int32_t read_begin(Reader& in, kvfpga_record_info& info, kvfpga_error* error) {
 extern "C" {
 
 int32_t kvfpga_record_info_of(const uint8_t* stream, uint32_t length, kvfpga_record_info* info, kvfpga_error* error) {
-  Reader in;
-  in.p = stream;
-  in.length = length;
-  in.at = 0;
-  in.cut = false;
+  Reader in = {stream, length, 0, false};
   kvfpga_record_info got;
   const int32_t s = read_begin(in, got, error);
   if (s == KVFPGA_OK && info) *info = got;
@@ -626,10 +636,7 @@ int32_t kvfpga_replay(kvfpga* f, void* arena, uint32_t arena_bytes, uint32_t kbi
   r->input = reinterpret_cast<uint32_t*>(at);
   r->input_words = input_words(f);
   at += align8(r->input_words * 4);
-  r->in.p = stream;
-  r->in.length = length;
-  r->in.at = 0;
-  r->in.cut = false;
+  r->in = {stream, length, 0, false};
   r->io = {r, &play_send, &play_receive, &play_status, nullptr};
 
   // The first record: what the recording was made with.
@@ -682,16 +689,12 @@ int32_t kvfpga_replay(kvfpga* f, void* arena, uint32_t arena_bytes, uint32_t kbi
     switch (tag) {
       case kInput: {
         const uint32_t port = (uint32_t)in.var(), count = (uint32_t)in.var();
-        const uint8_t* bytes = count <= (length - in.at) / 4 ? in.bytes(4 * count) : (in.cut = true, nullptr);
+        if (count > (length - in.at) / 4) in.cut = true;
         if (in.cut) break;
         kvfpga_signal_info s;
         if (kvfpga_port(f, port, &s) != KVFPGA_OK || s.direction != KVFPGA_DIR_INPUT || count > r->input_words)
           return finish(fail(error, KVFPGA_E_RECORD, KVFPGA_KIND_PORT, port, KVFPGA_FIELD_PORT, tag, length, start));
-        for (uint32_t i = 0; i < count; i++) {
-          uint32_t w = 0;
-          for (int b = 0; b < 4; b++) w |= (uint32_t)bytes[4 * i + b] << (8 * b);
-          r->input[i] = w;
-        }
+        for (uint32_t i = 0; i < count; i++) r->input[i] = in.u32();
         if ((status = kvfpga_set_input(f, port, r->input, count, error)) != KVFPGA_OK) return finish(status);
         break;
       }

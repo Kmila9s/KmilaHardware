@@ -69,7 +69,7 @@ public class FpgaRecordingTests
     [Fact]
     public async Task A_recorded_run_goes_with_its_byte_and_is_refused_before_firmware_0_7_0()
     {
-        var (board, session, stop) = await ConnectAsync(new Version(0, 6, 0));
+        var (board, session, stop) = await FpgaSessionTests.ConnectAsync(new Version(0, 6, 0));
         await using (session)
         using (stop)
         {
@@ -78,7 +78,7 @@ public class FpgaRecordingTests
                         board.Fpga!.LastRun is null,
                 $"firmware 0.6.0 does not record: the PC says to flash 0.7.0 and sends nothing; got «{ex.Message}», run sent: {board.Fpga!.LastRun is not null}.");
         }
-        (board, session, stop) = await ConnectAsync(new Version(0, 7, 0));
+        (board, session, stop) = await FpgaSessionTests.ConnectAsync(new Version(0, 7, 0));
         await using (session)
         using (stop)
         {
@@ -90,22 +90,6 @@ public class FpgaRecordingTests
             Assert.True(reply is { State: FpgaRecordState.Full, Cycles: 123_456 },
                 $"FPGA_RECORD_READ reaches its reply; got {reply.State} at {reply.Cycles}.");
         }
-    }
-
-    private static async Task<(FakeBoard Board, BoardSession Session, CancellationTokenSource Stop)> ConnectAsync(Version firmware)
-    {
-        var esp32 = BoardCatalog.Load(Path.Combine(AppContext.BaseDirectory, "boards")).Get("esp32-devkitc");
-        var (host, boardEnd) = PipeEnd.Create();
-        var board = new FakeBoard(boardEnd, "esp32-devkitc", esp32.Pins.Where(p => p.Reserved is null).Select(p => p.Number)) {
-            Capabilities = BoardClockTests.Rev1 with { Features = BoardClockTests.Rev1.Features | BoardFeatures.Fpga },
-            Fpga = new FakeFpga(),
-            Firmware = firmware,
-        };
-        var stop = new CancellationTokenSource();
-        _ = board.RunAsync(stop.Token);
-        var session = new BoardSession(host, "fake-port");
-        await session.HelloAsync(Timeout);
-        return (board, session, stop);
     }
 
     // ---- Recorded on the PC, replayed ----
@@ -138,8 +122,7 @@ public class FpgaRecordingTests
             drive.Fall();
             if (c % drainEvery == 0) recorder.Drain(b => stream.Write(b));
         }
-        recorder.End();
-        recorder.Drain(b => stream.Write(b));
+        recorder.Finish(b => stream.Write(b));
         return (stream.ToArray(), crc);
     }
 
@@ -185,8 +168,7 @@ public class FpgaRecordingTests
                 drive.Fall();
                 if (c % 512 == 0) recorder.Drain(b => stream.Write(b));
             }
-            recorder.End();
-            recorder.Drain(b => stream.Write(b));
+            recorder.Finish(b => stream.Write(b));
             good = Read(fpga, "good");
         }
         Assert.True(good > 0, $"uart_probe on a loop must receive what it sends (good > 0) for the test to mean something; got {good}.");
@@ -201,9 +183,7 @@ public class FpgaRecordingTests
 
     private static long Read(NativeFpga fpga, string port)
     {
-        var p = fpga.FindPort(port)!;
-        var words = new uint[Bitstream.WordsOf(fpga.Width(p))];
-        fpga.Read(p, words);
+        var words = fpga.Read(fpga.FindPort(port)!);
         return words.Length > 1 ? words[0] | (long)words[1] << 32 : words[0];
     }
 

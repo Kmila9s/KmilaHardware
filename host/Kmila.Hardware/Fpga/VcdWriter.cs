@@ -15,6 +15,8 @@ public sealed class VcdWriter : IDisposable
     private readonly FpgaSignal[] _signals;
     private readonly string[] _ids;
     private readonly uint[][] _words, _last;
+    private readonly int[] _widths;
+    private readonly char[] _bits;  // a vector's text, reused
     private readonly bool[] _known;
     private ulong? _time;
 
@@ -29,7 +31,9 @@ public sealed class VcdWriter : IDisposable
         _fpga = fpga;
         _signals = [.. fpga.Ports];
         _ids = [.. _signals.Select((_, i) => Id(i))];
-        _words = [.. _signals.Select(s => new uint[Bitstream.WordsOf(fpga.Width(s))])];
+        _widths = [.. _signals.Select(fpga.Width)];
+        _bits = new char[Math.Max(1, _widths.DefaultIfEmpty(1).Max())];
+        _words = [.. _widths.Select(w => new uint[Bitstream.WordsOf(w)])];
         _last = [.. _words.Select(w => new uint[w.Length])];
         _known = new bool[_signals.Length];
         _out.WriteLine("$date " + DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture) + " $end");
@@ -38,7 +42,7 @@ public sealed class VcdWriter : IDisposable
         _out.WriteLine($"$timescale {timescale} $end");
         _out.WriteLine($"$scope module {Name(scope)} $end");
         for (int i = 0; i < _signals.Length; i++)
-            _out.WriteLine($"$var wire {fpga.Width(_signals[i])} {_ids[i]} {Name(_signals[i].Name)} $end");
+            _out.WriteLine($"$var wire {_widths[i]} {_ids[i]} {Name(_signals[i].Name)} $end");
         _out.WriteLine("$upscope $end");
         _out.WriteLine("$enddefinitions $end");
     }
@@ -61,9 +65,30 @@ public sealed class VcdWriter : IDisposable
             }
             _words[i].CopyTo(_last[i], 0);
             _known[i] = true;
-            int width = _fpga.Width(_signals[i]);
-            _out.WriteLine(width == 1 ? $"{_words[i][0] & 1}{_ids[i]}" : $"b{Trimmed(FpgaBits.ToText(_words[i], width))} {_ids[i]}");
+            WriteValue(_words[i], _widths[i]);
+            _out.WriteLine(_ids[i]);
         }
+    }
+
+    // A scalar as 0 or 1 before its id; a vector as b, its bits without the leading zeros (VCD extends to the left with 0)
+    // and a space. Written into the output as is: a busy design changes signals millions of times.
+    private void WriteValue(uint[] words, int width)
+    {
+        if (width == 1)
+        {
+            _out.Write((words[0] & 1) != 0 ? '1' : '0');
+            return;
+        }
+        int n = 0;
+        for (int bit = width - 1; bit >= 0; bit--)
+        {
+            bool one = (words[bit / 32] >> (bit % 32) & 1) != 0;
+            if (one || n > 0) _bits[n++] = one ? '1' : '0';
+        }
+        _out.Write('b');
+        if (n == 0) _out.Write('0');
+        else _out.Write(_bits, 0, n);
+        _out.Write(' ');
     }
 
     public void Dispose() => _out.Flush();
@@ -82,11 +107,50 @@ public sealed class VcdWriter : IDisposable
 
     // A reference without spaces (a block's port is u_now.tx_data: kept, the dot is a VCD character).
     private static string Name(string name) => name.Replace(' ', '_');
+}
 
-    // A vector without its leading zeros (VCD extends to the left with 0).
-    private static string Trimmed(string bits)
+/// <summary>
+/// A replay's steps (<see cref="FpgaReplay.Run"/>) into a VCD file: a board's timer gives each half period its time (in
+/// ps); without one (as fast as it went, free, or recorded on the PC) a unit is half a cycle, and the file says so.
+/// </summary>
+public sealed class ReplayVcd : IDisposable
+{
+    private readonly StreamWriter _file;
+    private readonly VcdWriter _vcd;
+    private readonly ulong _half;
+    private readonly bool _clocked;
+    private ulong _halves;
+
+    public ReplayVcd(string path, NativeFpga fpga, RecordingInfo info)
     {
-        string t = bits.TrimStart('0');
-        return t.Length == 0 ? "0" : t;
+        Path = path;
+        _file = new StreamWriter(path);
+        string scope = System.IO.Path.GetFileNameWithoutExtension(fpga.Origin);
+        if (info.BoardRun is { Mode: Protocol.FpgaRunMode.Timer, MilliHz: > 0 } run)
+        {
+            _vcd = new VcdWriter(_file, fpga, scope, "1 ps", string.Create(CultureInfo.InvariantCulture, $"the board's timer at {run.MilliHz / 1000.0:0.###} Hz"));
+            _half = 500_000_000_000_000UL / run.MilliHz;  // half a period in ps
+        }
+        else
+        {
+            _vcd = new VcdWriter(_file, fpga, scope, "1 ns", "no real-time clock (as fast as it went, free, or recorded on the PC): one unit is half a cycle");
+            _half = 1;
+        }
+        _clocked = info.ClockPort is not null;
+    }
+
+    public string Path { get; }
+
+    /// <summary>For <see cref="FpgaReplay.Run"/>'s onStep: the ports after the step, at its time.</summary>
+    public void Step(ulong cycles, FpgaStep step)
+    {
+        if (step is FpgaStep.Rise or FpgaStep.Fall || step == FpgaStep.Settle && !_clocked) _halves++;
+        _vcd.Sample(_halves * _half);
+    }
+
+    public void Dispose()
+    {
+        _vcd.Dispose();
+        _file.Dispose();
     }
 }
