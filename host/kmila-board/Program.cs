@@ -36,6 +36,9 @@ public static class Program
           kmila-board wifi pair --port P [--name PC] [--via "ssh HOST kmila-board"] [--key-stdin]
                                                                 empareja esta PC con la placa (la clave, al llavero)
           kmila-board wifi unpair --port P (--name PC | --all)  olvida una PC o todas
+          kmila-board map new --model ID --netlist F.json[.gz] [--top T] [--clock C] [--hz F] [--boards DIR] --out M.json
+                                                                un mapa de pines para el diseño en la placa ID: cada bit
+                                                                de sus puertos y los pines de sus bloques, por elegir
           kmila-board fpga build --netlist F.json[.gz] [--top T] [--watches] [--map M.json [--boards DIR]] --out F.kbit
                                                                 compila la red de yosys a un «bitstream Kmila»; con
                                                                 --map, para la placa del mapa (sus pines; LED y BOOT
@@ -127,6 +130,8 @@ public static class Program
                 return await WifiCommands.RunAsync(args.ElementAtOrDefault(1), Options.Parse(args.Skip(2)), cts.Token);
             if (args[0] == "fpga")
                 return await FpgaCommands.RunAsync(args.ElementAtOrDefault(1), Options.Parse(args.Skip(2)), cts.Token);
+            if (args[0] == "map")
+                return MapCommands.Run(args.ElementAtOrDefault(1), Options.Parse(args.Skip(2)));
             var options = Options.Parse(args.Skip(1));
             return args[0] switch
             {

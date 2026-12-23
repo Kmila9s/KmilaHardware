@@ -24,12 +24,18 @@ public static class FpgaPorts
     {
         if (name is not null)
             return Input(fpga, name, origin, BoardRequestPart.Clock);
-        var bits = fpga.Ports.Where(p => p.Direction == FpgaDirection.Input && fpga.Width(p) == 1).ToList();
-        return bits.FirstOrDefault(p => isClockName(p.Name))
+        return FindClock(fpga, isClockName)
             ?? throw new BoardRequestException(BoardRequestPart.Clock,
                 $"{origin}: the design has no one-bit input named like a clock (clk, clock, sys_clk, clk_i…); say which input " +
-                $"clocks it (its one-bit inputs: {Names(bits.Select(p => p.Name))}).");
+                $"clocks it (its one-bit inputs: {Names(OneBitInputs(fpga).Select(p => p.Name))}).");
     }
+
+    /// <summary>The first one-bit input whose name reads like a clock, or null (a design with no clock).</summary>
+    public static FpgaSignal? FindClock(NativeFpga fpga, Func<string, bool> isClockName) =>
+        OneBitInputs(fpga).FirstOrDefault(p => isClockName(p.Name));
+
+    private static IEnumerable<FpgaSignal> OneBitInputs(NativeFpga fpga) =>
+        fpga.Ports.Where(p => p.Direction == FpgaDirection.Input && fpga.Width(p) == 1);
 
     /// <summary>
     /// The signals a watch reads: <paramref name="names"/> (ports, watches, and GPIOn for the pad of one of the design's

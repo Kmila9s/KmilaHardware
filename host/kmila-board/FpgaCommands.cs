@@ -222,7 +222,7 @@ internal static class FpgaCommands
         return (NativeFpga.Open(image, origin), Crc32.Compute(image));
     }
 
-    private static (Netlist Netlist, FpgaCompileResult Compiled) Compile(string path, string? top, bool watches)
+    internal static (Netlist Netlist, FpgaCompileResult Compiled) Compile(string path, string? top, bool watches)
     {
         var netlist = new YosysJsonSource(FpgaFiles.ReadText(path), path).Read(top);
         var compiled = BitstreamCompiler.Compile(netlist, new FpgaCompileOptions(Watches: watches));
