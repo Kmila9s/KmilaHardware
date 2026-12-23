@@ -315,3 +315,51 @@ Firmware 0.6.0 (D-HW33: `app0` de 2,5 MB), en la ESP32 del homelab. Los datos sa
   mide con el reloj a 3 001 Hz y la frecuencia con un PWM de 50 Hz (`pwm_probe_slow`), no con el de 1 kHz.
 - **Una prueba esperaba en silencio más de 3 s** y la placa cerraba la sesión USB. Las pruebas largas mandan un PING
   cada segundo (`KeepOpenAsync`), como `fpga speed` desde HW-E5.
+
+## Grabación (HW-E7, 2026-12-22)
+Firmware 0.7.0 debug (después del `/simplify` de E7.6), en la ESP32 del homelab por USB a 921 600 baudios (carga del
+homelab ≈ 16).
+- **Método:** `kmila-board fpga speed --seconds 3`, sin y con `--recorded`. Con `--recorded`, la placa graba y la PC
+  baja la grabación como `fpga record`: lee de nuevo mientras la placa tiene más, y cada 50 ms si no.
+- **Datos:** `mediciones/2026-12-22-hw7-grabacion.tsv`.
+
+| Diseño (lo más rápido) | Ciclos/s sin grabar | Grabando | KB/s que bajó la PC | Memoria libre sin → grabando |
+|---|---|---|---|---|
+| `counter8` | 48 765 | 35 382 | 0,4 | 92 404 → 75 796 |
+| `pwm_probe` | 22 976 | 15 853 | 15,3 | 90 924 → 74 324 |
+| `uart_probe` | 7 811 | 6 840 | 2,4 | 87 032 → 70 364 |
+| `udp_echo` (sin datagramas) | 37 323 | 24 183 | 0,2 | 80 208 → 63 532 |
+| `espnow_probe` | 10 875 | 6 567 (el búfer se llenó en el ciclo 6 576) | 11,3 | 87 108 → 70 560 |
+| `ble_echo` (sin central) | 38 548 | 24 340 | 0,3 | 43 068 → 26 348 |
+
+- **Grabar cuesta de un 12 a un 37 % de los ciclos, y el costo es de la grabadora, no de las lecturas.**
+  - `counter8` graba casi nada (0,4 KB/s, unas 20 lecturas por segundo) y aun así pierde un 27 %.
+  - Una medición anterior, con la PC leyendo sin pausa, dio casi lo mismo (33 771 ciclos/s).
+  - Lo que pesa es el trabajo por paso: dos veces por ciclo, la grabadora lee cada puerto vigilado (salidas y lo que va a
+    los bloques), lo compara con el anterior y, si cambió, lo suma al CRC.
+  - Bajarlo (compararlo en el almacén del núcleo, o compartir la lectura con `write_outputs`) queda en «Pendientes» de
+    `NOTAS`.
+- **ESP-NOW varía entre corridas** sin grabar: 14 715 ciclos/s en una medición anterior del mismo día, 10 875 en esta.
+  Sus envíos dependen de la radio.
+- **La memoria:** grabar toma unos 16,6 KB del montón, el búfer de 16 KB y la grabadora. Con BLE quedan 26 KB libres.
+- **Lo que graba cada bloque:**
+  - el PWM, unos 0,7 bytes por ciclo lo más rápido: su pad cambia cada pocos ciclos y cada cambio va al CRC de las
+    salidas, pero no al flujo;
+  - ESP-NOW, cada envío con su CRC: a 11–15 k ciclos/s graba más de lo que la PC baja, y el búfer se llena (D-HW36);
+  - la UART, sus bytes;
+  - UDP y BLE sin tráfico, solo los Check.
+- **El vaciado por USB a 921 600 baudios:** hasta 15,3 KB/s en estas corridas, 0 lecturas repetidas. A 115 200 baudios,
+  unos 10 KB/s (las pruebas HIL de grabación, que abren a 115 200).
+- **En las pruebas sin pausa a 921 600** (`Record8`), el puente USB a veces retuvo tramas de 2 a 4 s. La placa no
+  registró vueltas lentas en ese lapso. La lectura por posición pide de nuevo y la grabación llega entera
+  (`GRABACION.md`).
+- **Firmware:**
+  - raw: 1 371 051 bytes de flash (52,3 %);
+  - debug: 1 380 863 bytes (52,7 %);
+  - frente a 0.6.0 (raw 1 361 199 bytes y 85 728 de RAM estática), la grabadora suma unos 10 KB de flash y menos de
+    100 bytes de RAM estática;
+  - el búfer se pide al empezar una corrida con grabación y queda después de terminar, para que la PC baje lo que
+    falte, hasta la siguiente corrida, carga o borrado.
+- **Sin grabar, el ciclo de los bloques es más barato que en HW-E6:** `udp_echo` 37,3 k ciclos/s (antes 21,4 k) y `ble_echo`
+  38,5 k (antes 21,4 k). Coincide con la tabla de operaciones de E7.4, que quitó un `switch` por llamada, pero no se
+  midió cada cambio por separado.

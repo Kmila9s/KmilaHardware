@@ -323,7 +323,7 @@ int32_t kvfpga_blocks_edge(kvfpga_blocks* b, uint32_t clock_port, const kvfpga_b
   bool changed = false;
   if (int32_t s = update(b, io, changed, error)) return s;
   // The blocks' new outputs, when one changed; settling with nothing new would only walk the registers again.
-  return changed ? kvfpga_settle(b->f, error) : KVFPGA_OK;
+  return changed ? kvfpga_settle(b->f, error) : (int32_t)KVFPGA_OK;
 }
 
 }  // extern "C"

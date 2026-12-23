@@ -26,6 +26,8 @@ enum MessageType : uint8_t {
   // Revision 3 (the virtual FPGA on the board, «FPGA en la placa»); FPGA_WATCH only in the debug variant.
   kFpgaLoadBegin = 0x16, kFpgaLoad = 0x17, kFpgaLoadEnd = 0x18, kFpgaRun = 0x19, kFpgaStop = 0x1A, kFpgaStatus = 0x1B,
   kFpgaAutorun = 0x1C, kFpgaErase = 0x1D, kFpgaWatch = 0x1E,
+  // Revision 5 (firmware 0.7.0, HW-E7): the stream of a run recorded (FPGA_RUN with its byte «record»).
+  kFpgaRecordRead = 0x1F,
   kHelloReply = 0x81, kAck = 0x82, kInput = 0x83, kLog = 0x84, kStats = 0x85, kPong = 0x86,
   // Revision 1.
   kClock = 0x87, kDisplayTrace = 0x88,
@@ -33,6 +35,8 @@ enum MessageType : uint8_t {
   kWifiScanReply = 0x89, kWifiStatusReply = 0x8A, kAuthOk = 0x8B,
   // Revision 3.
   kFpgaStatusReply = 0x8C, kFpgaWatchReply = 0x8D,
+  // Revision 5.
+  kFpgaRecordReply = 0x8E,
 };
 
 enum AckStatus : uint8_t {
@@ -96,6 +100,11 @@ enum FpgaProblem : uint8_t {
   kProblemBlocksNeedClock = 15, kProblemBlockPin = 16, kProblemBlockStart = 17, kProblemBlockPinInUse = 18,
 };
 constexpr size_t kFpgaRunBody = 10;      // mode, clock port, millihertz, cycles
+constexpr size_t kFpgaRunRecordBody = 11;  // revision 5: and «record» (1: record the run)
+constexpr size_t kFpgaRecordReadBody = 8;  // revision 5: FPGA_RECORD_READ, the byte of the stream to read from (u64)
+constexpr size_t kFpgaRecordHeader = 13;   // FPGA_RECORD_REPLY: state, cycles (u64), bytes still waiting (u32)
+// FPGA_RECORD_REPLY's state: the values of kvfpga_record.h (KVFPGA_RECORDING...), and 0 when the run did not record.
+enum FpgaRecordState : uint8_t { kRecordNone = 0, kRecordOn = 1, kRecordEnded = 2, kRecordFull = 3 };
 constexpr size_t kFpgaStatusBody = 85;
 constexpr size_t kFpgaChunkHeader = 4;   // the offset before a chunk's bytes
 constexpr size_t kFpgaMaxChunk = kMaxBody - kFpgaChunkHeader;

@@ -20,6 +20,7 @@ internal static class FpgaBoardCommands
     {
         ["load"] = LoadAsync,
         ["run"] = RunDesignAsync,
+        ["record"] = RecordAsync,
         ["stop"] = StopAsync,
         ["status"] = StatusAsync,
         ["watch"] = WatchAsync,
@@ -79,6 +80,42 @@ internal static class FpgaBoardCommands
         Console.WriteLine($"la FPGA de la placa corre: {Describe(run)}{(o.Flag("--autorun") ? "; también al encenderla" : "")}. " +
                           "Sigue corriendo sin la PC; fpga stop la detiene.");
         return 0;
+    }
+
+    // FPGA_RUN with «record» (revision 5): the board runs its .kbit recording what enters the design, and the PC drains
+    // the recording into --out as it comes (KrecFile: chunk by chunk, so a session that falls leaves what came). It ends
+    // when the run does (--cycles), when the board's buffer fills, or on Ctrl-C, which stops the run and takes the rest.
+    private static async Task<int> RecordAsync(BoardSession session, Options o, TimeSpan timeout, CancellationToken ct)
+    {
+        string output = o.Require("--out");
+        var every = o.Int("--every") is int ms ? TimeSpan.FromMilliseconds(ms) : FpgaRecordingReader.Pause;
+        var run = await SettingsAsync(session, o, timeout, ct);
+        // Frames the PC sets aside (damaged on the link, or late): the reader asks those bytes again; counted, and each one
+        // said with KMILA_BOARD_TRACE=1.
+        int setAside = 0;
+        bool trace = Environment.GetEnvironmentVariable("KMILA_BOARD_TRACE") == "1";
+        session.Dropped += why =>
+        {
+            Interlocked.Increment(ref setAside);
+            if (trace) Console.Error.WriteLine($"aviso: {why}");
+        };
+        var reader = new FpgaRecordingReader(session, timeout);
+        using var file = new KrecFile.Writer(output);
+        await session.FpgaRunRecordedAsync(run, timeout, ct);
+        Console.WriteLine($"la FPGA de la placa corre grabando: {Describe(run)}. Ctrl-C la detiene y baja lo que falte.");
+        var reply = await reader.DrainAsync(data => file.Append(data), every, ct: ct);
+        string end = reply.State switch
+        {
+            FpgaRecordState.Ended => $"la corrida terminó en el ciclo {reply.Cycles}",
+            FpgaRecordState.Full => $"el búfer de la placa se llenó en el ciclo {reply.Cycles}: la grabación se detuvo ahí y la corrida " +
+                                    "sigue en la placa (fpga stop la detiene); pide menos ciclos (--cycles) o un reloj más lento (--hz) para grabarla entera",
+            _ => "la placa ya no tiene la grabación (otra orden cerró el diseño mientras se bajaba): el archivo tiene lo bajado hasta ahí",
+        };
+        Console.WriteLine($"{output}: {file.Bytes} bytes; {end}. kmila-board fpga replay --kbit {o.Get("--kbit")} --rec {output} la reproduce.");
+        if (reader.Retries > 0 || setAside > 0)
+            Console.WriteLine($"enlace: {setAside} tramas de la placa llegaron dañadas o tarde y {reader.Retries} lecturas se pidieron de nuevo; " +
+                              "la grabación está completa (cada lectura pide desde el último byte recibido).");
+        return reply.State == FpgaRecordState.None ? 1 : 0;
     }
 
     private static async Task<int> AutorunAsync(BoardSession session, Options o, TimeSpan timeout, CancellationToken ct)
@@ -151,14 +188,37 @@ internal static class FpgaBoardCommands
         if (seconds == 0) throw new UsageException("--seconds must be at least 1.");
         byte port = await ClockPortAsync(session, o, o.Get("--clock"), timeout, ct);
         string? idle = pings > 0 ? await PingsAsync(session, pings, timeout, ct) : null;
-        await session.FpgaRunAsync(new FpgaRunSettings(FpgaRunMode.Fastest, port, 0, 0), timeout, ct);
+        bool record = o.Flag("--recorded");
+        var run = new FpgaRunSettings(FpgaRunMode.Fastest, port, 0, 0);
+        if (record) await session.FpgaRunRecordedAsync(run, timeout, ct);
+        else await session.FpgaRunAsync(run, timeout, ct);
         Exception? failure = null;
         try
         {
-            await Task.Delay(200, ct);  // past the start
+            // With --recorded, the PC reads the recording the whole time as fpga record does (at once while the board holds
+            // more, every FpgaRecordingReader.Pause otherwise): what the board then gives is the cost of recording and of
+            // answering those reads.
+            var reader = record ? new FpgaRecordingReader(session, timeout) : null;
+            FpgaRecordReply? last = null;
+            async Task WaitAsync(TimeSpan span)
+            {
+                if (reader is null)
+                {
+                    await session.KeepOpenAsync(span, ct);
+                    return;
+                }
+                var until = System.Diagnostics.Stopwatch.StartNew();
+                while (until.Elapsed < span)
+                {
+                    last = await reader.NextAsync(ct);
+                    if (last.Pending == 0) await Task.Delay(FpgaRecordingReader.Pause, ct);
+                }
+            }
+            await WaitAsync(TimeSpan.FromMilliseconds(200));  // past the start
+            ulong drainedBefore = reader?.Received ?? 0;
             var first = await session.FpgaStatusAsync(timeout, ct);
             var watch = System.Diagnostics.Stopwatch.StartNew();
-            await session.KeepOpenAsync(TimeSpan.FromSeconds(seconds), ct);
+            await WaitAsync(TimeSpan.FromSeconds(seconds));
             var second = await session.FpgaStatusAsync(timeout, ct);
             watch.Stop();
             if (second.State != FpgaBoardState.Running)
@@ -168,6 +228,15 @@ internal static class FpgaBoardCommands
             Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
                 $"{cycles / watch.Elapsed.TotalSeconds:0} ciclos/s lo más rápido en la placa ({cycles} ciclos en {watch.Elapsed.TotalSeconds:0.00} s; " +
                 $"arena de {second.ArenaBytes} bytes, {second.HeapFree} bytes libres)"));
+            if (reader is not null)
+            {
+                ulong drained = reader.Received - drainedBefore;
+                string end = last?.State == FpgaRecordState.Full
+                    ? $"el búfer se llenó en el ciclo {last.Cycles}: desde ahí la placa ya no grababa y los ciclos/s no son los de grabar"
+                    : "la grabación siguió todo el tiempo";
+                Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                    $"grabando: la PC bajó {drained / watch.Elapsed.TotalSeconds / 1024:0.0} KB/s ({drained} bytes, {reader.Retries} lecturas pedidas de nuevo); {end}"));
+            }
             if (pings > 0)
             {
                 Console.WriteLine($"PING sin la FPGA corriendo: {idle}");

@@ -1,0 +1,9 @@
+# kmila-board fpga speed --seconds 3 [--recorded], firmware 0.7.0 debug (tras el /simplify de E7.6), ESP32 del homelab por USB a 921 600 baudios; carga del homelab 16,5
+# --recorded lee como fpga record: de nuevo mientras la placa tiene mas, cada 50 ms si no.
+# diseno	ciclos_s_sin	ciclos_s_grabando	libre_sin	libre_grabando	KB_s_bajados	fin
+counter8	48765	35382	92404	75796	0.4	siguio
+pwm_probe	22976	15853	90924	74324	15.3	siguio
+uart_probe	7811	6840	87032	70364	2.4	siguio
+udp_echo	37323	24183	80208	63532	0.2	siguio
+espnow_probe	10875	6567	87108	70560	11.3	lleno en el ciclo 6576
+ble_echo	38548	24340	43068	26348	0.3	siguio

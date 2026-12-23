@@ -94,9 +94,10 @@ public static class MdnsBrowser
         {
             var query = DnsMessage.Query((ushort)Random.Shared.Next(1, 65536), name, type);
             var gather = sockets.Select(s => GatherAsync(s.Socket, records, problems, stopWhen, limit)).ToList();
-            await SendAsync(sockets, query, problems, limit.Token).ConfigureAwait(false);
             try
             {
+                // The first query inside the try too: on a busy machine the wait can end while it is still being sent.
+                await SendAsync(sockets, query, problems, limit.Token).ConfigureAwait(false);
                 // Again every quarter of the wait: a multicast datagram over Wi-Fi is easily lost (on the bench, one
                 // query in four went unanswered at busy moments with only two of them in 2 s).
                 for (int i = 1; i < QueriesPerWait; i++)

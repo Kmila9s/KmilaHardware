@@ -258,7 +258,7 @@ void espnow_sent(const esp_now_send_info_t*, esp_now_send_status_t status) {
   espnow->in_flight = false;
 }
 
-esp_err_t start_espnow(Driver& d) {
+esp_err_t start_espnow(Driver& d, const kvfpga*, const kvfpga_block_info&) {
   if (espnow) return ESP_ERR_NOT_FOUND;  // one ESP-NOW per board
   if (esp_err_t err = make_queues(d, false); err != ESP_OK) return err;
   wifi_blocks_radio(true);
@@ -348,14 +348,105 @@ void ble_io(Driver& d) {
     if (ble_connected && ble_tx) ble_tx->notify(p.data, p.length);
 }
 
+// ---- Each type's operations, in one table ----
+
+// What the FPGA task's kvfpga_block_io calls per type, and what the I/O task and blocks_stop do. A null entry: the type
+// has nothing to do there (send: taken; receive: nothing; status: no bits of its own).
+struct Ops {
+  const char* type;  // the component's name in the .kbit
+  esp_err_t (*start)(Driver&, const kvfpga*, const kvfpga_block_info&);
+  uint32_t (*send)(Driver&, const uint8_t* data, uint32_t length, const uint8_t* dest);
+  uint32_t (*receive)(Driver&, uint8_t* data, uint32_t capacity, uint8_t* src);
+  uint32_t (*status)(Driver&);
+  void (*io)(Driver&);  // a pass of the I/O task (core 0): what may not run on the FPGA's
+  void (*stop)(Driver&);
+};
+
+// UDP and BLE: the I/O task sends the packet. Full: the block holds tx_ready low.
+uint32_t queue_send(Driver& d, const uint8_t* data, uint32_t length, const uint8_t*) {
+  fpga_scratch.length = uint16_t(length);
+  memcpy(fpga_scratch.data, data, length);
+  return xQueueSend(d.tx, &fpga_scratch, 0) == pdTRUE ? 1 : 0;
+}
+
+// UDP, ESP-NOW and BLE: a packet that arrived, with its source.
+uint32_t queue_receive(Driver& d, uint8_t* data, uint32_t capacity, uint8_t* src) {
+  if (xQueueReceive(d.rx, &fpga_scratch, 0) != pdTRUE) return 0;
+  const uint32_t n = fpga_scratch.length < capacity ? fpga_scratch.length : capacity;
+  memcpy(data, fpga_scratch.data, n);
+  if (src) memcpy(src, fpga_scratch.src, 6);
+  return n;
+}
+
+uint32_t uart_send(Driver& d, const uint8_t* data, uint32_t length, const uint8_t*) {
+  return uart_tx_chars(d.uart, reinterpret_cast<const char*>(data), length) == int(length) ? 1 : 0;
+}
+
+uint32_t uart_receive(Driver& d, uint8_t* data, uint32_t capacity, uint8_t*) {
+  const int n = uart_read_bytes(d.uart, data, capacity, 0);
+  return n > 0 ? uint32_t(n) : 0;
+}
+
+uint32_t uart_status(Driver& d) {
+  uint32_t events = 0;
+  uart_event_t e;
+  while (xQueueReceive(d.events, &e, 0) == pdTRUE)
+    if (e.type == UART_FIFO_OVF || e.type == UART_BUFFER_FULL) {
+      events |= KVFPGA_IO_OVERRUN;
+      uart_flush_input(d.uart);  // what was lost is lost; what comes next is whole
+    }
+  return events;
+}
+
+uint32_t udp_status(Driver&) { return wifi_has_network() ? KVFPGA_IO_LINK : 0; }
+
+uint32_t ble_status(Driver&) { return ble_connected ? KVFPGA_IO_LINK : 0; }
+
+uint32_t espnow_status(Driver& d) {
+  if (!d.done) return 0;
+  d.done = false;
+  return KVFPGA_IO_TX_DONE | (d.ok ? KVFPGA_IO_TX_OK : 0);
+}
+
+void stop_pwm(Driver& d) {
+  ledc_stop(kLedcMode, d.channel, 0);
+  ledc_timer_pause(kLedcMode, d.timer);
+}
+
+void stop_uart(Driver& d) { uart_driver_delete(d.uart); }
+
+void stop_espnow(Driver&) {
+  esp_now_deinit();
+  espnow = nullptr;
+  wifi_blocks_radio(false);
+}
+
+void stop_ble(Driver&) {
+  ble = nullptr;
+  ble_connected = false;
+  ble_tx = nullptr;
+  NimBLEDevice::deinit(true);  // the stack and its objects go; the controller's memory stays for the next run
+}
+
+// By Kind: start_* sets d.kind once the driver holds something stop must free.
+const Ops kOps[] = {
+    {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr},  // kNone
+    {"kmila_pwm", start_pwm, nullptr, nullptr, nullptr, nullptr, stop_pwm},
+    {"kmila_uart", start_uart, uart_send, uart_receive, uart_status, nullptr, stop_uart},
+    {"kmila_udp", start_udp, queue_send, queue_receive, udp_status, udp_io, nullptr},
+    {"kmila_espnow", start_espnow, espnow_send, queue_receive, espnow_status, nullptr, stop_espnow},
+    {"kmila_ble", start_ble, queue_send, queue_receive, ble_status, ble_io, stop_ble},
+};
+static_assert(sizeof kOps / sizeof *kOps == kBle + 1, "one entry per Kind, in its order");
+
+const Ops& ops(const Driver& d) { return kOps[d.kind]; }
+
 // ---- The I/O task (core 0) ----
 
 void io_main(void*) {
   while (io_run) {
-    for (size_t i = 0; i < driver_count; i++) {
-      if (drivers[i].kind == kUdp) udp_io(drivers[i]);
-      if (drivers[i].kind == kBle) ble_io(drivers[i]);
-    }
+    for (size_t i = 0; i < driver_count; i++)
+      if (ops(drivers[i]).io) ops(drivers[i]).io(drivers[i]);
     vTaskDelay(1);  // 1 ms: a packet waits at most that long either way
   }
   xSemaphoreGive(io_done);
@@ -377,52 +468,19 @@ esp_err_t start_io_task() {
 // ---- The kvfpga_block_io the FPGA task calls ----
 
 uint32_t io_send(void*, uint32_t block, const uint8_t* data, uint32_t length, const uint8_t* dest) {
-  if (block >= driver_count) return 1;
-  Driver& d = drivers[block];
-  switch (d.kind) {
-    case kUart: return uart_tx_chars(d.uart, reinterpret_cast<const char*>(data), length) == int(length) ? 1 : 0;
-    case kEspNow: return espnow_send(d, data, length, dest);
-    case kUdp:
-    case kBle:
-      fpga_scratch.length = uint16_t(length);
-      memcpy(fpga_scratch.data, data, length);
-      return xQueueSend(d.tx, &fpga_scratch, 0) == pdTRUE ? 1 : 0;  // full: the block holds tx_ready low
-    default: return 1;
-  }
+  if (block >= driver_count || !ops(drivers[block]).send) return 1;
+  return ops(drivers[block]).send(drivers[block], data, length, dest);
 }
 
 uint32_t io_receive(void*, uint32_t block, uint8_t* data, uint32_t capacity, uint8_t* src) {
-  if (block >= driver_count) return 0;
-  Driver& d = drivers[block];
-  if (d.kind == kUart) {
-    const int n = uart_read_bytes(d.uart, data, capacity, 0);
-    return n > 0 ? uint32_t(n) : 0;
-  }
-  if (!d.rx || xQueueReceive(d.rx, &fpga_scratch, 0) != pdTRUE) return 0;
-  const uint32_t n = fpga_scratch.length < capacity ? fpga_scratch.length : capacity;
-  memcpy(data, fpga_scratch.data, n);
-  if (src) memcpy(src, fpga_scratch.src, 6);
-  return n;
+  if (block >= driver_count || !ops(drivers[block]).receive) return 0;
+  return ops(drivers[block]).receive(drivers[block], data, capacity, src);
 }
 
 uint32_t io_status(void*, uint32_t block) {
   if (block >= driver_count) return 0;
   Driver& d = drivers[block];
-  uint32_t events = 0;
-  if (d.kind == kUart) {
-    uart_event_t e;
-    while (xQueueReceive(d.events, &e, 0) == pdTRUE)
-      if (e.type == UART_FIFO_OVF || e.type == UART_BUFFER_FULL) {
-        events |= KVFPGA_IO_OVERRUN;
-        uart_flush_input(d.uart);  // what was lost is lost; what comes next is whole
-      }
-  }
-  if (d.kind == kUdp && wifi_has_network()) events |= KVFPGA_IO_LINK;
-  if (d.kind == kBle && ble_connected) events |= KVFPGA_IO_LINK;
-  if (d.kind == kEspNow && d.done) {
-    events |= KVFPGA_IO_TX_DONE | (d.ok ? KVFPGA_IO_TX_OK : 0);
-    d.done = false;
-  }
+  uint32_t events = ops(d).status ? ops(d).status(d) : 0;
   if (d.overrun) {
     events |= KVFPGA_IO_OVERRUN;
     d.overrun = false;
@@ -439,29 +497,18 @@ void io_pwm(void*, uint32_t block, uint32_t duty, uint32_t enable) {
 const kvfpga_block_io kIo = {nullptr, io_send, io_receive, io_status, io_pwm};
 
 void stop_driver(Driver& d) {
-  switch (d.kind) {
-    case kPwm:
-      ledc_stop(kLedcMode, d.channel, 0);
-      ledc_timer_pause(kLedcMode, d.timer);
-      break;
-    case kUart: uart_driver_delete(d.uart); break;
-    case kEspNow:
-      esp_now_deinit();
-      espnow = nullptr;
-      wifi_blocks_radio(false);
-      break;
-    case kBle:
-      ble = nullptr;
-      ble_connected = false;
-      ble_tx = nullptr;
-      NimBLEDevice::deinit(true);  // the stack and its objects go; the controller's memory stays for the next run
-      break;
-    default: break;
-  }
+  if (ops(d).stop) ops(d).stop(d);
   if (d.socket >= 0) lwip_close(d.socket);  // after the I/O task stopped (blocks_stop)
   if (d.rx) vQueueDelete(d.rx);
   if (d.tx) vQueueDelete(d.tx);
   d = Driver{};
+}
+
+// The table's entry for a block's type; null for a type this board does not have.
+const Ops* ops_for(const kvfpga_block_info& b) {
+  for (const Ops& o : kOps)
+    if (o.type && is(b, o.type)) return &o;
+  return nullptr;
 }
 
 }  // namespace
@@ -478,13 +525,9 @@ AckStatus blocks_start(const kvfpga* f, FpgaProblemRecord& p) {
     kvfpga_block(f, i, &b);
     driver_count = i + 1;
     Driver& d = drivers[i];
-    esp_err_t err = is(b, "kmila_pwm")      ? start_pwm(d, f, b)
-                    : is(b, "kmila_uart")   ? start_uart(d, f, b)
-                    : is(b, "kmila_udp")    ? start_udp(d, f, b)
-                    : is(b, "kmila_espnow") ? start_espnow(d)
-                    : is(b, "kmila_ble")    ? start_ble(d, f, b)
-                                            : ESP_ERR_NOT_SUPPORTED;
-    needs_io = needs_io || d.kind == kUdp || d.kind == kBle;
+    const Ops* o = ops_for(b);
+    esp_err_t err = o ? o->start(d, f, b) : ESP_ERR_NOT_SUPPORTED;
+    needs_io = needs_io || ops(d).io;
     if (err == ESP_OK && i + 1 == n && needs_io) err = start_io_task();
     if (err != ESP_OK) {
       DEBUG_LOG(2, "fpga: block %u (%.*s) did not start: %s", unsigned(i), int(b.type_len), b.type, esp_err_to_name(err));

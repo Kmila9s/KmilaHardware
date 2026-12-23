@@ -45,15 +45,25 @@ public static class Program
           kmila-board fpga sim (--kbit F.kbit | --netlist F.json[.gz] [--top T]) --trace T.trace[.gz]
                                                                 la FPGA virtual con las entradas del testbench, contra GHDL
           kmila-board fpga sim (--kbit F.kbit | --netlist F.json[.gz] [--top T]) [--cycles N] [--clock C] [--block I=T …]
-                          [--set PUERTO=VALOR …] [--every K]   la FPGA virtual con el reloj C (sin la opción: la primera
+                          [--set PUERTO=VALOR …] [--every K] [--record R.krec [--check-every C]]
+                                                                la FPGA virtual con el reloj C (sin la opción: la primera
                                                                 entrada de un bit con nombre de reloj, como en bench) N ciclos; las
-                                                                salidas tras cada K flancos (0: solo la velocidad)
+                                                                salidas tras cada K flancos (0: solo la velocidad); --record la
+                                                                graba como la placa (docs/GRABACION.md)
+          kmila-board fpga replay (--kbit F.kbit | --netlist N.json [--top T]) --rec R.krec [--vcd S.vcd]
+                                                                reproduce en la PC una corrida grabada (en la placa o con sim
+                                                                --record): igual que lo grabado o dónde se separa; --vcd, sus
+                                                                puertos para Surfer o Kmila
           kmila-board fpga load (--port P | --board B) --kbit F.kbit
                                                                 guarda el .kbit en la flash de la placa
           kmila-board fpga run (--port P | --board B) (--hz F | --fastest | --free) [--kbit F.kbit] [--clock C]
                           [--cycles N] [--map M.json] [--autorun]
                                                                 la placa corre su .kbit sola: con su temporizador, lo más
                                                                 rápido o sin reloj; --autorun, también al encender
+          kmila-board fpga record (--port P | --board B) --out R.krec (--hz F | --fastest | --free) --kbit F.kbit
+                          [--clock C] [--cycles N] [--map M.json] [--every MS]
+                                                                corre el .kbit de la placa grabando lo que entra al diseño y
+                                                                lo baja a R.krec (firmware 0.7.0); Ctrl-C la detiene
           kmila-board fpga stop|status|erase (--port P | --board B) [--kbit F.kbit]
                                                                 detenerla (sus pines a entrada), su estado, o borrar el .kbit
           kmila-board fpga watch (--port P | --board B) --kbit F.kbit [--signal S,…] [--count N] [--every MS]
@@ -61,9 +71,10 @@ public static class Program
                                                                 puertos y watches, y GPIOn, el pad de uno de sus pines
           kmila-board fpga autorun (--port P | --board B) (--off | --hz F … como run)
                                                                 correr o no el .kbit al encender la placa
-          kmila-board fpga speed (--port P | --board B) --kbit F.kbit [--clock C] [--seconds S] [--pings N]
+          kmila-board fpga speed (--port P | --board B) --kbit F.kbit [--clock C] [--seconds S] [--pings N] [--recorded]
                                                                 ciclos/s del .kbit guardado, lo más rápido (y lo detiene);
                                                                 con --pings, la ida y vuelta sin y con la FPGA corriendo
+                                                                con --recorded, grabando y bajando la grabación como fpga record
 
         --board: dónde está la placa. Un puerto serie (/dev/ttyUSB0, COM3), su nombre (kmila-a1b2c3 o
           kmila-a1b2c3.local, como lo muestran find y wifi status) o tcp:DIRECCIÓN[:PUERTO]. Por Wi-Fi la PC se
@@ -133,8 +144,8 @@ public static class Program
             return 2;
         }
         catch (Exception ex) when (ex is BoardException or BridgeException or DesignLoadException or SecretStoreException
-                                       or InvalidDataException or KeyNotFoundException or DirectoryNotFoundException
-                                       or FileNotFoundException or FormatException or FpgaCompileException or KvfpgaException)
+                                       or InvalidDataException or KeyNotFoundException or IOException
+                                       or UnauthorizedAccessException or FormatException or FpgaCompileException or KvfpgaException)
         {
             Console.Error.WriteLine($"kmila-board: {ex.Message}");
             if (Environment.GetEnvironmentVariable("KMILA_BOARD_TRACE") == "1")
@@ -295,7 +306,7 @@ public sealed class UsageException(string message) : Exception(message);
 internal sealed class Options
 {
     // Options that take no value.
-    private static readonly HashSet<string> FlagNames = new(StringComparer.Ordinal) { "--password-stdin", "--key-stdin", "--all", "--open", "--auto", "--watches", "--fastest", "--free", "--off", "--autorun" };
+    private static readonly HashSet<string> FlagNames = new(StringComparer.Ordinal) { "--password-stdin", "--key-stdin", "--all", "--open", "--auto", "--watches", "--fastest", "--free", "--off", "--autorun", "--recorded" };
 
     private readonly Dictionary<string, List<string>> _values = new(StringComparer.Ordinal);
     private readonly HashSet<string> _flags = new(StringComparer.Ordinal);

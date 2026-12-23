@@ -3,6 +3,7 @@
 // that, and never writes outside the arena or reads outside the image and the arena.
 #include "kvfpga.h"
 #include "kvfpga_blocks.h"
+#include "kvfpga_record.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -861,11 +862,13 @@ int32_t fill_info(const kvfpga* f, uint32_t vector, uint32_t direction, uint32_t
 
 extern "C" {
 
-uint32_t kvfpga_crc32(const uint8_t* data, uint32_t length) {
+uint32_t kvfpga_crc32(const uint8_t* data, uint32_t length) { return kvfpga_crc32_update(0, data, length); }
+
+uint32_t kvfpga_crc32_update(uint32_t crc, const uint8_t* data, uint32_t length) {
   static const uint32_t nibble[16] = {0x00000000u, 0x1DB71064u, 0x3B6E20C8u, 0x26D930ACu, 0x76DC4190u, 0x6B6B51F4u,
                                       0x4DB26158u, 0x5005713Cu, 0xEDB88320u, 0xF00F9344u, 0xD6D6A3E8u, 0xCB61B38Cu,
                                       0x9B64C2B0u, 0x86D3D2D4u, 0xA00AE278u, 0xBDBDF21Cu};
-  uint32_t c = 0xFFFFFFFFu;
+  uint32_t c = ~crc;
   for (uint32_t i = 0; i < length; i++) {
     c ^= data[i];
     c = (c >> 4) ^ nibble[c & 15u];
@@ -1125,6 +1128,53 @@ uint32_t kvfpga_describe(const kvfpga_error* e, char* text, uint32_t size) {
               ? snprintf(text, size, "%s: its port %s has %lu bits; type %s gives it %lu: %s", where, port, g, type, x, rebuild)
               : snprintf(text, size, "%s: its port %lu is not %s's %s (its %s differs): %s", where, g, type, port,
                          e->field == KVFPGA_FIELD_DIRECTION ? "direction" : "name", rebuild);
+      break;
+    }
+    case KVFPGA_E_RECORD:
+      n = e->op == 0 ? snprintf(text, size, "not a Kmila recording (.krec): its stream does not start with KREC")
+          : e->kind == KVFPGA_KIND_PORT
+              ? snprintf(text, size, "the recording sets port %lu at byte %lu, which is not an input of this design (or is narrower): replay it with the .kbit it was made with",
+                         (unsigned long)e->index, g)
+              : snprintf(text, size, "the recording is damaged at byte %lu of %lu (record type %lu): record it again", g, x,
+                         (unsigned long)e->op);
+      break;
+    case KVFPGA_E_RECORD_VERSION:
+      n = snprintf(text, size, "the recording is version %lu; this Kmila replays version %lu: replay it with the Kmila that made it, or record it again", g, x);
+      break;
+    case KVFPGA_E_RECORD_KBIT:
+      n = snprintf(text, size, "the recording was made with the .kbit of CRC32 0x%08lx; the one given is 0x%08lx: replay it with that .kbit", x, g);
+      break;
+    case KVFPGA_E_RECORD_READ:
+      n = snprintf(text, size, "the recording was read from byte %lu, and the recorder holds bytes %lu to %lu (those before were "
+                   "read and released, those after are not written yet): read from where the last chunk received ended", g, x,
+                   (unsigned long)e->index);
+      break;
+    case KVFPGA_E_DIVERGED: {
+      const char* tail = "the design ran differently here than where it was recorded: keep the .kbit and the .krec, they show a Kmila bug";
+      switch (e->op) {
+        case KVFPGA_DIVERGED_OUTPUTS:
+          n = snprintf(text, size, "the outputs differ from the recording's since its last check (CRC32 0x%08lx, recorded 0x%08lx): %s", g, x, tail);
+          break;
+        case KVFPGA_DIVERGED_SEND:
+          n = snprintf(text, size, "%s sent a packet (CRC32 0x%08lx) where the recording has none: %s", where, g, tail);
+          break;
+        case KVFPGA_DIVERGED_PACKET:
+          n = snprintf(text, size, "%s sent a packet with CRC32 0x%08lx; the recording's is 0x%08lx: %s", where, g, x, tail);
+          break;
+        case KVFPGA_DIVERGED_RETRY:
+          n = snprintf(text, size, "%s %s: %s", where,
+                       g ? "offered a new packet where the recording offers again the one refused"
+                         : "offered again a refused packet where the recording offers a new one",
+                       tail);
+          break;
+        case KVFPGA_DIVERGED_UNASKED:
+          n = snprintf(text, size, "the recording answers %s (record type %lu) where the design did not ask: %s", where, x, tail);
+          break;
+        case KVFPGA_DIVERGED_RECEIVE:
+          n = snprintf(text, size, "the recording gives %s a packet of %lu bytes; it takes at most %lu: %s", where, g, x, tail);
+          break;
+        default: n = snprintf(text, size, "the replay differs from the recording (%lu): %s", (unsigned long)e->op, tail); break;
+      }
       break;
     }
     case KVFPGA_E_OSCILLATION:

@@ -55,9 +55,10 @@ public partial class Esp32FpgaHardwareTests(ITestOutputHelper output)
 
         /// <summary>
         /// The board over USB (KMILA_HW_PORT, or <paramref name="port"/>); with <paramref name="erase"/>, its FPGA erased first
-        /// (no .kbit, no autorun, stopped).
+        /// (no .kbit, no autorun, stopped); with <paramref name="negotiate"/>, at the fastest rate both take (as kmila-board
+        /// connects), else at 115 200.
         /// </summary>
-        public static async Task<Rig> OpenAsync(ITestOutputHelper output, bool erase = true, string? port = null)
+        public static async Task<Rig> OpenAsync(ITestOutputHelper output, bool erase = true, string? port = null, bool negotiate = false)
         {
             port ??= Environment.GetEnvironmentVariable(Esp32HardwareFactAttribute.PortVariable)!;
             var serial = SerialLink.OpenPort(port);
@@ -68,6 +69,21 @@ public partial class Esp32FpgaHardwareTests(ITestOutputHelper output)
             session.Log += l => rig.Logs.Enqueue(l.Text);
             var hello = await session.HelloAsync(TimeSpan.FromSeconds(3));
             rig.Hello = hello;
+            if (negotiate && hello.MaxBaud > SerialLink.DefaultBaud)
+            {
+                try
+                {
+                    var baud = await session.NegotiateBaudAsync((int)hello.MaxBaud, b => serial.BaudRate = b, Step);
+                    Assert.True(baud.Negotiated, $"{port}: the link stays at {baud.Baud} baud: {baud.Reason}");
+                }
+                catch
+                {
+                    // The port closed before the failure travels on: the next test opens it again.
+                    await session.DisposeAsync();
+                    serial.Dispose();
+                    throw;
+                }
+            }
             Assert.True(hello.Capabilities.Has(BoardFeatures.Fpga) && hello.Variant == FirmwareVariant.Debug,
                 $"{port}: these tests need the debug firmware 0.5.0 or later (the FPGA on the board, and its watches); the board says " +
                 $"firmware {hello.Firmware} ({hello.Variant}), capabilities {hello.Capabilities.Features}. Flash it: cd firmware && " +

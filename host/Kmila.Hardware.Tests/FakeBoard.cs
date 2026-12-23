@@ -502,7 +502,13 @@ internal sealed class FakeBoard
                 await AckAsync(link, f.Seq, fpga.Crc32Matches ? AckStatus.Ok : AckStatus.BitstreamBad).ConfigureAwait(false);
                 return true;
             case MessageType.FpgaRun:
+                fpga.LastRun = f.Body;
                 await AckAsync(link, f.Seq, fpga.RunAnswer).ConfigureAwait(false);
+                return true;
+            case MessageType.FpgaRecordRead:
+                // FPGA_RECORD_REPLY: the next queued body, or «no recording» (state 0, nothing pending).
+                byte[] reply = fpga.RecordReplies.TryDequeue(out var queued) ? queued : new byte[Messages.FpgaRecordHeader];
+                await SendAsync(link, new Frame(MessageType.FpgaRecordReply, f.Seq, reply)).ConfigureAwait(false);
                 return true;
             case MessageType.FpgaStatus:
                 await SendAsync(link, new Frame(MessageType.FpgaStatusReply, f.Seq, fpga.Status)).ConfigureAwait(false);
@@ -871,6 +877,10 @@ internal sealed class FakeFpga
     public bool Crc32Matches => Fpga.Crc32.Compute(Loaded.ToArray()) == AnnouncedCrc;
     /// <summary>The ACK of FPGA_RUN.</summary>
     public AckStatus RunAnswer { get; set; } = AckStatus.Ok;
+    /// <summary>The body of the last FPGA_RUN (10 bytes, or 11 with «record»).</summary>
+    public byte[]? LastRun { get; set; }
+    /// <summary>The bodies of FPGA_RECORD_REPLY (revision 5), one per FPGA_RECORD_READ, in order.</summary>
+    public Queue<byte[]> RecordReplies { get; } = new();
     /// <summary>The body of FPGA_STATUS_REPLY (85 bytes; all zeros: empty, no problem).</summary>
     public byte[] Status { get; } = new byte[Messages.FpgaStatusBody];
 }

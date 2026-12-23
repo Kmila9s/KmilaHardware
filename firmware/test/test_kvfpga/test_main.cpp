@@ -6,11 +6,13 @@
 #include <string.h>
 #include <unity.h>
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
 #include "kvfpga.h"
 #include "kvfpga_blocks.h"
+#include "kvfpga_record.h"
 
 namespace {
 
@@ -878,6 +880,245 @@ void test_arena_and_ports_are_checked_at_use() {
   TEST_ASSERT_NOT_NULL_MESSAGE(strstr(text, "port 7 does not exist: the design has 3 ports"), text);
 }
 
+// ---- Recording and replay (HW-E7, kvfpga_record.h) ----
+
+void test_crc32_update_continues_a_crc() {
+  const uint8_t* check = (const uint8_t*)"123456789";
+  TEST_ASSERT_EQUAL_HEX32_MESSAGE(0xCBF43926u, kvfpga_crc32_update(kvfpga_crc32(check, 4), check + 4, 5),
+                                  "CRC32 of \"1234\" continued with \"56789\" is the CRC32 of \"123456789\"");
+}
+
+// A run driven the way FpgaRunner and `fpga sim` drive one, with each step recorded; the stream drained as it grows.
+struct Recorded {
+  Fpga& fpga;
+  std::vector<uint64_t> block_arena, arena;
+  kvfpga_blocks* b = nullptr;
+  kvfpga_recorder* r = nullptr;
+  std::vector<uint8_t> stream;
+  bool drain = true;
+  Recorded(Fpga& f, uint32_t buffer, uint32_t check_every) : fpga(f) {
+    if (uint32_t n = kvfpga_blocks_measure(f.f)) {
+      block_arena.resize(n / 8 + 1);
+      b = kvfpga_blocks_open(f.f, block_arena.data(), (uint32_t)block_arena.size() * 8, &f.error);
+      TEST_ASSERT_NOT_NULL_MESSAGE(b, f.describe());
+    }
+    arena.resize(kvfpga_recorder_measure(f.f, buffer) / 8 + 1);
+    kvfpga_record_info info = {kvfpga_crc32(f.image.data(), (uint32_t)f.image.size()), 0, check_every, 0, {}};
+    r = kvfpga_recorder_open(f.f, arena.data(), (uint32_t)arena.size() * 8, buffer, &info, &f.error);
+    TEST_ASSERT_NOT_NULL_MESSAGE(r, f.describe());
+    f.set(0, {0});  // the clock low, as the hosts start: not recorded, the replay does it too
+  }
+  void input(uint32_t port, std::vector<uint32_t> words) {
+    fpga.set(port, words);
+    kvfpga_recorder_input(r, port, words.data(), (uint32_t)words.size());
+  }
+  void after() {
+    kvfpga_recorder_settled(r);
+    if (drain) take();
+  }
+  void take() {
+    uint8_t chunk[97];  // an odd size: records cross chunks
+    uint32_t n = 0;
+    kvfpga_error e = {};
+    while (kvfpga_recorder_read(r, stream.size(), chunk, sizeof chunk, &n, &e) == KVFPGA_OK && n)
+      stream.insert(stream.end(), chunk, chunk + n);
+  }
+  void power_up() {
+    kvfpga_recorder_step(r, KVFPGA_STEP_POWER_UP);
+    TEST_ASSERT_EQUAL_INT32_MESSAGE(KVFPGA_OK, kvfpga_power_up(fpga.f, &fpga.error), fpga.describe());
+    after();
+  }
+  void settle() {
+    kvfpga_recorder_step(r, KVFPGA_STEP_SETTLE);
+    fpga.settle();
+    after();
+  }
+  void cycle(Wire* w = nullptr) {
+    kvfpga_recorder_step(r, KVFPGA_STEP_RISE);
+    if (b) {
+      kvfpga_block_io io = w ? w->io() : kvfpga_block_io{};
+      TEST_ASSERT_EQUAL_INT32_MESSAGE(KVFPGA_OK, kvfpga_blocks_edge(b, 0, kvfpga_recorder_io(r, &io), &fpga.error), fpga.describe());
+    } else {
+      fpga.set(0, {1});
+      fpga.settle();
+    }
+    after();
+    kvfpga_recorder_step(r, KVFPGA_STEP_FALL);
+    fpga.set(0, {0});
+    fpga.settle();
+    after();
+  }
+  void end() {
+    kvfpga_recorder_end(r);
+    take();
+  }
+};
+
+struct Replayed {
+  Fpga fpga;
+  std::vector<uint64_t> arena;
+  kvfpga_replay_report report = {};
+  uint32_t steps = 0;
+  explicit Replayed(const Kbit& k) : fpga(k) { arena.resize(kvfpga_replay_measure(fpga.f) / 8 + 1); }
+  static void on_step(void* user, uint64_t, uint32_t) { static_cast<Replayed*>(user)->steps++; }
+  int32_t run(const std::vector<uint8_t>& stream, uint32_t kbit_crc) {
+    return kvfpga_replay(fpga.f, arena.data(), (uint32_t)arena.size() * 8, kbit_crc, stream.data(), (uint32_t)stream.size(),
+                         &Replayed::on_step, this, &report, &fpga.error);
+  }
+  int32_t run(const std::vector<uint8_t>& stream) {
+    return run(stream, kvfpga_crc32(fpga.image.data(), (uint32_t)fpga.image.size()));
+  }
+};
+
+// Every port of both designs, the same.
+void same_ports(Fpga& a, Fpga& b, const char* when) {
+  for (uint32_t p = 0; p < kvfpga_port_count(a.f); p++) {
+    char what[120];
+    snprintf(what, sizeof what, "%s: port %lu after the replay as after the run", when, (unsigned long)p);
+    TEST_ASSERT_EQUAL_STRING_MESSAGE(hex(a.read(p)).c_str(), hex(b.read(p)).c_str(), what);
+  }
+}
+
+std::vector<uint8_t> record_uart_echo(Fpga& run, uint32_t check_every, int cycles) {
+  Recorded rec(run, 4096, check_every);
+  Wire w;
+  w.incoming = {{'K', 'm', 'i', 'l', 'a'}, {'!'}};
+  w.busy = 2;  // two refused sends: their retries are recorded and replayed too
+  rec.power_up();
+  for (int i = 0; i < cycles; i++) rec.cycle(&w);
+  rec.end();
+  std::string got;
+  for (auto& p : w.sent) got += text(p);
+  TEST_ASSERT_EQUAL_STRING_MESSAGE("Kmila!", got.c_str(), "the run echoed every byte");
+  return rec.stream;
+}
+
+void test_a_recorded_run_replays_to_the_same_state() {
+  const Kbit k = echo("kmila_uart", false);
+  Fpga run(k);
+  const std::vector<uint8_t> stream = record_uart_echo(run, 4, 24);
+  Replayed again(k);
+  TEST_ASSERT_EQUAL_INT32_MESSAGE(KVFPGA_OK, again.run(stream), again.fpga.describe());
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(KVFPGA_REPLAY_ENDED, again.report.end, "the recording ends with the run");
+  TEST_ASSERT_EQUAL_UINT64_MESSAGE(24, again.report.cycles, "every cycle replayed");
+  TEST_ASSERT_EQUAL_UINT64_MESSAGE(24, again.report.recorded, "the run's cycles, as recorded");
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(7, again.report.checks, "a check every 4 cycles and one at the end");
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(1 + 2 * 24, again.steps, "the power-up and both edges of each cycle, one call each");
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE((uint32_t)stream.size(), again.report.used, "the whole stream replayed");
+  same_ports(run, again.fpga, "uart echo");
+}
+
+void test_inputs_between_edges_replay_with_an_asynchronous_reset() {
+  Kbit k;
+  uint32_t clk = k.input(1, "clk"), rst = k.input(1, "rst");
+  uint32_t q = k.vec(8), d = k.vec(8), one = k.vec(8, {1}), reset_value = k.vec(8, {0x3C});
+  k.op(ADD, d, q, one);
+  k.reg(k.ports[clk * 4], 0, d, q, RISING | HAS_ARST | ARST_HIGH, k.ports[rst * 4], 0, reset_value);
+  uint32_t out = k.port(q, 1, "q");
+  Fpga run(k);
+  Recorded rec(run, 1024, 0);
+  rec.power_up();
+  for (int i = 0; i < 5; i++) rec.cycle();
+  rec.input(rst, {1});  // between edges: the reset acts at once
+  rec.settle();
+  rec.cycle();
+  rec.input(rst, {0});
+  rec.settle();
+  for (int i = 0; i < 3; i++) rec.cycle();
+  rec.end();
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(0x3F, run.read32(out), "the run: reset to 0x3C, then three counts");
+  Replayed again(k);
+  TEST_ASSERT_EQUAL_INT32_MESSAGE(KVFPGA_OK, again.run(rec.stream), again.fpga.describe());
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(KVFPGA_REPLAY_ENDED, again.report.end, "ended");
+  TEST_ASSERT_EQUAL_UINT64_MESSAGE(9, again.report.cycles, "nine cycles");
+  same_ports(run, again.fpga, "counter with reset");
+}
+
+void test_a_full_buffer_stops_the_recording_not_the_run() {
+  const Kbit k = echo("kmila_udp", true);
+  Fpga run(k);
+  Recorded rec(run, 0, 0);  // the smallest buffer the recorder takes
+  rec.drain = false;        // nobody reads it: it fills
+  Wire w;
+  w.incoming = {std::vector<uint8_t>(300, 'a'), std::vector<uint8_t>(300, 'b'), std::vector<uint8_t>(300, 'c')};
+  rec.power_up();
+  for (int i = 0; i < 1000; i++) rec.cycle(&w);
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(3, (uint32_t)w.sent.size(), "the run went on: three packets echoed");
+  uint64_t full_at = 0;
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(KVFPGA_RECORD_FULL, kvfpga_recorder_state(rec.r, &full_at), "the recorder is full");
+  TEST_ASSERT_TRUE_MESSAGE(full_at > 0 && full_at < 1000, "it filled during the run");
+  rec.end();  // full: nothing more is written
+  Replayed again(k);
+  TEST_ASSERT_EQUAL_INT32_MESSAGE(KVFPGA_OK, again.run(rec.stream), again.fpga.describe());
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(KVFPGA_REPLAY_FULL, again.report.end, "the replay says the recording filled");
+  TEST_ASSERT_EQUAL_UINT64_MESSAGE(full_at, again.report.recorded, "and at which cycle");
+  TEST_ASSERT_TRUE_MESSAGE(again.report.cycles <= full_at, "it replays up to its last record");
+}
+
+void test_a_cut_recording_replays_up_to_its_last_whole_record() {
+  const Kbit k = echo("kmila_uart", false);
+  Fpga run(k);
+  std::vector<uint8_t> stream = record_uart_echo(run, 4, 24);
+  stream.resize(stream.size() - 3);  // the end record, cut
+  Replayed again(k);
+  TEST_ASSERT_EQUAL_INT32_MESSAGE(KVFPGA_OK, again.run(stream), again.fpga.describe());
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(KVFPGA_REPLAY_CUT, again.report.end, "a stream without its end is cut");
+  TEST_ASSERT_TRUE_MESSAGE(again.report.used < stream.size(), "it stops where the last whole record ends");
+  TEST_ASSERT_EQUAL_UINT64_MESSAGE(24, again.report.cycles, "the cycles before the cut, replayed");
+}
+
+// The stream of record_uart_echo with the packet received changed to "Knila": the design echoes an 'n' the run never
+// sent.
+std::vector<uint8_t> knila(std::vector<uint8_t> stream) {
+  const uint8_t kmila[] = {'K', 'm', 'i', 'l', 'a'};
+  auto at = std::search(stream.begin(), stream.end(), kmila, kmila + 5);
+  TEST_ASSERT_TRUE_MESSAGE(at != stream.end(), "the packet received is in the stream");
+  at[1] = 'n';
+  return stream;
+}
+
+void test_a_replay_that_differs_says_what_and_where() {
+  const Kbit k = echo("kmila_uart", false);
+  {
+    // Without checks of the outputs, the packet sent tells it, at the cycle it is sent.
+    Fpga run(k);
+    Replayed again(k);
+    TEST_ASSERT_EQUAL_INT32_MESSAGE(KVFPGA_E_DIVERGED, again.run(knila(record_uart_echo(run, 0, 24))), again.fpga.describe());
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(KVFPGA_DIVERGED_PACKET, again.fpga.error.op, again.fpga.describe());
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(0, again.fpga.error.index, "block 0");
+    TEST_ASSERT_TRUE_MESSAGE(again.report.cycles > 0 && again.report.cycles < 24, "the cycle where it differs");
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(again.fpga.describe(), "sent a packet with CRC32"), again.fpga.describe());
+  }
+  uint64_t by_packet = 0;
+  {
+    Fpga run(k);
+    Replayed again(k);
+    again.run(knila(record_uart_echo(run, 0, 24)));
+    by_packet = again.report.cycles;
+  }
+  {
+    // Checking every cycle, the outputs tell it first: the 'n' reaches tx_data while the refused 'K' waits to be sent.
+    Fpga run(k);
+    Replayed again(k);
+    TEST_ASSERT_EQUAL_INT32_MESSAGE(KVFPGA_E_DIVERGED, again.run(knila(record_uart_echo(run, 1, 24))), again.fpga.describe());
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(KVFPGA_DIVERGED_OUTPUTS, again.fpga.error.op, again.fpga.describe());
+    TEST_ASSERT_TRUE_MESSAGE(again.report.cycles > 0 && again.report.cycles < by_packet, "before the packet is sent");
+    TEST_ASSERT_EQUAL_UINT64_MESSAGE(again.report.cycles - 1, again.report.checked, "the last cycle that matched");
+  }
+  const std::vector<uint8_t> stream = [&] {
+    Fpga run(k);
+    return record_uart_echo(run, 4, 24);
+  }();
+
+  Replayed wrong(k);
+  TEST_ASSERT_EQUAL_INT32_MESSAGE(KVFPGA_E_RECORD_KBIT, wrong.run(stream, 0x12345678u), wrong.fpga.describe());
+  TEST_ASSERT_NOT_NULL_MESSAGE(strstr(wrong.fpga.describe(), "replay it with that .kbit"), wrong.fpga.describe());
+
+  Replayed junk(k);
+  TEST_ASSERT_EQUAL_INT32_MESSAGE(KVFPGA_E_RECORD, junk.run(std::vector<uint8_t>{'K', 'B', 'I', 'T'}), junk.fpga.describe());
+  TEST_ASSERT_NOT_NULL_MESSAGE(strstr(junk.fpga.describe(), "not a Kmila recording"), junk.fpga.describe());
+}
+
 }  // namespace
 
 void setUp() {}
@@ -910,5 +1151,11 @@ int main(int, char**) {
   RUN_TEST(test_a_busy_transport_holds_tx_ready_low_and_loses_nothing);
   RUN_TEST(test_packets_keep_their_bounds_with_last);
   RUN_TEST(test_a_block_the_core_does_not_know_is_refused_naming_it);
+  RUN_TEST(test_crc32_update_continues_a_crc);
+  RUN_TEST(test_a_recorded_run_replays_to_the_same_state);
+  RUN_TEST(test_inputs_between_edges_replay_with_an_asynchronous_reset);
+  RUN_TEST(test_a_full_buffer_stops_the_recording_not_the_run);
+  RUN_TEST(test_a_cut_recording_replays_up_to_its_last_whole_record);
+  RUN_TEST(test_a_replay_that_differs_says_what_and_where);
   return UNITY_END();
 }

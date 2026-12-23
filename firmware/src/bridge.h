@@ -4,6 +4,7 @@
 //   links.cpp  the USB serial and the TCP connections: frames in and out, AUTH and signed frames, the baud rate;
 //   wifi.cpp   Wi-Fi (station, own network, auto), its settings and the paired PCs in the NVS, mDNS;
 //   fpga.cpp   the FPGA on the board (revision 3): the .kbit in the flash, its run in a task of its own, autorun.
+//   periodic_timer.cpp  the microsecond GPTimer that io.cpp and fpga.cpp share.
 // The plain logic lives in lib/kmila_* and is tested on the PC; these files wire it to the ESP32.
 #pragma once
 #include <Arduino.h>
@@ -144,7 +145,7 @@ void wifi_session(bool tcp_session_open);
 void log_line(uint8_t level, const char* text);
 #define DEBUG_LOG(level, ...)                   \
   do {                                          \
-    char line_[160];                            \
+    char line_[200]; /* log_line's longest */   \
     snprintf(line_, sizeof line_, __VA_ARGS__); \
     ::bridge::log_line(level, line_);           \
   } while (0)

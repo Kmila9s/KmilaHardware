@@ -139,6 +139,12 @@ int32_t FpgaRunner::start(kvfpga* f, const FpgaPin* pins, size_t count, const Fp
     blocks_ = kvfpga_blocks_open(f, block_arena_, block_arena_bytes_, error);
     if (!blocks_) return error->code;
   }
+  recorder_ = nullptr;
+  if (record_arena_) {
+    recorder_ = kvfpga_recorder_open(f, record_arena_, record_arena_bytes_, record_buffer_, &record_info_, error);
+    if (!recorder_) return error->code;
+  }
+  edge_io_ = recorder_ ? kvfpga_recorder_io(recorder_, block_io_) : block_io_;
   f_ = f;
   pins_ = pins;
   count_ = count;
@@ -161,7 +167,9 @@ int32_t FpgaRunner::start(kvfpga* f, const FpgaPin* pins, size_t count, const Fp
   }
   bool changed = false;
   if (int32_t s = read_inputs(io, now_us, changed, error)) return s;
+  if (recorder_) kvfpga_recorder_step(recorder_, KVFPGA_STEP_POWER_UP);
   if (int32_t s = kvfpga_power_up(f_, error)) return s;
+  if (recorder_) kvfpga_recorder_settled(recorder_);
   write_outputs(io, true);
   return KVFPGA_OK;
 }
@@ -201,8 +209,10 @@ int32_t FpgaRunner::read_inputs(PinIo& io, uint32_t now_us, bool& changed, kvfpg
   // Only the runner sets an input port (the compiler drives none from inside the design): one that did not change
   // already holds these words.
   for (size_t s = 0; s < input_ports_; s++)
-    if ((dirty >> s & 1u) != 0 && kvfpga_set_input(f_, inputs_[s].port, inputs_[s].words, inputs_[s].word_count, error) != KVFPGA_OK)
-      return error->code;
+    if ((dirty >> s & 1u) != 0) {
+      if (kvfpga_set_input(f_, inputs_[s].port, inputs_[s].words, inputs_[s].word_count, error) != KVFPGA_OK) return error->code;
+      if (recorder_) kvfpga_recorder_input(recorder_, inputs_[s].port, inputs_[s].words, inputs_[s].word_count);
+    }
   return KVFPGA_OK;
 }
 
@@ -225,12 +235,14 @@ int32_t FpgaRunner::edge(bool rising, PinIo& io, uint32_t now_us, kvfpga_error* 
   bool changed = false;
   if (int32_t s = read_inputs(io, now_us, changed, error)) return s;
   const uint32_t level = rising ? 1u : 0u;
+  if (recorder_) kvfpga_recorder_step(recorder_, rising ? KVFPGA_STEP_RISE : KVFPGA_STEP_FALL);
   if (rising && blocks_) {
-    if (int32_t s = kvfpga_blocks_edge(blocks_, run_.clock_port, block_io_, error)) return s;
+    if (int32_t s = kvfpga_blocks_edge(blocks_, run_.clock_port, edge_io_, error)) return s;
   } else {
     if (kvfpga_set_input(f_, run_.clock_port, &level, 1, error) != KVFPGA_OK) return error->code;
     if (int32_t s = kvfpga_settle(f_, error)) return s;
   }
+  if (recorder_) kvfpga_recorder_settled(recorder_);
   clock_high_ = rising;
   if (rising) cycles_++;
   write_outputs(io, false);
@@ -241,10 +253,43 @@ int32_t FpgaRunner::poll(PinIo& io, uint32_t now_us, kvfpga_error* error) {
   bool changed = false;
   if (int32_t s = read_inputs(io, now_us, changed, error)) return s;
   if (!changed) return KVFPGA_OK;
+  if (recorder_) kvfpga_recorder_step(recorder_, KVFPGA_STEP_SETTLE);
   if (int32_t s = kvfpga_settle(f_, error)) return s;
+  if (recorder_) kvfpga_recorder_settled(recorder_);
   if (!run_.clocked()) cycles_++;
   write_outputs(io, false);
   return KVFPGA_OK;
+}
+
+kvfpga_record_info board_record_info(uint32_t kbit_crc, const FpgaRun& run, uint32_t check_every, uint8_t major,
+                                     uint8_t minor, uint8_t patch) {
+  kvfpga_record_info info = {};
+  info.kbit_crc = kbit_crc;
+  info.clock_port = run.clocked() ? run.clock_port : KVFPGA_NO_CLOCK;
+  info.check_every = check_every;
+  run.write(info.host);
+  info.host[kFpgaRunBody] = major;
+  info.host[kFpgaRunBody + 1] = minor;
+  info.host[kFpgaRunBody + 2] = patch;
+  info.host_length = kFpgaRunBody + 3;
+  return info;
+}
+
+AckStatus record_reply(kvfpga_recorder* r, uint64_t from, uint8_t* out, size_t& length, kvfpga_error* e) {
+  uint64_t cycles = 0;
+  uint32_t state = kRecordNone, n = 0, held = 0;
+  if (r) {
+    if (kvfpga_recorder_read(r, from, out + kFpgaRecordHeader, uint32_t(kMaxBody - kFpgaRecordHeader), &n, e) != KVFPGA_OK)
+      return kBadArgument;
+    state = kvfpga_recorder_state(r, &cycles);
+    held = kvfpga_recorder_pending(r);
+  }
+  out[0] = uint8_t(state);
+  put_u32(out + 1, uint32_t(cycles));
+  put_u32(out + 5, uint32_t(cycles >> 32));
+  put_u32(out + 9, held - n);
+  length = kFpgaRecordHeader + n;
+  return kOk;
 }
 
 AckStatus watch_reply(const kvfpga* f, uint64_t cycles, const FpgaPin* pins, size_t pin_count, PinIo& io,

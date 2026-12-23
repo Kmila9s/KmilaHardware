@@ -195,7 +195,8 @@ void handle(Link link, const Frame& f) {
     case kFpgaStatus:
     case kFpgaAutorun:
     case kFpgaErase:
-    case kFpgaWatch: return fpga_handle(f);
+    case kFpgaWatch:
+    case kFpgaRecordRead: return fpga_handle(f);
     case kBye:
       ack(f.seq, kOk);
       return end_session("the host said goodbye");

@@ -13,6 +13,9 @@ public sealed partial class BoardSession
     /// for them (its byte is full, and one more would break 0.5.0 hosts): the firmware version says it.</summary>
     public static readonly Version BlocksFirmware = new(0, 6, 0);
 
+    /// <summary>The first firmware that records a run (revision 5, HW-E7): said by the version too, as the blocks.</summary>
+    public static readonly Version RecordingFirmware = new(0, 7, 0);
+
     /// <summary>
     /// Sends <paramref name="image"/> in chunks of <see cref="Messages.FpgaMaxChunk"/> bytes, one ACK each, and waits for
     /// the board to check and store it. <paramref name="progress"/> gets the bytes sent so far.
@@ -21,11 +24,9 @@ public sealed partial class BoardSession
     {
         var hello = RequireFpga();
         // Only a .kbit's header says it; other bytes go to the board, whose core says what they are.
-        if (Bitstream.FormatOf(image) is int format && format >= Bitstream.BlocksFormatVersion && hello.Firmware < BlocksFirmware)
-            throw new BoardException(
-                $"{_where}: the bitstream uses the board's blocks (.kbit format {format}, docs/BLOQUES.md), and " +
-                $"{hello.BoardId}'s firmware {hello.Firmware} does not run them: flash firmware {BlocksFirmware} or later " +
-                "(firmware/: pio run -e esp32dev_debug -t upload), then load it again.");
+        if (Bitstream.FormatOf(image) is int format && format >= Bitstream.BlocksFormatVersion)
+            RequireFirmware(hello, BlocksFirmware, $"the bitstream uses the board's blocks (.kbit format {format}, docs/BLOQUES.md), and",
+                "does not run them", ", then load it again");
         uint crc = Crc32.Compute(image);
         await FpgaCommandAsync(Messages.FpgaLoadBegin(NextSeq(), (uint)image.Length, crc), timeout,
             $"begin loading a {image.Length}-byte bitstream", ct).ConfigureAwait(false);
@@ -44,6 +45,28 @@ public sealed partial class BoardSession
     {
         CheckRun(run);
         return FpgaCommandAsync(Messages.FpgaRun(NextSeq(), run), timeout, $"run its FPGA ({run.Mode})", ct);
+    }
+
+    /// <summary>
+    /// Runs the FPGA recording what enters the design (docs/GRABACION.md); <see cref="FpgaRecordReadAsync"/> takes the
+    /// stream while it runs and after.
+    /// </summary>
+    public Task FpgaRunRecordedAsync(FpgaRunSettings run, TimeSpan timeout, CancellationToken ct = default)
+    {
+        CheckRun(run);
+        RequireRecording();
+        return FpgaCommandAsync(Messages.FpgaRun(NextSeq(), run, record: true), timeout, $"run its FPGA recording it ({run.Mode})", ct);
+    }
+
+    /// <summary>
+    /// The recording of the last run from byte <paramref name="from"/> of its stream, with its state: the board releases
+    /// the bytes before it and keeps these until the next read (<see cref="FpgaRecordingReader"/> reads it all).
+    /// </summary>
+    public async Task<FpgaRecordReply> FpgaRecordReadAsync(ulong from, TimeSpan timeout, CancellationToken ct = default)
+    {
+        RequireRecording();
+        return Messages.ParseFpgaRecordReply(await RequestAsync(Messages.FpgaRecordRead(NextSeq(), from), timeout,
+            $"send its recording from byte {from}", ct).ConfigureAwait(false));
     }
 
     /// <summary>Stops the FPGA; its pins go back to input, its values stay for <see cref="FpgaWatchAsync"/>.</summary>
@@ -90,6 +113,22 @@ public sealed partial class BoardSession
             throw new BoardException($"{_where}: {hello.BoardId} (firmware {hello.Firmware}) has no FPGA: flash firmware 0.5.0 or later " +
                                      "(docs/BANCO.md), whose flash holds a .kbit.");
         return hello;
+    }
+
+    // A board whose firmware does not record (before 0.7.0) is refused before anything is sent: 0.6.0 would answer
+    // BAD_LENGTH to FPGA_RUN's 11 bytes, without saying why.
+    private void RequireRecording()
+    {
+        RequireFirmware(RequireFpga(), RecordingFirmware, "", "does not record a run", "");
+    }
+
+    // What the hello has no capability bit for (its byte is full) is said by the firmware version: below `least`, refused
+    // with how to flash it. The message: "<where>: <why> <board>'s firmware <v> <lacks>: flash firmware <least> or later (...)<then>."
+    private void RequireFirmware(BoardHello hello, Version least, string why, string lacks, string then)
+    {
+        if (hello.Firmware >= least) return;
+        throw new BoardException($"{_where}: {(why.Length > 0 ? why + " " : "")}{hello.BoardId}'s firmware {hello.Firmware} {lacks}: flash " +
+                                 $"firmware {least} or later (firmware/: pio run -e esp32dev_debug -t upload){then}.");
     }
 
     // A run on the board's timer within its range, said before it is sent (the board would refuse it with BAD_FREQUENCY).

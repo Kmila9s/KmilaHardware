@@ -136,6 +136,18 @@ BLE como componentes de la librería `kmila_hw` (`use work.kmila_hw.all;`), y el
 - Kmila se reserva la UART0, el puerto TCP 7269, el UDP 5353 y su red Wi-Fi; lo demás es del diseño. Detalle,
   puertos, tiempos y ejemplos: [`docs/BLOQUES.md`](docs/BLOQUES.md).
 
+**Grabar la corrida de la placa y reproducirla en la PC (HW-E7, firmware 0.7.0).** Lo que llega por la radio, la UART
+y los pines no se repite; la grabación lo guarda y la PC vuelve a correr el diseño igual, comprobando salidas y
+paquetes:
+
+```sh
+kmila-board fpga record --kbit d.kbit --port /dev/ttyUSB0 --fastest --cycles 200000 --out corrida.krec
+kmila-board fpga replay --kbit d.kbit --rec corrida.krec --vcd corrida.vcd   # 0 solo si todo coincide
+kmila-board fpga sim    --kbit d.kbit --block u_uart=loop --record pc.krec    # grabar también en la PC
+```
+
+Qué se graba, el búfer de 16 KB, cuándo se llena y el formato `.krec`: [`docs/GRABACION.md`](docs/GRABACION.md).
+
 ## Plataformas
 | Sistema | USB | Wi-Fi | Red propia |
 |---|---|---|---|
