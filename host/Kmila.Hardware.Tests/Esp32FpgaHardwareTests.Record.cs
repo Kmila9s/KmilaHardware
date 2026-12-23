@@ -140,7 +140,10 @@ public partial class Esp32FpgaHardwareTests
     public async Task Record4_BOOT_pressed_between_edges_is_recorded_and_replays_on_the_PC_only_with_its_kbit()
     {
         await using var rig = await OpenForRecordingAsync();
-        // 20 Hz: 50 ms between edges; BOOT (n_rst) pressed and released 3 times, each inside a cycle.
+        // 20 Hz: an edge each 25 ms; BOOT (n_rst) pressed for 20 ms and released, 3 times. The board reads its inputs each
+        // tick between edges (a Settle when one changed) and at each edge too: a change it first reads at an edge goes in
+        // with that edge, with no Settle (FpgaRunner::edge), once in about ten runs here. So BOOT's 6 changes are counted
+        // on n_rst in the replay, wherever they came; at least one Settle shows the changes between edges recorded too.
         var (design, crc) = await LoadAndRecordAsync(rig, "counter8", FpgaRunMode.Timer, 20_000, 0, "cout");
         var presses = Task.Run(async () =>
         {
@@ -157,8 +160,7 @@ public partial class Esp32FpgaHardwareTests
         var board = await ReadAsync(rig.Session, design);
         using (var fpga = NativeFpga.Open(File.ReadAllBytes(design.Kbit), design.Kbit))
         {
-            // n_rst's changes in all, those an edge took with it included: when fewer than 6 of them came between edges, this
-            // says whether BOOT was recorded anyway (NOTAS 2026-12-23).
+            // n_rst read after each step: its changes, those an edge took with it included.
             var nRst = fpga.FindPort("n_rst")!;
             var level = new uint[1];
             uint? last = null;
@@ -172,12 +174,14 @@ public partial class Esp32FpgaHardwareTests
             });
             var cout = new uint[1];
             fpga.Read(fpga.FindPort("cout")!, cout);
-            output.WriteLine($"counter8 with BOOT: {report.Describe()}; {settles} input changes between edges, n_rst changed {nRstChanges} " +
-                             $"times in all; cout PC {cout[0]}, board {board[0]}");
-            Assert.True(report is { Matches: true, End: ReplayEnd.Ended } && settles >= 6 && cout[0] == board[0] && cout[0] < report.Cycles,
-                $"BOOT pressed and released 3 times between edges must be recorded (at least 6 input changes; {settles}, and n_rst changed {nRstChanges} times counting those an edge took) and replay " +
-                $"the same: {report.Describe()}; cout on the PC {cout[0]}, on the board {board[0]} (below the {report.Cycles} cycles: it was " +
-                $"reset).{rig.Context()}");
+            output.WriteLine($"counter8 with BOOT: {report.Describe()}; n_rst changed {nRstChanges} times, {settles} of them between edges " +
+                             $"(Settle); cout PC {cout[0]}, board {board[0]}");
+            Assert.True(report is { Matches: true, End: ReplayEnd.Ended } && nRstChanges >= 6 && settles >= 1 && cout[0] == board[0] &&
+                        cout[0] < report.Cycles,
+                $"BOOT pressed and released 3 times must be recorded and replay the same: n_rst changed {nRstChanges} times in the replay " +
+                $"(expected at least 6), {settles} of them between edges as a Settle (expected at least 1; one the board read at an edge " +
+                $"goes in with it); {report.Describe()}; cout on the PC {cout[0]}, on the board {board[0]} (below the {report.Cycles} " +
+                $"cycles: it was reset).{rig.Context()}");
         }
 
         using var lfsr = NativeFpga.Open(File.ReadAllBytes(Lfsr), Lfsr);
