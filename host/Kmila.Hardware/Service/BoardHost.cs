@@ -311,21 +311,29 @@ public sealed class BoardHost(BoardHostOptions options) : IAsyncDisposable
         Changed?.Invoke();
     }
 
-    // A PING every KeepOpenEvery that no call reached the board: a board ends a session after 3 s of silence over USB (and
-    // goes back to 115 200 baud), 15 s over Wi-Fi. A call on the board keeps it open by itself, so the PING waits its turn.
+    // A PING once KeepOpenEvery passed since anything reached the board: a board ends a session after 3 s of silence over
+    // USB (and goes back to 115 200 baud), 15 s over Wi-Fi. A call on the board keeps it open by itself, so the PING waits
+    // its turn behind it and is skipped if the call just spoke to the board.
     private async Task KeepAliveAsync(ConnectedBoard board, CancellationToken ct)
     {
         try
         {
             while (true)
             {
-                await Task.Delay(BoardSession.KeepOpenEvery, ct).ConfigureAwait(false);
-                if (Stopwatch.GetElapsedTime(Volatile.Read(ref _lastCall)) < BoardSession.KeepOpenEvery || !await _gate.WaitAsync(0, ct).ConfigureAwait(false))
+                var due = BoardSession.KeepOpenEvery - Stopwatch.GetElapsedTime(Volatile.Read(ref _lastCall));
+                if (due > TimeSpan.Zero)
+                {
+                    await Task.Delay(due, ct).ConfigureAwait(false);
                     continue;
+                }
+                await _gate.WaitAsync(ct).ConfigureAwait(false);
                 try
                 {
                     if (board.Session.Fault is not null)
                         return;  // OnLost said why
+                    if (Stopwatch.GetElapsedTime(Volatile.Read(ref _lastCall)) < BoardSession.KeepOpenEvery)
+                        continue;  // a call reached the board while this waited its turn
+                    Volatile.Write(ref _lastCall, Stopwatch.GetTimestamp());
                     await board.Session.PingAsync(TimeoutOf(board.Session), ct).ConfigureAwait(false);
                 }
                 catch (BoardException e) when (e.Kind != BoardFailure.SessionEnded)
@@ -336,7 +344,6 @@ public sealed class BoardHost(BoardHostOptions options) : IAsyncDisposable
                 }
                 finally
                 {
-                    Volatile.Write(ref _lastCall, Stopwatch.GetTimestamp());
                     _gate.Release();
                 }
             }
