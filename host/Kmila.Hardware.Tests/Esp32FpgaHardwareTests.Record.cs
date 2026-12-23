@@ -157,13 +157,25 @@ public partial class Esp32FpgaHardwareTests
         var board = await ReadAsync(rig.Session, design);
         using (var fpga = NativeFpga.Open(File.ReadAllBytes(design.Kbit), design.Kbit))
         {
-            int settles = 0;
-            var report = FpgaReplay.Run(fpga, crc, taken.Stream, (_, step) => settles += step == FpgaStep.Settle ? 1 : 0);
+            // n_rst's changes in all, those an edge took with it included: when fewer than 6 of them came between edges, this
+            // says whether BOOT was recorded anyway (NOTAS 2026-12-23).
+            var nRst = fpga.FindPort("n_rst")!;
+            var level = new uint[1];
+            uint? last = null;
+            int settles = 0, nRstChanges = 0;
+            var report = FpgaReplay.Run(fpga, crc, taken.Stream, (_, step) =>
+            {
+                settles += step == FpgaStep.Settle ? 1 : 0;
+                fpga.Read(nRst, level);
+                if (last is { } was && was != level[0]) nRstChanges++;
+                last = level[0];
+            });
             var cout = new uint[1];
             fpga.Read(fpga.FindPort("cout")!, cout);
-            output.WriteLine($"counter8 with BOOT: {report.Describe()}; {settles} input changes between edges; cout PC {cout[0]}, board {board[0]}");
+            output.WriteLine($"counter8 with BOOT: {report.Describe()}; {settles} input changes between edges, n_rst changed {nRstChanges} " +
+                             $"times in all; cout PC {cout[0]}, board {board[0]}");
             Assert.True(report is { Matches: true, End: ReplayEnd.Ended } && settles >= 6 && cout[0] == board[0] && cout[0] < report.Cycles,
-                $"BOOT pressed and released 3 times between edges must be recorded (at least 6 input changes; {settles}) and replay " +
+                $"BOOT pressed and released 3 times between edges must be recorded (at least 6 input changes; {settles}, and n_rst changed {nRstChanges} times counting those an edge took) and replay " +
                 $"the same: {report.Describe()}; cout on the PC {cout[0]}, on the board {board[0]} (below the {report.Cycles} cycles: it was " +
                 $"reset).{rig.Context()}");
         }
