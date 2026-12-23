@@ -49,6 +49,10 @@ temporizadores, PWM y ADC. Lo que Kmila use se declara aquí y, si es un pin, en
   parar.
 - **ESP-NOW usa el canal de la red de Kmila.** Con el Wi-Fi apagado, enciende la estación sin conectarse
   (`esp_wifi_set_mode`) y la deja como estaba al parar.
+- **Al parar, ESP-NOW termina antes su envío en vuelo** (firmware 0.7.1). `esp_now_deinit` con un envío en vuelo
+  competía con la tarea de Wi-Fi, que al terminar el envío llamaba al callback que deinit acababa de borrar: un salto a
+  0 y un reinicio, más o menos una vez cada 120 paradas en 0.7.0 (core dump del 2026-12-23). Ahora la parada espera a
+  que el envío termine, hasta 1 s; tarda unos pocos ms. `Blocks4b` para ESP-NOW 300 veces en pleno envío.
 - **El reloj por temporizador deja su turno al puente.** En modo temporizador, la FPGA corre flanco tras flanco mientras
   le toque. Si en una ventana de 4 ms la tarea del puente (`loopTask`, la que atiende el protocolo) no dio ni una
   vuelta, la FPGA cede un tick con `vTaskDelay(1)`.
