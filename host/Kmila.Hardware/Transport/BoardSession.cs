@@ -167,9 +167,10 @@ public sealed partial class BoardSession : IAsyncDisposable
 
     /// <summary>
     /// Over USB (revision 2; D-HW21): asks the board for <paramref name="baud"/>, switches this side with
-    /// <paramref name="switchPort"/> and checks the new rate with a PING. If the PING gets no PONG within 1 s (or the
-    /// port refuses the rate), both sides go back to <see cref="SerialLink.DefaultBaud"/> (the board by itself after 1 s
-    /// without a valid frame) and the outcome says why. Throws only if the board answers at neither rate.
+    /// <paramref name="switchPort"/> and checks the new rate with a PING, sent up to <see cref="BaudPings"/> times within the
+    /// board's 1 s trial. If none gets a PONG (or the port refuses the rate), both sides go back to
+    /// <see cref="SerialLink.DefaultBaud"/> (the board by itself after 1 s without a valid frame) and the outcome says why.
+    /// Throws only if the board answers at neither rate.
     /// </summary>
     public async Task<BaudOutcome> NegotiateBaudAsync(int baud, Action<int> switchPort, TimeSpan timeout, CancellationToken ct = default)
     {
@@ -179,25 +180,34 @@ public sealed partial class BoardSession : IAsyncDisposable
         if (baud > hello.MaxBaud)
             return new BaudOutcome(SerialLink.DefaultBaud, false, $"the board goes up to {hello.MaxBaud} baud, not {baud}");
         await CommandAsync(Messages.SetBaud(NextSeq(), (uint)baud), timeout, $"switch to {baud} baud", ct).ConfigureAwait(false);
-        string? reason = await SwitchAndPingAsync(baud, switchPort, TimeSpan.FromSeconds(1), ct).ConfigureAwait(false);
+        string? reason = Switch(baud, switchPort) ?? await PingUntilAsync(BaudPingWait * BaudPings, ct).ConfigureAwait(false);
         if (reason is null)
             return new BaudOutcome(baud, true, null);
-        // The board goes back by itself after 1 s without a valid frame at the new rate.
+        // The board goes back by itself after 1 s without a valid frame at the new rate; if one of the PINGs reached it and
+        // only the PONGs were lost, it stays there until the session ends for silence: the PINGs at the default rate go on
+        // until `timeout`, and the first one it reads back at its default answers.
         await Task.Delay(TimeSpan.FromMilliseconds(1200), ct).ConfigureAwait(false);
-        string? back = await SwitchAndPingAsync(SerialLink.DefaultBaud, switchPort, timeout, ct).ConfigureAwait(false);
+        string? back = Switch(SerialLink.DefaultBaud, switchPort) ?? await PingUntilAsync(timeout, ct).ConfigureAwait(false);
         if (back is not null)
             throw Fail(new BoardException($"{_where}: after switching to {baud} baud the board answered neither at {baud} ({reason}) " +
                                           $"nor back at {SerialLink.DefaultBaud} ({back}). Unplug it or press its reset button, and run again."));
         return new BaudOutcome(SerialLink.DefaultBaud, false, $"{reason} at {baud} baud; back to {SerialLink.DefaultBaud}");
     }
 
-    // Switches this side of the link (no frame goes out halfway) and pings; null if the PONG came, else why not.
-    private async Task<string?> SwitchAndPingAsync(int baud, Action<int> switchPort, TimeSpan wait, CancellationToken ct)
+    /// <summary>PINGs that check a new baud rate, <see cref="BaudPingWait"/> apart: a PONG lost on the way back (the DevKit's
+    /// CP2102 at 921 600 baud drops the board's bytes now and then) does not undo a rate that works.</summary>
+    public const int BaudPings = 3;
+
+    public static readonly TimeSpan BaudPingWait = TimeSpan.FromMilliseconds(400);
+
+    // Switches this side of the link (no frame goes out halfway); null, or why the port refused the rate.
+    private string? Switch(int baud, Action<int> switchPort)
     {
-        await _writeLock.WaitAsync(ct).ConfigureAwait(false);
+        _writeLock.Wait();
         try
         {
             switchPort(baud);
+            return null;
         }
         catch (Exception ex) when (ex is IOException or ArgumentException or InvalidOperationException)
         {
@@ -207,14 +217,24 @@ public sealed partial class BoardSession : IAsyncDisposable
         {
             _writeLock.Release();
         }
-        try
+    }
+
+    // A PING every BaudPingWait until one gets its PONG (null) or `span` passes (why not: the last PING's failure).
+    private async Task<string?> PingUntilAsync(TimeSpan span, CancellationToken ct)
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        for (int pings = 1; ; pings++)
         {
-            await PingAsync(wait, ct).ConfigureAwait(false);
-            return null;
-        }
-        catch (BoardException ex) when (Fault is null)
-        {
-            return ex.Message;
+            try
+            {
+                await PingAsync(BaudPingWait, ct).ConfigureAwait(false);
+                return null;
+            }
+            catch (BoardException ex) when (Fault is null)
+            {
+                if (watch.Elapsed + BaudPingWait > span)
+                    return $"{ex.Message.TrimEnd('.')} ({pings} PINGs in {watch.Elapsed.TotalMilliseconds:0} ms).";
+            }
         }
     }
 
