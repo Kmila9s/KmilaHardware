@@ -164,7 +164,12 @@ public sealed record DisplayWidgetConfig
 }
 
 /// <summary>A board block of the design (HW-E6): its instance and its type in <see cref="Fpga.HardBlocks"/>.</summary>
-public sealed record DesignBlock(string Name, string Type);
+public sealed record DesignBlock(string Name, string Type)
+{
+    /// <summary>The board blocks among a design's instances (label, unit): those whose unit is a block type.</summary>
+    public static IReadOnlyList<DesignBlock> Among(IEnumerable<(string Label, string Unit)> instances) =>
+        [.. instances.Where(i => Fpga.HardBlocks.Find(i.Unit) is not null).Select(i => new DesignBlock(i.Label, i.Unit))];
+}
 
 /// <summary>A map file (maps/*.json): which board, and the bindings.</summary>
 public sealed record PinMap

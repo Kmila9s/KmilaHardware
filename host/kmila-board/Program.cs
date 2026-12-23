@@ -4,6 +4,7 @@ using Kmila.Hardware.Bridge;
 using Kmila.Hardware.Fpga;
 using Kmila.Hardware.Protocol;
 using Kmila.Hardware.Secrets;
+using Kmila.Hardware.Service;
 using Kmila.Hardware.Transport;
 
 namespace Kmila.Hardware.Cli;
@@ -143,6 +144,11 @@ public static class Program
             Console.Error.WriteLine($"kmila-board: {ex.Message}\n\n{Usage}");
             return 2;
         }
+        catch (BoardRequestException ex)
+        {
+            Console.Error.WriteLine($"kmila-board: {OptionOf(ex.Part)}: {ex.Message}\n\n{Usage}");
+            return 2;
+        }
         catch (Exception ex) when (ex is BoardException or BridgeException or DesignLoadException or SecretStoreException
                                        or InvalidDataException or KeyNotFoundException or IOException
                                        or UnauthorizedAccessException or FormatException or FpgaCompileException or KvfpgaException)
@@ -158,6 +164,18 @@ public static class Program
             return 130;
         }
     }
+
+    // The option of this command line that a part of a board request comes from.
+    private static string OptionOf(BoardRequestPart part) => part switch
+    {
+        BoardRequestPart.Mode => "--free",
+        BoardRequestPart.Hz => "--hz",
+        BoardRequestPart.Kbit => "--kbit",
+        BoardRequestPart.Clock => "--clock",
+        BoardRequestPart.Input => "--set",
+        BoardRequestPart.Signal => "--signal",
+        _ => throw new ArgumentOutOfRangeException(nameof(part), part, "a board request part without its kmila-board option"),
+    };
 
     private static int Boards(Options o)
     {
@@ -379,14 +397,17 @@ internal sealed class Options
 
     /// <summary>Opens the board of --board/--port for a run: negotiated USB, or Wi-Fi with this PC's key.</summary>
     public Task<ConnectedBoard> ConnectAsync(CancellationToken ct, Action<BoardLog>? onLog = null) =>
-        BoardConnector.ConnectAsync(Address(), new ConnectOptions
-        {
-            Timeout = Timeout,
-            ForcedBaud = Int("--baud"),
-            Key = Flag("--key-stdin") ? WifiCommands.ReadKeyFromStdin() : null,
-            Secrets = SecretStores.ForThisSystem(),
-            OnLog = onLog,
-        }, ct);
+        BoardConnector.ConnectAsync(Address(), Connect(onLog), ct);
+
+    /// <summary>How to open the board of --board/--port: --timeout, --baud, --key-stdin and this PC's keys.</summary>
+    public ConnectOptions Connect(Action<BoardLog>? onLog = null) => new()
+    {
+        Timeout = Timeout,
+        ForcedBaud = Int("--baud"),
+        Key = Flag("--key-stdin") ? WifiCommands.ReadKeyFromStdin() : null,
+        Secrets = SecretStores.ForThisSystem(),
+        OnLog = onLog,
+    };
 
     /// <summary>--boards, else the repo's boards/ next to the tool or above the working directory.</summary>
     public string BoardsDir => Get("--boards") ?? FindBoards();

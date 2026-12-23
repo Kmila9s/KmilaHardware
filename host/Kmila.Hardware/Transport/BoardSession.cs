@@ -6,8 +6,23 @@ namespace Kmila.Hardware.Transport;
 /// <summary>A failure talking to a board; the message says what, where (the port) and what to do (rule 25).</summary>
 public sealed class BoardException(string message, Exception? inner = null) : Exception(message, inner)
 {
-    /// <summary>The order went out and no answer came in time (the board busy, or the answer lost on the link).</summary>
-    public bool NoAnswer { get; init; }
+    /// <summary>What kind of failure this is, for whoever decides what comes next (ask again, or connect again).</summary>
+    public BoardFailure Kind { get; internal set; }
+}
+
+/// <summary>What kind of failure a <see cref="BoardException"/> is; its message says the rest (what, where, what to do).</summary>
+public enum BoardFailure
+{
+    /// <summary>Anything else: an address that leads nowhere, a busy board, a firmware without what was asked, a key…</summary>
+    Other,
+    /// <summary>The order went out and no answer came in time (the board busy, or the answer lost on the link): asking
+    /// again may work.</summary>
+    NoAnswer,
+    /// <summary>The board answered and refused the order (an ACK with a status): asking the same again gets the same.</summary>
+    Refused,
+    /// <summary>The session stopped working (the link closed, the board restarted, a frame altered on the way): every
+    /// later order fails the same way until the board is connected again.</summary>
+    SessionEnded,
 }
 
 /// <summary>What carries a session's bytes: a serial port (USB) or a TCP connection over Wi-Fi (revision 2).</summary>
@@ -404,7 +419,7 @@ public sealed partial class BoardSession : IAsyncDisposable
         if (await Task.WhenAny(tcs.Task, Task.Delay(timeout, ct)).ConfigureAwait(false) != tcs.Task)
         {
             ThrowIfFaulted();
-            throw new BoardException($"{_where}: no PONG in {timeout.TotalMilliseconds:0} ms.{SilenceHint}");
+            throw new BoardException($"{_where}: no PONG in {timeout.TotalMilliseconds:0} ms.{SilenceHint}") { Kind = BoardFailure.NoAnswer };
         }
         await tcs.Task.ConfigureAwait(false); // the session may have failed while waiting: that failure, not a PONG
         return started.Elapsed;
@@ -452,13 +467,14 @@ public sealed partial class BoardSession : IAsyncDisposable
                 ThrowIfFaulted();
                 throw new BoardException(acknowledged
                     ? $"{_where}: the board did not acknowledge «{what}» in {timeout.TotalMilliseconds:0} ms.{SilenceHint}"
-                    : $"{_where}: the board did not answer «{what}» in {timeout.TotalMilliseconds:0} ms.{SilenceHint}") { NoAnswer = true };
+                    : $"{_where}: the board did not answer «{what}» in {timeout.TotalMilliseconds:0} ms.{SilenceHint}") { Kind = BoardFailure.NoAnswer };
             }
             var answer = await tcs.Task.ConfigureAwait(false);
             if (answer.Type == MessageType.Ack && Messages.ParseAck(answer).Status is var status && status != AckStatus.Ok)
             {
                 string more = explain is null ? "" : await explain(ct).ConfigureAwait(false);
-                throw new BoardException($"{_where}: the board refused to {what}: {Messages.Describe(status)}{more}.{SilenceBefore(status, silence)}");
+                throw new BoardException($"{_where}: the board refused to {what}: {Messages.Describe(status)}{more}.{SilenceBefore(status, silence)}")
+                    { Kind = BoardFailure.Refused };
             }
             return answer;
         }
@@ -665,6 +681,7 @@ public sealed partial class BoardSession : IAsyncDisposable
     {
         if (Fault is null)
         {
+            fault.Kind = BoardFailure.SessionEnded;
             Fault = fault;
             _pendingHello?.Reply.TrySetException(fault);
             _pendingPong?.TrySetException(fault);

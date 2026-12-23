@@ -3,6 +3,7 @@ using System.Globalization;
 using Kmila.Hardware.Boards;
 using Kmila.Hardware.Fpga;
 using Kmila.Hardware.Fpga.Yosys;
+using Kmila.Hardware.Service;
 using Kmila.Shared.Services;
 
 namespace Kmila.Hardware.Cli;
@@ -93,13 +94,14 @@ internal static class FpgaCommands
     {
         int cycles = o.Int("--cycles") ?? 10;
         int every = o.Int("--every") ?? 1;
-        var clock = o.Get("--clock") is { } name ? Input(fpga, name, "--clock") : DefaultClock(fpga);
+        string origin = o.Get("--kbit") ?? o.Get("--netlist") ?? "the design";
+        var clock = FpgaPorts.Clock(fpga, o.Get("--clock"), origin, ClockPortPolicy.IsClockPortName);
         var inputs = new List<(FpgaSignal, uint[])>();
         foreach (var set in o.Get("--set") is null ? Array.Empty<string>() : o.All("--set"))
         {
             int eq = set.IndexOf('=', StringComparison.Ordinal);
             if (eq <= 0) throw new UsageException($"--set expects PORT=VALUE (bits, or 0x and hex digits), got '{set}'.");
-            var port = Input(fpga, set[..eq], "--set");
+            var port = FpgaPorts.Input(fpga, set[..eq], origin);
             inputs.Add((port, Value(set[(eq + 1)..], fpga.Width(port), set)));
         }
         using var blocks = Blocks(fpga, o);
@@ -226,22 +228,6 @@ internal static class FpgaCommands
         var compiled = BitstreamCompiler.Compile(netlist, new FpgaCompileOptions(Watches: watches));
         foreach (var w in compiled.Warnings) Console.Error.WriteLine($"kmila-board: warning: {w}");
         return (netlist, compiled);
-    }
-
-    internal static FpgaSignal Input(NativeFpga fpga, string name, string option)
-    {
-        return fpga.FindPort(name) is { Direction: 0 } port
-            ? port
-            : throw new UsageException($"{option}: the design has no input '{name}'; its inputs are {string.Join(", ", fpga.Ports.Where(p => p.Direction == 0).Select(p => p.Name))}.");
-    }
-
-    // The input that clocks the design: the first one-bit input named like a clock, by the rule the editor and
-    // 'kmila-board bench' use (ClockPortPolicy: clk, clock, sys_clk, clk_i, aclk…), so both clock the same port.
-    internal static FpgaSignal DefaultClock(NativeFpga fpga)
-    {
-        var inputs = fpga.Ports.Where(p => p.Direction == 0 && fpga.Width(p) == 1).ToList();
-        return inputs.FirstOrDefault(p => ClockPortPolicy.IsClockPortName(p.Name))
-            ?? throw new UsageException($"the design has no one-bit input named like a clock (clk, clock, sys_clk, clk_i…); say which with --clock (inputs: {string.Join(", ", inputs.Select(p => p.Name))}).");
     }
 
     // Bits, most significant first (shorter than the port: zero-extended), or 0x and hex digits.
