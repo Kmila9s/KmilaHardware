@@ -63,6 +63,9 @@ public static class FpgaDirection
 
     /// <summary>A port whose value is set from outside the design (not by a block): an input, or an inout's outside value.</summary>
     public static bool TakesValue(int direction) => direction is Input or Inout;
+
+    /// <summary>A port with an enable, which releases its bits ('Z'): a tri-state output or an inout (format 4).</summary>
+    public static bool HasEnable(int direction) => direction is TriState or Inout;
 }
 
 /// <summary>

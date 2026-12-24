@@ -112,8 +112,11 @@ internal static class FpgaCommands
         drive.PowerUp(inputs);
 
         var outputs = fpga.Ports.Where(p => FpgaDirection.DesignDrives(p.Direction)).ToList();
-        var words = outputs.Select(p => new uint[Bitstream.WordsOf(fpga.Width(p))]).ToArray();
-        var drivers = outputs.Select(fpga.DriverOf).ToArray();  // a port with an enable prints 'Z' where it releases
+        var widths = outputs.Select(fpga.Width).ToArray();
+        var words = widths.Select(w => new uint[Bitstream.WordsOf(w)]).ToArray();
+        // A port with an enable prints 'Z' where it releases: its data and enable are read instead of its vector.
+        var drivers = outputs.Select(fpga.DriverOf).ToArray();
+        var enables = drivers.Select((d, i) => d is null ? null : new uint[words[i].Length]).ToArray();
         using var output = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = false };
         if (every > 0) output.WriteLine("cycle\t" + string.Join('\t', outputs.Select(p => p.Name)));
         var watch = Stopwatch.StartNew();
@@ -126,9 +129,13 @@ internal static class FpgaCommands
                 for (int i = 0; i < outputs.Count; i++)
                 {
                     output.Write('\t');
-                    if (drivers[i] is not null) { output.Write(fpga.Text(outputs[i])); continue; }
-                    fpga.Read(outputs[i], words[i]);
-                    output.Write(FpgaBits.ToText(words[i], fpga.Width(outputs[i])));
+                    if (drivers[i] is var (data, enable))
+                    {
+                        fpga.Read(data, words[i]);
+                        fpga.Read(enable, enables[i]!);
+                    }
+                    else fpga.Read(outputs[i], words[i]);
+                    output.Write(FpgaBits.ToText(words[i], enables[i], widths[i]));
                 }
                 output.WriteLine();
             }

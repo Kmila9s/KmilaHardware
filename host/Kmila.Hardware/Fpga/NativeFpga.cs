@@ -20,6 +20,7 @@ public sealed class NativeFpga : IDisposable
     private IntPtr _image, _arena;
     private readonly IntPtr _handle;
     private readonly Dictionary<int, int> _widths = [];  // by vector, for the ports and watches
+    private readonly Dictionary<int, (FpgaSignal Data, FpgaSignal Enable)> _drivers = [];  // by port index, see DriverOf
 
     static NativeFpga() => NativeLibrary.SetDllImportResolver(typeof(NativeFpga).Assembly, Resolve);
 
@@ -32,6 +33,12 @@ public sealed class NativeFpga : IDisposable
         Ports = Signals(Native.kvfpga_port_count(handle), Native.kvfpga_port);
         Watches = Signals(Native.kvfpga_watch_count(handle), Native.kvfpga_watch);
         TriStates = ReadTriStates();
+        foreach (var t in TriStates)
+        {
+            string name = Ports[t.Port].Name;
+            _drivers[t.Port] = (new FpgaSignal($"{name} (data)", t.Data, FpgaDirection.Output),
+                                new FpgaSignal($"{name} (enable)", t.Enable, FpgaDirection.Output));
+        }
         var pins = new List<FpgaPin>();
         for (uint i = 0, n = Native.kvfpga_pin_count(handle); i < n; i++)
         {
@@ -68,15 +75,8 @@ public sealed class NativeFpga : IDisposable
     /// null for a port without an enable. A bit with enable 0 is released ('Z'); an inout's own vector is the outside
     /// value (<see cref="Set"/>), and the design reads its pad, enable ? data : outside.
     /// </summary>
-    public (FpgaSignal Data, FpgaSignal Enable)? DriverOf(FpgaSignal port)
-    {
-        int index = IndexOf(port);
-        foreach (var t in TriStates)
-            if (t.Port == index)
-                return (new FpgaSignal($"{port.Name} (data)", t.Data, FpgaDirection.Output),
-                        new FpgaSignal($"{port.Name} (enable)", t.Enable, FpgaDirection.Output));
-        return null;
-    }
+    public (FpgaSignal Data, FpgaSignal Enable)? DriverOf(FpgaSignal port) =>
+        _drivers.TryGetValue(IndexOf(port), out var d) ? d : null;
 
     /// <summary>
     /// <paramref name="port"/>'s value as text, most significant bit first: what the design drives, with 'Z' where a port

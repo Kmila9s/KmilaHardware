@@ -40,7 +40,7 @@ public sealed class FpgaTrace(IReadOnlyList<string> comments, IReadOnlyList<Trac
         foreach (var c in Comments) s.Append("# ").Append(c).Append('\n');
         foreach (var p in Ports)
             if (p.Direction == PortDirection.Inout) s.Append(CultureInfo.InvariantCulture, $"inout {p.Name} {p.Width}\n");
-            else s.Append(CultureInfo.InvariantCulture, $"port {p.Name} {(p.Direction == PortDirection.Input ? "in" : "out")} {p.Width}\n");
+            else s.Append(CultureInfo.InvariantCulture, $"port {p.Name} {Text(p.Direction)} {p.Width}\n");
         foreach (var c in Initial) s.Append(CultureInfo.InvariantCulture, $"i {c.Port} {c.Bits}\n");
         foreach (var step in Steps)
         {
@@ -193,23 +193,25 @@ public static class TraceReplay
                                           $"{FpgaDirectionText(map[i].Direction)}: trace and design come from different sources.");
         var outputs = Enumerable.Range(0, trace.Ports.Count).Where(i => trace.Ports[i].Direction != PortDirection.Input).ToList();
         // Per output: the reference as words, or null when it is not 0/1 (or not known yet), and as text (for a port with
-        // an enable); a buffer to read into; the data and enable of a port with one, and an inout's outside value fed.
+        // an enable); buffers to read into; the data and enable of a port with one.
         var expected = new uint[]?[trace.Ports.Count];
         var expectedText = new string?[trace.Ports.Count];
         var notBinary = new bool[trace.Ports.Count];
         var got = trace.Ports.Select(p => new uint[Bitstream.WordsOf(p.Width)]).ToArray();
-        var gotEnable = trace.Ports.Select(p => new uint[Bitstream.WordsOf(p.Width)]).ToArray();
         var drivers = map.Select(fpga.DriverOf).ToArray();
-        var outside = trace.Ports.Select(p => new uint[Bitstream.WordsOf(p.Width)]).ToArray();
+        var gotEnable = trace.Ports.Select((p, i) => drivers[i] is null ? [] : new uint[Bitstream.WordsOf(p.Width)]).ToArray();
+        // An inout's own vector is its outside value (what Feed set), read back for its pad.
+        var outside = trace.Ports.Select(p => p.Direction == PortDirection.Inout ? new uint[Bitstream.WordsOf(p.Width)] : []).ToArray();
         var last = new string?[trace.Ports.Count];  // each input's last value in the trace (null: none yet, as U)
         var mismatches = new List<TraceMismatch>();
         int intervals = 0, compared = 0, unknown = 0, unknownInputs = 0, released = 0;
         bool started = false;
 
+        // A port with an enable is compared by its text (CompareDriven); the others as words.
         void Expect(int port, string bits)
         {
-            expected[port] = FpgaBits.FromText(bits, trace.Ports[port].Width, out notBinary[port]);
             expectedText[port] = bits;
+            if (drivers[port] is null) expected[port] = FpgaBits.FromText(bits, trace.Ports[port].Width, out notBinary[port]);
         }
 
         // A value from outside: an input's, or an inout's outside value.
@@ -218,7 +220,6 @@ public static class TraceReplay
             var words = FpgaBits.FromText(bits, trace.Ports[port].Width, out bool unknownInput);
             fpga.Set(map[port], words);
             if (unknownInput && count) unknownInputs++;
-            if (trace.Ports[port].Direction == PortDirection.Inout) words.CopyTo(outside[port], 0);
         }
 
         // A port with an enable, bit by bit (see the class).
@@ -230,15 +231,16 @@ public static class TraceReplay
             fpga.Read(data, got[o]);
             fpga.Read(enable, gotEnable[o]);
             bool any = false, differs = false, releases = false, inout = trace.Ports[o].Direction == PortDirection.Inout;
+            if (inout) fpga.Read(map[o], outside[o]);
             for (int i = 0; i < width && i < bits.Length; i++)
             {
                 char e = bits[bits.Length - 1 - i];
-                bool on = Bit(gotEnable[o], i), d = Bit(got[o], i);
+                bool on = FpgaBits.Bit(gotEnable[o], i), d = FpgaBits.Bit(got[o], i);
                 if (e is 'Z' or 'z' or 'H' or 'h' or 'L' or 'l' or 'W' or 'w') { any = releases = true; differs |= on; }
                 else if (e is '0' or '1')
                 {
                     any = true;
-                    differs |= inout ? (on ? d : Bit(outside[o], i)) != (e == '1') : !on || d != (e == '1');
+                    differs |= inout ? (on ? d : FpgaBits.Bit(outside[o], i)) != (e == '1') : !on || d != (e == '1');
                 }
             }
             if (!any) { unknown++; return; }
@@ -251,8 +253,12 @@ public static class TraceReplay
         {
             foreach (int o in outputs)
             {
+                if (drivers[o] is not null)
+                {
+                    if (expectedText[o] is not null) CompareDriven(o, time);
+                    continue;
+                }
                 if (expected[o] is not { } want) continue;
-                if (drivers[o] is not null) { CompareDriven(o, time); continue; }
                 if (notBinary[o]) { unknown++; continue; }
                 compared++;
                 fpga.Read(map[o], got[o]);
@@ -322,15 +328,13 @@ public static class TraceReplay
         return new TraceReport(intervals, compared, unknown, unknownInputs, mismatches, released);
     }
 
-    private static bool Bit(uint[] words, int i) => (words[i / 32] >> (i % 32) & 1) != 0;
-
     // The trace's direction and the design's port: an input is an input, an inout an inout, and an output an output with
     // or without an enable.
     private static bool Fits(PortDirection trace, int design) => trace switch
     {
         PortDirection.Input => design == FpgaDirection.Input,
         PortDirection.Inout => design == FpgaDirection.Inout,
-        _ => design is FpgaDirection.Output or FpgaDirection.TriState,
+        _ => FpgaDirection.DesignDrives(design) && design != FpgaDirection.Inout,
     };
 
     private static string FpgaDirectionText(int direction) => direction switch

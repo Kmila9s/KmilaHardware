@@ -185,7 +185,7 @@ uint8_t FpgaRunner::slot_of(const FpgaPin& pin, bool driven, PortWords* ports, s
     PortWords& p = ports[used++];
     kvfpga_signal_info info;
     kvfpga_port(f_, pin.port, &info);
-    kvfpga_driver_info driver = {info.vector, kNoEnable};
+    kvfpga_driver_info driver = {info.vector, 0};  // the enable is read only for a pin with one (FpgaPin::enabled)
     if (driven && pin.enabled != 0) kvfpga_driver(f_, pin.port, &driver);  // the core checked it when it opened the image
     p.port = pin.port;
     p.vector = driver.data;
@@ -227,6 +227,7 @@ int32_t FpgaRunner::read_inputs(PinIo& io, uint32_t now_us, bool& changed, kvfpg
 void FpgaRunner::write_outputs(FpgaPinIo& io, bool force) {
   for (size_t s = 0; s < output_ports_; s++) kvfpga_read(f_, outputs_[s].vector, outputs_[s].words, outputs_[s].word_count);
   uint32_t enable[kMaxPortWords];
+  size_t enable_slot = kFpgaMaxPins;  // the output slot whose enable is in enable[]: read once for a bus's pins in a row
   for (size_t i = 0; i < count_; i++) {
     const FpgaPin& pin = pins_[i];
     if (!pin.writes()) continue;
@@ -235,7 +236,10 @@ void FpgaRunner::write_outputs(FpgaPinIo& io, bool force) {
     const uint8_t level = uint8_t(((word < out.word_count ? out.words[word] : 0) >> shift) & 1u) ^ uint8_t(pin.active_low);
     bool on = true;
     if (pin.enabled != 0) {
-      kvfpga_read(f_, out.enable, enable, out.word_count);
+      if (enable_slot != out_slot_[i]) {
+        kvfpga_read(f_, out.enable, enable, out.word_count);
+        enable_slot = out_slot_[i];
+      }
       on = word < out.word_count && ((enable[word] >> shift) & 1u) != 0;
       if (!on && (force || driving_[i])) {  // released before its register takes a new level: no glitch
         io.drive(pin.gpio, false);

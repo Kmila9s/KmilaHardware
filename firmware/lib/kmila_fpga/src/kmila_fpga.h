@@ -217,9 +217,8 @@ class FpgaRunner {
     uint32_t vector;
     uint32_t words[kMaxPortWords];
     uint32_t word_count;
-    uint32_t enable;  // kNoEnable, or the enable's vector (kvfpga_driver)
+    uint32_t enable;  // the enable's vector (kvfpga_driver) of an output slot whose pins have one; read only for those
   };
-  static constexpr uint32_t kNoEnable = 0xFFFFFFFFu;
   // `changed`: an input pin's bit is not what the design had; only the ports that changed go to the core.
   int32_t read_inputs(PinIo& io, uint32_t now_us, bool& changed, kvfpga_error* error);
   void write_outputs(FpgaPinIo& io, bool force);

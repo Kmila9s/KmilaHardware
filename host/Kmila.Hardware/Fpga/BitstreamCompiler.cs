@@ -103,7 +103,7 @@ internal sealed class Compilation(Netlist n, FpgaCompileOptions options)
             if (p.Bits.Count == 0) { _warnings.Add($"output {p.Name} has no bits: left out"); continue; }
             if (released.TryGetValue(p, out var driver))
             {
-                _k.TriStates.Add(driver with { Port = _k.Ports.Count });
+                _k.TriStates.Add(new FpgaTriState(_k.Ports.Count, driver.Data, driver.Enable));
                 _k.Ports.Add(new FpgaSignal(p.Name, driver.Data, FpgaDirection.TriState));
                 continue;
             }
@@ -309,16 +309,16 @@ internal sealed class Compilation(Netlist n, FpgaCompileOptions options)
     /// output's data, so the design reads what it drives (VHDL-2008 reads an out port); the ports are added at the end,
     /// in their order.
     /// </summary>
-    private Dictionary<NetPort, FpgaTriState> TriStateOutputs()
+    private Dictionary<NetPort, (int Data, int Enable)> TriStateOutputs()
     {
-        var released = new Dictionary<NetPort, FpgaTriState>(ReferenceEqualityComparer.Instance);
+        var released = new Dictionary<NetPort, (int Data, int Enable)>(ReferenceEqualityComparer.Instance);
         foreach (var p in n.Ports.Where(p => p.Direction == PortDirection.Output && p.Bits.Any(IsReleasable)))
         {
             var (data, enable) = DataAndEnable(p, $"output {p.Name}");
             for (int i = 0; i < p.Bits.Count; i++)
                 if (!p.Bits[i].IsConstant && _triState.ContainsKey(p.Bits[i].Value) && !_driver.ContainsKey(p.Bits[i].Value))
                     Drive(p.Bits[i], data, i, $"output {p.Name}");
-            released[p] = new FpgaTriState(-1, data, enable);
+            released[p] = (data, enable);
         }
         return released;
     }
@@ -334,15 +334,14 @@ internal sealed class Compilation(Netlist n, FpgaCompileOptions options)
     {
         var data = new NetBit[p.Bits.Count];
         var enable = new NetBit[p.Bits.Count];
+        bool inout = p.Direction == PortDirection.Inout;
         for (int i = 0; i < p.Bits.Count; i++)
         {
             var b = p.Bits[i];
-            bool pad = !b.IsConstant && _padNets.Contains(b.Value), inout = p.Direction == PortDirection.Inout;
-            if (b == NetBit.Z)
-                (data[i], enable[i]) = (NetBit.Zero, NetBit.Zero);
-            else if (!b.IsConstant && (inout || !pad) && _triState.TryGetValue(b.Value, out var t))
+            bool pad = !b.IsConstant && _padNets.Contains(b.Value);  // NetBit.Z is constant
+            if (!b.IsConstant && (inout || !pad) && _triState.TryGetValue(b.Value, out var t))
                 (data[i], enable[i]) = (t.Data, t.Enable);
-            else if (pad && inout)
+            else if (b == NetBit.Z || (pad && inout))
                 (data[i], enable[i]) = (NetBit.Zero, NetBit.Zero);
             else
                 (data[i], enable[i]) = (b, NetBit.One);

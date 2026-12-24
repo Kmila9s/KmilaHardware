@@ -102,7 +102,7 @@ internal sealed class PinMapValidator(PinMap map, BoardModel board, IReadOnlyLis
                     _problems.Add($"{at}: 'in' feeds the design from a board pin, but '{port.Name}' is an output of the design; use \"dir\": \"out\".");
                 if (b.Dir == BindingDirection.Inout && !port.IsFpgaInout)
                     _problems.Add($"{at}: 'inout' drives a board pin while the design enables it and reads it always, which only an inout port of " +
-                                  $"the board's FPGA does (kmila-board fpga build --map); '{port.Name}' is {(port.IsInput && port.IsOutput ? "an inout of a design the bridge runs, which does not handle 'Z' yet: bind it as \"in\" or \"out\", or run it on the board's FPGA" : port.IsInput ? "an input of the design; use \"dir\": \"in\"" : "an output of the design; use \"dir\": \"out\"")}.");
+                                  $"the board's FPGA does (kmila-board fpga build --map); '{port.Name}' is {NotAnFpgaInout(port)}.");
                 if (b.Dir != BindingDirection.Inout && port.IsFpgaInout)
                     _problems.Add($"{at}: '{port.Name}' is an inout of the design: on the board's FPGA its pin is driven while the design enables it and " +
                                   "read always (D-HW38); use \"dir\": \"inout\".");
@@ -127,8 +127,7 @@ internal sealed class PinMapValidator(PinMap map, BoardModel board, IReadOnlyLis
             else if (b.Dir == BindingDirection.Inout && !(pin.Can(PinCapability.In) && pin.Can(PinCapability.Out)))
                 _problems.Add($"{at}: pin {pin.Name} of {board.Name} cannot be both an input and an output, as an inout needs ({DescribeCaps(pin)}).");
             // A pin the design releases (a tri-state output's) is an input meanwhile, with its pull.
-            bool releases = b.Dir == BindingDirection.Out && port is { HasEnable: true };
-            if (b.Dir != BindingDirection.Out || releases)
+            if (b.Dir != BindingDirection.Out || port is { HasEnable: true })
                 CheckPull(at, pin, b.Pull);
             else if (b.Pull != Pull.None)
                 _problems.Add($"{at}: \"pull\" applies to inputs, and to a pin the design releases (a tri-state output or an inout of the board's FPGA); '{b.Port}' always drives its pin.");
@@ -290,6 +289,12 @@ internal sealed class PinMapValidator(PinMap map, BoardModel board, IReadOnlyLis
             _problems.Add($"{at}: {who} uses pin {pin.Name} of {board.Name}, which cannot be an output ({DescribeCaps(pin)}).");
         Claim(at, pin, who);
     }
+
+    // What a port bound "inout" is when it is not an inout of the board's FPGA, and what to do.
+    private static string NotAnFpgaInout(DesignPort port) =>
+        port.IsInput && port.IsOutput
+            ? "an inout of a design the bridge runs, which does not handle 'Z' yet: bind it as \"in\" or \"out\", or run it on the board's FPGA"
+            : port.IsInput ? "an input of the design; use \"dir\": \"in\"" : "an output of the design; use \"dir\": \"out\"";
 
     private void CheckPull(string at, BoardPin pin, Pull pull)
     {

@@ -52,7 +52,7 @@ public static class BoardLink
         [.. b.Ports.Where(p => FpgaDirection.TakesValue(p.Direction) || FpgaDirection.DesignDrives(p.Direction))
             .Select(p => new DesignPort(p.Name, FpgaDirection.TakesValue(p.Direction), FpgaDirection.DesignDrives(p.Direction), b.Width(p.Vector), 0, b.Width(p.Vector) - 1)
             {
-                HasEnable = p.Direction is FpgaDirection.TriState or FpgaDirection.Inout,
+                HasEnable = FpgaDirection.HasEnable(p.Direction),
             })];
 
     /// <summary>The board's blocks the design instantiates.</summary>

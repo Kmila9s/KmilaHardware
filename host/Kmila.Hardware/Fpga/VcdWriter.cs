@@ -98,7 +98,7 @@ public sealed class VcdWriter : IDisposable
         int n = 0;
         for (int bit = width - 1; bit >= 0; bit--)
         {
-            bool one = (words[bit / 32] >> (bit % 32) & 1) != 0;
+            bool one = FpgaBits.Bit(words, bit);
             if (one || n > 0) _bits[n++] = one ? '1' : '0';
         }
         _out.Write('b');
@@ -110,8 +110,7 @@ public sealed class VcdWriter : IDisposable
     // A port with an enable: every bit, 'z' where released (no leading zeros dropped: VCD would extend a 'z' to the left).
     private void WriteValue(uint[] words, uint[] enable, int width)
     {
-        for (int bit = width - 1, n = 0; bit >= 0; bit--, n++)
-            _bits[n] = (enable[bit / 32] >> (bit % 32) & 1) == 0 ? 'z' : (words[bit / 32] >> (bit % 32) & 1) != 0 ? '1' : '0';
+        FpgaBits.Write(_bits, words, enable, width, 'z');
         if (width == 1)
         {
             _out.Write(_bits[0]);

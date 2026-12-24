@@ -12,9 +12,7 @@ public static class FpgaPorts
 {
     /// <summary>The input <paramref name="name"/> of the design, or an inout, whose value set is its outside value (D-HW38).</summary>
     public static FpgaSignal Input(NativeFpga fpga, string name, BoardRequestPart part = BoardRequestPart.Input) =>
-        fpga.FindPort(name) is { } port && FpgaDirection.TakesValue(port.Direction)
-            ? port
-            : throw NoInput(fpga.Origin, name, fpga.Ports.Where(p => FpgaDirection.TakesValue(p.Direction)).Select(p => p.Name), part);
+        Port(fpga, name, FpgaDirection.TakesValue, part);
 
     /// <summary>
     /// The input that clocks the design: <paramref name="name"/>, else the first one-bit input whose name reads like a
@@ -24,9 +22,7 @@ public static class FpgaPorts
     public static FpgaSignal Clock(NativeFpga fpga, string? name, Func<string, bool> isClockName)
     {
         if (name is not null)
-            return fpga.FindPort(name) is { Direction: FpgaDirection.Input } clock
-                ? clock
-                : throw NoInput(fpga.Origin, name, fpga.Ports.Where(p => p.Direction == FpgaDirection.Input).Select(p => p.Name), BoardRequestPart.Clock);
+            return Port(fpga, name, d => d == FpgaDirection.Input, BoardRequestPart.Clock);
         var oneBit = fpga.Ports.Where(p => p.Direction == FpgaDirection.Input && fpga.Width(p) == 1).ToList();
         return oneBit.FirstOrDefault(p => isClockName(p.Name))
             ?? throw new BoardRequestException(BoardRequestPart.Clock,
@@ -49,16 +45,22 @@ public static class FpgaPorts
 
     /// <summary>
     /// The signals a watch reads: <paramref name="names"/> (ports, watches, and GPIOn for the pad of one of the design's
-    /// pins), or every output when null.
+    /// pins), or every port the design drives when null (outputs, tri-state outputs and inouts).
     /// </summary>
     public static IReadOnlyList<FpgaWatchSignal> Watched(NativeFpga fpga, IReadOnlyList<string>? names)
     {
         if (names is null)
-            return [.. fpga.WatchSignals.Where(s => fpga.Ports.Any(p => p.Direction == FpgaDirection.Output && p.Name == s.Name))];
+            return [.. fpga.WatchSignals.Where(s => fpga.Ports.Any(p => FpgaDirection.DesignDrives(p.Direction) && p.Name == s.Name))];
         return [.. names.Select(n => fpga.FindWatchSignal(n)
             ?? throw new BoardRequestException(BoardRequestPart.Signal,
                 $"{fpga.Origin} has no port, watch or pin '{n}'; it has {Names(fpga.WatchSignals.Select(s => s.Name))}."))];
     }
+
+    // The port <paramref name="name"/> if its direction is one <paramref name="accepts"/>; else an error with the ones that are.
+    private static FpgaSignal Port(NativeFpga fpga, string name, Func<int, bool> accepts, BoardRequestPart part) =>
+        fpga.FindPort(name) is { } port && accepts(port.Direction)
+            ? port
+            : throw NoInput(fpga.Origin, name, fpga.Ports.Where(p => accepts(p.Direction)).Select(p => p.Name), part);
 
     private static BoardRequestException NoInput(string origin, string name, IEnumerable<string> inputs, BoardRequestPart part) =>
         new(part, $"{origin}: the design has no input '{name}'; its inputs are {Names(inputs)}.");
