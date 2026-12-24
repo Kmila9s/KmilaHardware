@@ -115,7 +115,10 @@ KMILA_HW_PORT=/dev/ttyUSB0 KMILA_HW_WIFI=kmila-945b14 KMILA_HW_AP_IFACE=wlan0 \
     reciben `FPGA_RUNNING`;
   - un `.kbit` dañado o más grande que la flash, con su causa, y el guardado no cambia;
   - `FPGA_ERASE` regresa la placa al puente;
-  - la carga y la corrida por Wi-Fi firmado (con `KMILA_HW_WIFI`).
+  - la carga y la corrida por Wi-Fi firmado (con `KMILA_HW_WIFI`);
+  - un drenaje abierto (HW-E10, firmware 0.8.0, `TriState1`): `open_drain-esp32.kbit` con `sda` como `inout` en GPIO13
+    con su pull-up y `pull_low` en BOOT. Suelto, el pad de GPIO13 lee 1 y el diseño lo copia al LED; con BOOT por
+    DTR el diseño lo baja, el pad lee 0 y `held` cuenta; al soltarlo, vuelve a 1 y `held` se detiene.
 - Cada prueba borra la FPGA al empezar y al terminar, para que las del puente encuentren la placa libre. Si una
   corrida se interrumpe a la mitad, `kmila-board fpga erase --port /dev/ttyUSB0` la deja libre.
 - La velocidad en la placa se mide aparte (`tools/fpga-board-bench.sh`, `docs/MEDICIONES.md`).

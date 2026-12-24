@@ -25,7 +25,7 @@ toda la placa para el diseño). Ver [`docs/ARQUITECTURA.md`](docs/ARQUITECTURA.m
 | `boards/` | Modelo de tarjeta: `schema.json` y una ficha por placa, con sus datos eléctricos (`sources`, `power`, `electrical`: niveles con su corriente de prueba, corrientes por pin, por grupo y total como máximo absoluto —daño— y recomendado —aviso—, pulls, tolerancia a 5 V, regulador), cada número con su hoja de datos y su tabla, en el formato de fuentes de KmilaCircuits (`BoardModel.ElectricalOf` los da por pin). Una ficha sin `firmware` es **solo de catálogo** (Pi Zero, ATF22V10C, GAL22V10, GAL16V8): sirve al simulador de circuitos y el puente la rechaza |
 | `maps/` | Mapas puerto del diseño → pin de la placa |
 | `designs/` | Diseños de demostración |
-| `conformance/` | Vectores del protocolo, los mismos para C++ y .NET; `kvfpga/`: semántica de cada celda (`cells.txt`, de `yosys eval`), la bench contra GHDL (`bench/`, `known-diffs.tsv`) y los casos con bloques de la placa (`blocks/`, con sus testbenches y trazas de GHDL) |
+| `conformance/` | Vectores del protocolo, los mismos para C++ y .NET; `kvfpga/`: semántica de cada celda (`cells.txt`, de `yosys eval`), la bench contra GHDL (`bench/`, `known-diffs.tsv`) y los casos propios, con sus testbenches y trazas de GHDL: los bloques de la placa (`blocks/`) y el tri-estado (`tristate/`) |
 | `hdl/kmila_hw/` | La librería de los bloques de la placa: el paquete VHDL, las cajas negras para yosys y los modelos de simulación ([`docs/BLOQUES.md`](docs/BLOQUES.md)) |
 | `firmware/` | PlatformIO: firmware de la placa (ESP32: el puente y la FPGA en la placa) y sus bibliotecas de lógica pura (`kmila_proto`, `kmila_clock`, `kmila_inputs`, `kmila_display`, `kmila_pins`, `kmila_link`, `kmila_auth`, `kmila_wifi_cfg`, `kmila_fpga`), probadas en la PC |
 | `host/` | .NET 10: `Kmila.Hardware` (protocolo, tarjetas, transporte USB y Wi-Fi, descubrimiento, secretos; `Fpga/`: red, compilador del `.kbit` y carga del núcleo nativo), `Kmila.Hardware.Bridge` (puente con el motor), `kmila-board` (herramienta), `Kmila.Hardware.Oracle` (solo desarrollo y CI: GHDL y yosys), pruebas |
@@ -148,6 +148,12 @@ kmila-board fpga sim    --kbit d.kbit --block u_uart=loop --record pc.krec    # 
 ```
 
 Qué se graba, el búfer de 16 KB, cuándo se llena y el formato `.krec`: [`docs/GRABACION.md`](docs/GRABACION.md).
+
+**`Z` e `inout` (HW-E10, firmware 0.8.0).** Una salida de tri-estado (`y <= a when oe = '1' else 'Z'`) y un puerto
+`inout` corren en la FPGA virtual, en la PC y en la placa, con un enable por bit; la comparación con GHDL compara `Z`.
+En el mapa, un `inout` se liga con `"dir": "inout"`, y un pin que el diseño suelta puede llevar `"pull"` (drenaje
+abierto con pull-up). El `.kbit` es de formato 4 solo si el diseño tiene un puerto con enable. Semántica y formato:
+[`docs/KVFPGA.md`](docs/KVFPGA.md); cableado: [`docs/CABLEADO.md`](docs/CABLEADO.md).
 
 ## Plataformas
 | Sistema | USB | Wi-Fi | Red propia |

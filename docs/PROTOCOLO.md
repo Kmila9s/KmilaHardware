@@ -374,7 +374,7 @@ heap_libre:u32, heap_bloque:u32, espacio:u32, problema:u8, esperado:u32, obtenid
 | 7 | No cabe en la RAM | el bloque libre más grande / los bytes que necesita (imagen + arena) |
 | 8 | La flash falló al escribir o leer | los bytes pedidos / los que se escribieron o leyeron |
 | 9 | No hay `.kbit` guardado | |
-| 10 | Pin no permitido en esta placa | el índice del pin en el `.kbit` / su GPIO |
+| 10 | Pin no permitido en esta placa (un pin con enable, también como salida) | el índice del pin en el `.kbit` / su GPIO |
 | 11 | El puerto de reloj no es una entrada de 1 bit | el número de puertos / el índice dado |
 | 12 | Pin en uso por el puente | el índice del pin en el `.kbit` / su GPIO |
 | 13 | La respuesta de `FPGA_WATCH` no cabe en una trama | 250 / los bytes que haría falta |
@@ -405,6 +405,8 @@ El `ACK` de la orden que falla según el problema:
     polaridad del pin.
   - Con él se ve el cableado de punta a punta: por ejemplo, que el LED de la placa sigue la salida del diseño.
 - Todos los valores son del mismo instante, entre dos ciclos.
+- Un puerto con enable (firmware 0.8.0) da el vector del puerto: el dato de una salida de tri-estado, o el valor de
+  afuera de un `inout`. Si el pin está suelto o manejado se ve en el pad de su pin.
 - En la variante raw, `NOT_SUPPORTED`; sin un diseño abierto desde el arranque o la última carga, `FPGA_EMPTY`.
 
 ## Bloques de la placa (rev. 4)
@@ -421,6 +423,17 @@ bloques se sigue escribiendo como formato 1, byte a byte igual, y lo corren tamb
   `ESP_ERR_INVALID_ARG` para el puerto UDP 7269) o 16 para un pin reservado.
 - **La sesión no se detiene con los bloques:** el flanco de la FPGA solo toca colas; la radio y los drivers corren en
   sus propias tareas (`ARQUITECTURA.md`).
+
+## Pines con enable (firmware 0.8.0, HW-E10)
+Un `.kbit` con una salida de tri-estado o un `inout` es de formato 4 (`docs/KVFPGA.md`); uno sin ellos sigue en el 1 o
+el 2, byte a byte igual. **La revisión del protocolo no cambia:** no hay tramas nuevas.
+- **Cómo sabe la PC si la placa los maneja:** por la versión del firmware del saludo (≥ 0.8.0), como con los bloques.
+  Antes de cargar un formato 4 en una placa con un firmware anterior, `BoardSession.FpgaLoadAsync` lo rechaza y dice
+  que se flashee 0.8.0; una placa con 0.7.x lo rechazaría de todos modos (problema 5, `VERSION`), pero sin decir por
+  qué. `BoardConnectionInfo.RunsTriState` lo dice al servicio.
+- **Problema 10** también cuando el pin de un puerto con enable no sirve de salida (GPIO34–39 de la ESP32).
+- **El pin:** suelto, es una entrada con el pull de su mapa; con enable 1, el nivel va antes que el driver y, al
+  soltarlo, el driver se apaga antes que un nivel nuevo (`docs/KVFPGA.md`, «En la placa»). `FPGA_STOP` suelta todos.
 
 ## Grabación (rev. 5)
 Firmware 0.7.0 (HW-E7, `docs/GRABACION.md`): la placa graba lo que entra al diseño durante una corrida y la PC lo baja

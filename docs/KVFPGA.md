@@ -34,8 +34,17 @@ write_json design.json
 ```
 Leer la librería de bloques corre la numeración interna de yosys y, con ella, el orden de algunas celdas: por eso se
 lee solo para un diseño que usa un bloque, y las redes de la bench quedan iguales. El script vive en
-`host/Kmila.Hardware.Oracle/YosysRunner.cs` (`Script`). Cambiarlo cambia los datos del oráculo: el
+`host/Kmila.Hardware/Fpga/Yosys/YosysScript.cs` (`Default`). Cambiarlo cambia los datos del oráculo: el
 job `kvfpga-oracle` falla hasta que se regeneran y se revisa la diferencia.
+
+**Variante para `Z` (HW-E10, D-HW40).** Con el script de arriba, `setundef` cambia por 0 toda constante `z` y
+`opt -full` quita la rama `z` de un `$mux`: `y <= a when oe = '1' else 'Z'` quedaba, sin aviso, como una salida que
+maneja siempre (`docs/mediciones/2026-12-24-hw-e10-tri-estado.md`). Un diseño cuyo Verilog de GHDL tiene una
+constante con `z` (`N'b…z…`, `YosysScript.For`) usa `YosysScript.TriState`: el mismo script con
+`tribuf -merge -logic` justo después de `flatten` y sin `setundef -undriven -zero`. Un tri-estado interno se vuelve
+lógica; solo quedan los `$tribuf` que llegan a un puerto. La `x` y lo que no tiene fuente siguen valiendo 0, porque
+el lector y el compilador ya lo hacen (con su aviso). Un diseño sin `z` usa el script de siempre, así que la bench,
+`index.tsv` y su encabezado no cambian.
 
 **Valores iniciales detrás de un alias.** GHDL escribe el valor inicial de una señal cuyo registro está detrás de ella
 sobre el alias combinacional (`always @* state = n63; // (isignal)` y `initial state = 2'b10;`), y el `proc` de
@@ -49,9 +58,22 @@ lo dice en el `detail` de `index.tsv`.
   en 0. Las memorias arrancan en su `INIT` o en 0.
 - **Sin indefinidos:** una `x` en ejecución vale 0: división o módulo entre 0, desplazamiento fuera de rango en
   `$shiftx`, lectura de memoria fuera de rango.
-- **Fuera de esta versión, con su causa:** tri-estado (`$tribuf`, `z` en un puerto), puertos `inout`, puertos de
-  escritura «anchos» de memoria (`WR_WIDE_CONTINUATION`), lecturas de memoria síncronas (no aparecen con
-  `-nordff`). El compilador da el tipo de celda o el parámetro, el nombre del net y la entidad.
+- **Tri-estado e `inout` (HW-E10, D-HW38):** cada bit de un puerto con enable da su dato y su enable; con el enable
+  en 0 vale `Z` (el pin queda suelto, como entrada con su pull).
+  - Un `inout` además recibe su **valor de afuera**, que escribe quien tenga el pin: la placa lo lee del pad,
+    circuitos da su nivel, la comparación con GHDL da el del testbench. El diseño lee, bit a bit,
+    `pad = enable ? dato : afuera`: lo mismo que GHDL cuando no hay contención (la contención la modela circuitos).
+  - El valor de afuera es 0/1 por bit, como el de un pin real: el núcleo no tiene `Z` ni `X` adentro. Un bit sin nivel
+    (suelto y sin pull, o en contención, que GHDL lee como `Z` o `X`) se escribe como 0, con un aviso de quien lo da,
+    igual que una entrada que no es 0/1 en la comparación con GHDL; `H` y `L` entran como 1 y 0.
+  - Un tri-estado interno se vuelve lógica (`tribuf -logic`, como hacen las herramientas de FPGA).
+  - Una `z` constante en un bit de puerto se compila con enable 0. Una `z` en otro lugar vale 0, como una `x`, pero
+    con un aviso que da la celda y su lugar en el VHDL.
+  - El compilador rechaza un `$tribuf` que no llega a un puerto y dos `$tribuf` sobre un mismo net, con la celda y
+    su lugar.
+- **Fuera de esta versión, con su causa:** puertos de escritura «anchos» de memoria (`WR_WIDE_CONTINUATION`), lecturas
+  de memoria síncronas (no aparecen con `-nordff`). El compilador da el tipo de celda o el parámetro, el nombre del
+  net y la entidad.
 
 ## Modelo de ejecución
 El estado son palabras de 32 bits. Cada **vector** (un puerto, la salida de una celda, un temporal) ocupa
@@ -104,6 +126,14 @@ $xor $xnor $mux` de más de un bit). Si el lazo sigue, es real y se rechaza nomb
   - después de cada asentamiento se escriben las salidas que cambiaron.
 - **Arranque:** cada corrida empieza desde el encendido del diseño (`kvfpga_reset`). Las salidas reciben su nivel
   antes de volverse salidas, así que un pin no pasa por un valor que el diseño no dio.
+- **Pines con enable (firmware 0.8.0, HW-E10):**
+  - un pin de un puerto con enable empieza suelto, como entrada con el pull de su mapa;
+  - con enable 1 recibe primero su nivel y después se enciende su driver; con enable 0 el driver se apaga antes de
+    un nivel nuevo, así que no hay glitch en ningún sentido (`gpio_set_direction`, que conserva el pull);
+  - el pin de un `inout` se lee como su valor de afuera, sin antirrebote, solo mientras el diseño lo suelta; mientras
+    lo maneja, el diseño lee su propio dato y el valor de afuera queda en el último leído;
+  - `FPGA_STOP` suelta todos los pines;
+  - `fpga load` rechaza un formato 4 en un firmware anterior a 0.8.0 antes de enviar nada, y dice qué hacer.
 
 ## Formato `.kbit` v1
 Todo en little-endian; cada sección empieza alineada a 4 bytes. Un diseño con bloques de la placa se escribe en el
@@ -128,7 +158,7 @@ formato 2 (ver «Formato 2: bloques de la placa»); uno sin bloques sigue en el 
 | 48 | 4 | watches (K) |
 | 52 | 4 | bytes de nombres (NB) |
 | 56 | 4 | pines de placa (PN) |
-| 60 | 4 | reservado, 0 |
+| 60 | 4 | reservado, 0 (en el formato 4: conductores, D) |
 
 ### Secciones, en este orden
 | Sección | Entradas | Contenido |
@@ -140,7 +170,7 @@ formato 2 (ver «Formato 2: bloques de la placa»); uno sin bloques sigue en el 
 | Memorias | M × 16 B | `ancho:u32, filas:u32, desplazamiento:u32, palabra_inicial:u32` (en el área de memoria) |
 | Escrituras | WP × 32 B | `memoria, reloj, bit_reloj, banderas (bit 0 = flanco de subida), en, dirección, dato, 0` |
 | Imagen de memoria | MW × 4 B | contenido inicial de todas las memorias |
-| Puertos | P × 16 B | `vector, dirección (0 entrada, 1 salida), nombre_off, nombre_len` |
+| Puertos | P × 16 B | `vector, dirección (0 entrada, 1 salida; 3 y 4 en el formato 2; 5 y 6 en el 4), nombre_off, nombre_len` |
 | Watches | K × 12 B | `vector, nombre_off, nombre_len`: señales internas a la vista (el firmware debug) |
 | Nombres | NB B | UTF-8, sin terminador, rellenado con ceros hasta múltiplo de 4 |
 | Pines | PN × 16 B | `puerto, bit, gpio, banderas` (bit 0 activo en bajo, bit 1 pull-up, bit 2 pull-down); solo en un `.kbit` para una placa |
@@ -164,9 +194,15 @@ La imagen se lee en su lugar: debe estar alineada a 4 bytes, y el arena que da q
 - **Lo que la FPGA de la placa no hace:**
   - **displays que barre el puente:** el diseño maneja sus segmentos y dígitos como salidas;
   - **el eco del reloj:** se liga una salida del diseño a ese pin.
+- **Un `inout` se liga con `"dir": "inout"`** (HW-E10): su pin se maneja mientras el diseño lo habilita y se lee
+  siempre, así que pide un GPIO que sirva de entrada y de salida (GPIO34–39 de la ESP32 solo leen y se rechazan).
+  Un pin que el diseño suelta (un `inout` o una salida de tri-estado con `"dir": "out"`) acepta `"pull"`: es una
+  entrada mientras está suelto (drenaje abierto con pull-up). En una salida que maneja siempre, `"pull"` se rechaza.
+  El puente (modo RTL) aún no maneja `Z`: rechaza `"inout"` y pide ligarlo como `in` u `out`, o correrlo en la FPGA
+  de la placa.
 - **La FPGA solo toca los pines de su `.kbit`** (D-HW29). Una entrada sin pin queda en 0, y `fpga build` las nombra.
 - **El firmware revisa cada pin otra vez al cargar:** que exista, que no esté reservado y que sirva para su dirección
-  (problema 10 de `FPGA_STATUS_REPLY`).
+  (problema 10 de `FPGA_STATUS_REPLY`); un pin con enable, también para salida.
 
 ## Formato 2: bloques de la placa (HW-E6, D-HW31/D-HW32)
 - **Cuándo se usa:** `Bitstream.ToBytes` escribe el formato 2 solo si el diseño instancia un bloque de `kmila_hw`
@@ -235,16 +271,17 @@ Celdas de yosys que el compilador acepta (`BitstreamCompiler.CombinationalCells`
   $lt $le $gt $ge $reduce_and $reduce_or $reduce_bool $reduce_xor $reduce_xnor $logic_not $logic_and $logic_or $shl
   $sshl $shr $sshr $shift $shiftx $bmux $mux`;
 - registros: `$dff $adff $aldff $dlatch $adlatch`;
+- tri-estado: `$tribuf` hacia bits de un puerto de salida o `inout` (formato 4); uno interno ya es lógica;
 - memoria: `$mem_v2` con lecturas asíncronas y escrituras por flanco (el orden de los puertos es su prioridad);
 - `$scopeinfo` se ignora.
 
-Cualquier otra celda (`$tribuf`, `$pow`, `$dffsr`, `$sr`, …) se rechaza al compilar con su tipo, su nombre y su
-lugar en el VHDL.
+Cualquier otra celda (`$pow`, `$dffsr`, `$sr`, …) se rechaza al compilar con su tipo, su nombre y su lugar en el
+VHDL.
 
 ### Errores del núcleo
 `kvfpga_describe` convierte cada error en una frase con qué, dónde y por qué (regla 25):
 `SHORT, MAGIC, VERSION, CRC, LAYOUT` (el archivo), `VECTOR, OPERAND, WIDTH, OPCODE, BITFIELD, OVERLAP, MEMORY, NAME,
-BLOCK_PORT`
+BLOCK_PORT, DRIVER`
 (un elemento: su sección, índice y campo, con el valor esperado y el obtenido), `ALIGN, ARENA` (la memoria que dio
 quien llama), `PORT, DIRECTION` (el uso de la API) y `OSCILLATION` (la ejecución). Todo lo que protege la memoria se
 revisa al abrir: un `.kbit` que abre no puede hacer que el núcleo lea o escriba fuera de su arena.
@@ -256,6 +293,32 @@ revisa al abrir: un `.kbit` que abre no puede hacer que el núcleo lea o escriba
   (una `x` de yosys vale 0 aquí, D-HW24).
 - `firmware/test/test_kvfpga`: el núcleo solo, con imágenes hechas a mano (formato, errores, flancos, latches,
   memoria, arranque), en la PC (`pio test -e native`).
+
+## Formato 4: puertos con enable (HW-E10, D-HW38/D-HW39)
+- **Cuándo se usa:** `Bitstream.ToBytes` escribe el formato 4 solo si el diseño tiene un puerto con enable (una salida
+  de tri-estado o un `inout`). Si no, sale el 1 o el 2 como siempre, byte a byte igual.
+- **¿Y el 3?** No se usa: los núcleos desde HW-E6 lo rechazan como desconocido, y una prueba del núcleo lo fija así.
+- **Encabezado:** el de 72 bytes del formato 2 (bloques y parámetros en 0 si no hay); la palabra del offset 60, que en
+  los formatos 1 y 2 es 0, es el número de **conductores (D)**.
+- **Direcciones nuevas de un puerto:**
+  - **5, `KVFPGA_DIR_TRISTATE`:** una salida con enable; su vector es el dato, y el anfitrión lo lee.
+  - **6, `KVFPGA_DIR_INOUT`:** su vector es el valor de afuera; el anfitrión lo escribe (`kvfpga_set_input`) y lee
+    el dato y el enable.
+  - Un formato 1 o 2 con dirección 5 o 6 se rechaza (`OPERAND` en el campo dirección, con las que caben).
+- **Sección Conductores** (D × 16 B, después de Parámetros): `puerto, dato (vector), enable (vector), 0`.
+  - Hay una entrada por cada puerto 5 o 6, en el orden de los puertos.
+  - El dato y el enable tienen el ancho del puerto; en un puerto 5, el dato es el vector del puerto.
+- **El pad de un `inout`** se compila con instrucciones que ya existen (`NOT`, `AND`, `OR`): el diseño lee
+  `pad = (enable & dato) | (~enable & afuera)`, bit a bit. El núcleo no tiene un opcode nuevo.
+- **El núcleo revisa al abrir:** el error `DRIVER` para un puerto 5 o 6 sin su entrada, una entrada de otro puerto o
+  repetida, y un dato distinto del vector en un puerto 5; `OPERAND` y `WIDTH` con la sección `DRIVER`.
+  `kvfpga_describe` explica cada caso.
+- **API (aditiva):** `kvfpga_driver(f, puerto, kvfpga_driver_info*)` da el dato y el enable; `kvfpga_set_input`
+  acepta un puerto `INOUT`. En la PC: `NativeFpga.TriStates`, `DriverOf(puerto)` y `Text(puerto)` (con `Z` donde
+  el enable vale 0); `FpgaPorts.Input` acepta un `inout`; `fpga sim` y el VCD muestran `z`, y el VCD agrega
+  `<nombre>_outside` por cada `inout`.
+- **Grabación:** el valor de afuera de un `inout` se graba como una entrada, y el CRC de las salidas cubre el dato y el
+  enable (`docs/GRABACION.md`). El `.krec` no cambia de formato.
 
 ## Comparación con GHDL (D-HW25)
 - **Estímulos y esperado:** GHDL corre el **testbench del autor, tal cual** (las mismas fuentes, opciones y tiempo
@@ -281,6 +344,14 @@ revisa al abrir: un `.kbit` que abre no puede hacer que el núcleo lea o escriba
   instante ni un `after` más corto que el intervalo, que la síntesis ignora.
 - **Valores que no son 0/1** en la referencia (`U` antes del reset, `X`): no se comparan, se cuentan e informan. Una
   entrada que no es 0/1 vale 0 en el núcleo (un pin real lee 0 o 1).
+- **Puertos con enable (HW-E10):** la traza declara un `inout` con su propia línea (`inout <nombre> <ancho>`), y se
+  compara bit a bit:
+  - `Z`, `H`, `L` o `W` esperado: el bit debe estar suelto (enable 0);
+  - 0/1 esperado en una salida de tri-estado: enable 1 y el mismo dato;
+  - 0/1 esperado en un `inout`: el pad (`enable ? dato : el último valor de afuera dado`) debe valer eso;
+  - el valor de un `inout` en la traza también entra como su valor de afuera (`H`/`L` como 1/0).
+  `TraceReport.Released` cuenta los valores comparados que tenían un bit suelto. Un puerto de la traza cuya dirección
+  no cabe en la del diseño se rechaza con su causa.
 - **Diferencias:** cada una da puerto, instante, valor esperado y obtenido, y pistas de las causas típicas entre
   simulación y síntesis (lista de sensibilidad incompleta, valor inicial que la síntesis no conserva, `after`,
   latch). Un error del núcleo se arregla (regla 33); en `conformance/kvfpga/known-diffs.tsv` solo entra una
@@ -298,6 +369,13 @@ revisa al abrir: un `.kbit` que abre no puede hacer que el núcleo lea o escriba
 
 `regen --check` regenera en memoria y lista, caso por caso, lo que cambió (estado, línea de la red o de la traza);
 el job `kvfpga-oracle` del CI lo corre. La prueba `FpgaBenchTests` usa estos datos sin GHDL ni yosys.
+
+**Casos propios** (`OwnCases`): diseños escritos para la vertiente, cada uno con su testbench en `tb/`, en
+`conformance/kvfpga/blocks/` (los bloques de la placa con sus modelos, `docs/BLOQUES.md`) y
+`conformance/kvfpga/tristate/` (HW-E10: `tri_buffer`, `bidir_bus`, `open_drain`, `const_z`, `internal_bus` y
+`two_drivers_out`). `tools/oracle.sh blocks` y `tools/oracle.sh tristate` escriben su red y su traza; con `--check`
+comparan, y el job `kvfpga-oracle` corre los dos. `FpgaBlockCosimTests` y `FpgaTriStateTests` reproducen cada traza en
+el núcleo: todo coincide con GHDL, `Z` incluida.
 
 ## Genéricos
 GHDL sintetiza con los valores por omisión de la entidad. Un testbench que asigna genéricos al DUT (`generic map`)
