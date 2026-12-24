@@ -189,7 +189,8 @@ public static class Program
         {
             int usable = b.Pins.Count(p => p.Reserved is null);
             Console.WriteLine($"{b.Id,-16} {b.Name,-34} {b.Mcu,-12} {b.Voltage.ToString("0.0", CultureInfo.InvariantCulture)} V  " +
-                              $"{usable,2} pines  {(b.Verified ? "verificada" : "sin verificar")}");
+                              $"{usable,2} pines  {(b.Verified ? "verificada" : "sin verificar")}  " +
+                              $"{(b.HasBridge ? "puente" : "solo catálogo")}{(b.Electrical is null ? "" : ", datos eléctricos")}");
         }
         return 0;
     }

@@ -9,6 +9,392 @@
   "firmware": {
     "platformio": "megaatmega2560"
   },
+  "sources": [
+    {
+      "id": "atmega2560",
+      "publisher": "Microchip Technology",
+      "title": "ATmega640/V-1280/V-1281/V-2560/V-2561/V 8-bit AVR Microcontroller Datasheet",
+      "document": "DS40002211A (2020)",
+      "url": "https://ww1.microchip.com/downloads/en/DeviceDoc/ATmega640-1280-1281-2560-2561-Datasheet-DS40002211A.pdf"
+    },
+    {
+      "id": "a000067",
+      "publisher": "Arduino",
+      "title": "Arduino Mega 2560 Rev3 Product Reference Manual / datasheet, SKU A000067",
+      "document": "Revision 5, 10/12/2026 (change log section 11)",
+      "url": "https://docs.arduino.cc/resources/datasheets/A000067-datasheet.pdf"
+    },
+    {
+      "id": "a000067-sch",
+      "publisher": "Arduino",
+      "title": "Arduino_MEGA_2560-Rev3.sch (schematic)",
+      "document": "EAGLE 6.4.0 export, created 2013-05-10",
+      "url": "https://www.arduino.cc/en/uploads/Main/arduino-mega2560_R3-sch.pdf"
+    },
+    {
+      "id": "a000067-specs",
+      "publisher": "Arduino",
+      "title": "Mega 2560 Rev3 Tech Specs (docs.arduino.cc source)",
+      "document": "arduino/docs-content, content/hardware/mega/boards/mega-2560/tech-specs.yml, main branch, fetched 2026-12-23",
+      "url": "https://raw.githubusercontent.com/arduino/docs-content/main/content/hardware/mega/boards/mega-2560/tech-specs.yml"
+    },
+    {
+      "id": "mega-pinmap",
+      "publisher": "Arduino",
+      "title": "ArduinoCore-avr variants/mega/pins_arduino.h (official port-to-Arduino-pin mapping)",
+      "document": "arduino/ArduinoCore-avr master, digital_pin_to_port_PGM table, fetched 2026-12-23",
+      "url": "https://raw.githubusercontent.com/arduino/ArduinoCore-avr/master/variants/mega/pins_arduino.h"
+    }
+  ],
+  "power": [
+    {
+      "name": "VIN",
+      "role": "in",
+      "voltage": {
+        "value": "7 V",
+        "source": "a000067",
+        "where": "Section 2.1 Recommended Operating Conditions, VIN 'Input voltage from VIN pad / DC Jack' Typ, page 5"
+      },
+      "minVoltage": {
+        "value": "7 V",
+        "source": "a000067",
+        "where": "Section 2.1 Recommended Operating Conditions, VIN Min, page 5"
+      },
+      "maxVoltage": {
+        "value": "12 V",
+        "source": "a000067",
+        "where": "Section 2.1 Recommended Operating Conditions, VIN Max, page 5"
+      },
+      "note": "Same range for the DC jack (PWRIN). Tech Specs also list 'Input voltage (nominal): 7-12V'. No absolute limit is printed in the current official docs (the old '6-20 V limit' is not in any current Arduino document, so omitted)."
+    },
+    {
+      "name": "USB",
+      "role": "in",
+      "voltage": {
+        "value": "5 V",
+        "source": "a000067",
+        "where": "Section 2.1 Recommended Operating Conditions, VUSB Typ, page 5"
+      },
+      "minVoltage": {
+        "value": "4.8 V",
+        "source": "a000067",
+        "where": "Section 2.1 Recommended Operating Conditions, VUSB Min, page 5"
+      },
+      "maxVoltage": {
+        "value": "5.5 V",
+        "source": "a000067",
+        "where": "Section 2.1 Recommended Operating Conditions, VUSB Max, page 5"
+      },
+      "maxCurrent": {
+        "value": "500 mA",
+        "source": "a000067-sch",
+        "where": "Schematic: USB VCC through PTC fuse F1 MF-MSMF050-2, labelled 500mA"
+      },
+      "note": "USBVCC feeds +5V through P-MOSFET T1 FDN340P, switched off by comparator IC7B when VIN is present (schematic)."
+    },
+    {
+      "name": "5V",
+      "role": "out",
+      "voltage": {
+        "value": "5 V",
+        "source": "a000067",
+        "where": "Section 5.1 Analog header pin 5 '+5V Power Rail' and Section 3.4 Power Tree '5V' rail, pages 7 and 10"
+      },
+      "maxCurrent": {
+        "value": "750 mA",
+        "source": "a000067",
+        "where": "Section 3.4 Power Tree, 5 V regulator SPX1117M3-L-5-0/TR 'Max Current' 750mA, page 7"
+      },
+      "note": "750 mA is the 5 V regulator rating when powered from VIN/jack, before the board's own load (ATmega2560 200 mA, ATmega16U2 200 mA budgets in the power tree) and before thermal limits; from USB the 500 mA PTC fuse limits. No separate '5V pin' current is printed."
+    },
+    {
+      "name": "3V3",
+      "role": "out",
+      "voltage": {
+        "value": "3.3 V",
+        "source": "a000067",
+        "where": "Section 5.1 Analog header pin 4 '+3V3 Power Rail', page 10"
+      },
+      "maxCurrent": {
+        "value": "150 mA",
+        "source": "a000067",
+        "where": "Section 3.4 Power Tree, LP2985-33DBVR-A.2 'Max Current' 150mA, page 7"
+      },
+      "note": "Regulator IC6 LP2985-33DBVR fed from +5V (schematic). 150 mA is the regulator rating from the power tree; the board docs print no separate 3V3-pin limit (the old '50 mA' figure is not in current official docs, so omitted)."
+    },
+    {
+      "name": "IOREF",
+      "role": "out",
+      "voltage": {
+        "value": "5 V",
+        "source": "a000067",
+        "where": "Section 5.1 Analog header pin 2 'IOREF Reference for digital logic V - connected to 5V', page 10"
+      }
+    },
+    {
+      "name": "GND",
+      "role": "ground",
+      "voltage": {
+        "value": "0 V",
+        "source": "a000067",
+        "where": "Section 5.1 Analog header pins 6-7 'GND Power Ground', page 10"
+      }
+    }
+  ],
+  "electrical": {
+    "source": "atmega2560",
+    "supply": {
+      "value": "5 V",
+      "source": "a000067-specs",
+      "where": "Board runs the ATmega2560 at 5 V: Tech Specs 'I/O Voltage: 5V' and IOREF connected to 5V (board datasheet section 5.1)"
+    },
+    "io": {
+      "vih": {
+        "value": "3 V",
+        "vcc": "5 V",
+        "where": "Section 31.1 'DC Characteristics' table (TA=-40..85 C), page 355, VIH (except XTAL1 and RESET), VCC = 2.4-5.5 V: min 0.6 x VCC; 0.6 x 5 V = 3.0 V"
+      },
+      "vil": {
+        "value": "1.5 V",
+        "vcc": "5 V",
+        "where": "Section 31.1 'DC Characteristics' table (TA=-40..85 C), page 355, VIL (except XTAL1 and Reset), VCC = 2.4-5.5 V: max 0.3 x VCC; 0.3 x 5 V = 1.5 V"
+      },
+      "voh": {
+        "value": "4.2 V",
+        "at": "-20 mA",
+        "vcc": "5 V",
+        "where": "Section 31.1 'DC Characteristics' table (TA=-40..85 C), page 355, VOH (except RESET), IOH = -20 mA, VCC = 5 V: min 4.2 V"
+      },
+      "vol": {
+        "value": "0.9 V",
+        "at": "20 mA",
+        "vcc": "5 V",
+        "where": "Section 31.1 'DC Characteristics' table (TA=-40..85 C), page 355, VOL (except RESET), IOL = 20 mA, VCC = 5 V: max 0.9 V"
+      },
+      "leakage": {
+        "value": "1 µA",
+        "vcc": "5.5 V",
+        "where": "Section 31.1 'DC Characteristics' table (TA=-40..85 C), page 355, IIL / IIH input leakage current I/O pin, VCC = 5.5 V, max 1 µA (absolute value)"
+      },
+      "pullUp": {
+        "min": "20 kΩ",
+        "max": "50 kΩ",
+        "where": "Section 31.1 'DC Characteristics' table (TA=-40..85 C), page 355, RPU I/O Pin Pull-up Resistor, min 20 / max 50 kΩ"
+      },
+      "absolute": {
+        "maxPinVoltage": {
+          "value": "5.5 V",
+          "vcc": "5 V",
+          "where": "Section 31 'Electrical Characteristics', Absolute Maximum Ratings, page 354: 'Voltage on any Pin except RESET with respect to Ground -0.5V to VCC+0.5V'; VCC + 0.5 = 5.5 V with VCC = 5 V"
+        },
+        "minPinVoltage": {
+          "value": "-0.5 V",
+          "where": "Section 31 'Electrical Characteristics', Absolute Maximum Ratings, page 354: 'Voltage on any Pin except RESET ... -0.5V'"
+        },
+        "sourceCurrent": {
+          "value": "40 mA",
+          "where": "Section 31 'Electrical Characteristics', Absolute Maximum Ratings, page 354: 'DC Current per I/O Pin 40.0mA'"
+        },
+        "sinkCurrent": {
+          "value": "40 mA",
+          "where": "Section 31 'Electrical Characteristics', Absolute Maximum Ratings, page 354: 'DC Current per I/O Pin 40.0mA'"
+        }
+      },
+      "recommended": {
+        "maxPinVoltage": {
+          "value": "5.5 V",
+          "vcc": "5 V",
+          "where": "Section 31.1 'DC Characteristics' table (TA=-40..85 C), page 355, VIH (except XTAL1 and RESET) max VCC + 0.5 V; with VCC = 5 V = 5.5 V"
+        },
+        "minPinVoltage": {
+          "value": "-0.5 V",
+          "where": "Section 31.1 'DC Characteristics' table (TA=-40..85 C), page 355, VIL (except XTAL1 and Reset) min -0.5 V"
+        },
+        "sourceCurrent": {
+          "value": "20 mA",
+          "vcc": "5 V",
+          "where": "Section 31.1 'DC Characteristics' table (TA=-40..85 C), page 355, VOH test condition IOH = -20 mA at VCC = 5 V; Note 4: 'Pins are not guaranteed to source current greater than the listed test condition' (page 357). Arduino Tech Specs also state 'DC Current per I/O Pin: 20 mA'"
+        },
+        "sinkCurrent": {
+          "value": "20 mA",
+          "vcc": "5 V",
+          "where": "Section 31.1 'DC Characteristics' table (TA=-40..85 C), page 355, VOL test condition IOL = 20 mA at VCC = 5 V; Note 3: 'Pins are not guaranteed to sink current greater than the listed test condition' (page 356). Arduino Tech Specs also state 'DC Current per I/O Pin: 20 mA'"
+        }
+      }
+    },
+    "totalCurrent": {
+      "absolute": {
+        "value": "200 mA",
+        "where": "Section 31 'Electrical Characteristics', Absolute Maximum Ratings, page 354: 'DC Current VCC and GND Pins 200.0mA'"
+      }
+    },
+    "banks": [
+      {
+        "name": "Ports J0-J7, A0-A7, G2",
+        "pins": [
+          "D15",
+          "D14",
+          "D22",
+          "D23",
+          "D24",
+          "D25",
+          "D26",
+          "D27",
+          "D28",
+          "D29",
+          "D39"
+        ],
+        "vccio": {
+          "value": "5 V",
+          "source": "a000067-specs",
+          "where": "All ATmega2560 ports run from VCC = 5 V on this board (Tech Specs 'I/O Voltage: 5V')"
+        },
+        "maxCurrent": {
+          "recommended": {
+            "value": "200 mA",
+            "where": "Section 31.1 DC Characteristics, Note 3 (sum of IOL, ATmega640/1280/2560), page 356 item 1) and Section 31.1 DC Characteristics, Note 4 (sum of IOH, ATmega640/1280/2560), pages 356-357 item 1): sum of all IOL / IOH for ports J0-J7, A0-A7, G2 should not exceed 200 mA"
+          }
+        }
+      },
+      {
+        "name": "Ports C0-C7, G0-G1, D0-D7, L0-L7",
+        "pins": [
+          "D37",
+          "D36",
+          "D35",
+          "D34",
+          "D33",
+          "D32",
+          "D31",
+          "D30",
+          "D41",
+          "D40",
+          "D21",
+          "D20",
+          "D19",
+          "D18",
+          "D38",
+          "D49",
+          "D48",
+          "D47",
+          "D46",
+          "D45",
+          "D44",
+          "D43",
+          "D42"
+        ],
+        "vccio": {
+          "value": "5 V",
+          "source": "a000067-specs",
+          "where": "All ATmega2560 ports run from VCC = 5 V on this board (Tech Specs 'I/O Voltage: 5V')"
+        },
+        "maxCurrent": {
+          "recommended": {
+            "value": "200 mA",
+            "where": "Section 31.1 DC Characteristics, Note 3 (sum of IOL, ATmega640/1280/2560), page 356 item 2) and Section 31.1 DC Characteristics, Note 4 (sum of IOH, ATmega640/1280/2560), pages 356-357 item 2): sum of all IOL / IOH for ports C0-C7, G0-G1, D0-D7, L0-L7 should not exceed 200 mA"
+          }
+        }
+      },
+      {
+        "name": "Ports G3-G4, B0-B7, H0-H7",
+        "pins": [
+          "D53",
+          "D52",
+          "D51",
+          "D50",
+          "D10",
+          "D11",
+          "D12",
+          "D13",
+          "D17",
+          "D16",
+          "D6",
+          "D7",
+          "D8",
+          "D9"
+        ],
+        "vccio": {
+          "value": "5 V",
+          "source": "a000067-specs",
+          "where": "All ATmega2560 ports run from VCC = 5 V on this board (Tech Specs 'I/O Voltage: 5V')"
+        },
+        "maxCurrent": {
+          "recommended": {
+            "value": "200 mA",
+            "where": "Section 31.1 DC Characteristics, Note 3 (sum of IOL, ATmega640/1280/2560), page 356 item 3) and Section 31.1 DC Characteristics, Note 4 (sum of IOH, ATmega640/1280/2560), pages 356-357 item 3): sum of all IOL / IOH for ports G3-G4, B0-B7, H0-H7 should not exceed 200 mA"
+          }
+        }
+      },
+      {
+        "name": "Ports E0-E7, G5",
+        "pins": [
+          "D0",
+          "D1",
+          "D5",
+          "D2",
+          "D3",
+          "D4"
+        ],
+        "vccio": {
+          "value": "5 V",
+          "source": "a000067-specs",
+          "where": "All ATmega2560 ports run from VCC = 5 V on this board (Tech Specs 'I/O Voltage: 5V')"
+        },
+        "maxCurrent": {
+          "recommended": {
+            "value": "100 mA",
+            "where": "Section 31.1 DC Characteristics, Note 3 (sum of IOL, ATmega640/1280/2560), page 356 item 4) and Section 31.1 DC Characteristics, Note 4 (sum of IOH, ATmega640/1280/2560), pages 356-357 item 4): sum of all IOL / IOH for ports E0-E7, G5 should not exceed 100 mA"
+          }
+        }
+      },
+      {
+        "name": "Ports F0-F7, K0-K7",
+        "pins": [
+          "A0",
+          "A1",
+          "A2",
+          "A3",
+          "A4",
+          "A5",
+          "A6",
+          "A7",
+          "A8",
+          "A9",
+          "A10",
+          "A11",
+          "A12",
+          "A13",
+          "A14",
+          "A15"
+        ],
+        "vccio": {
+          "value": "5 V",
+          "source": "a000067-specs",
+          "where": "All ATmega2560 ports run from VCC = 5 V on this board (Tech Specs 'I/O Voltage: 5V')"
+        },
+        "maxCurrent": {
+          "recommended": {
+            "value": "100 mA",
+            "where": "Section 31.1 DC Characteristics, Note 3 (sum of IOL, ATmega640/1280/2560), page 356 item 5) and Section 31.1 DC Characteristics, Note 4 (sum of IOH, ATmega640/1280/2560), pages 356-357 item 5): sum of all IOL / IOH for ports F0-F7, K0-K7 should not exceed 100 mA"
+          }
+        }
+      }
+    ],
+    "regulator": {
+      "part": "SPX1117M3-L-5-0/TR",
+      "output": {
+        "value": "5 V",
+        "source": "a000067",
+        "where": "Section 3.4 Power Tree, SPX1117M3-L-5-0/TR (Regulator) output to 5V rail, page 7"
+      },
+      "maxCurrent": {
+        "value": "750 mA",
+        "source": "a000067",
+        "where": "Section 3.4 Power Tree, SPX1117M3-L-5-0/TR 'Max Current' 750mA, page 7"
+      }
+    },
+    "note": "Bank pins use the Arduino Mega labels (D0-D53, A0-A15) mapped from the official ArduinoCore-avr variants/mega/pins_arduino.h (digital_pin_to_port_PGM); A0-A15 = digital 54-69. Bank limits are the steady-state 'should not exceed' sums of IOL/IOH from DC Characteristics Notes 3/4 (ATmega640/1280/2560 lines), so they go under 'recommended'; the datasheet prints no per-group absolute maximum. Datasheet typo: Note 3 item 3 reads 'H0-B7'; Note 4 item 3 reads 'H0-H7', used here. Each IOL and IOH sum is a separate limit (sink and source each). totalCurrent.recommended omitted: no package-level steady-state total is printed besides the 200 mA absolute VCC/GND pin rating. io.recommended pin voltage uses the DC Characteristics input range (VIL min -0.5 V, VIH max VCC+0.5 V), which equals the absolute range; the datasheet prints no narrower recommended pin range. Operating VCC range is 1.8-5.5 V (DC Characteristics header) and absolute Maximum Operating Voltage 6.0 V (page 354); the board runs at 5 V. fiveVoltTolerant omitted: the datasheet does not state it (the chip itself runs at 5 V, pins tolerate up to VCC+0.5 V). pullDown omitted: AVR I/O has no internal pull-down. Regulator discrepancy: the current board datasheet power tree (section 3.4) names the 5 V regulator SPX1117M3-L-5-0/TR (750 mA), while the 2013 Rev3 schematic names IC1 NCP1117ST50T3G; both are 1117-type 5 V LDOs, the datasheet part is used. Second regulator: IC6 LP2985-33DBVR (3.3 V, 150 mA per power tree) feeds the 3V3 pin; it is recorded in power[3V3] since 'regulator' holds one part. The power-tree figure labels VIN '5V' and PWRIN '12V' as range tags; the numeric VIN range is taken from section 2.1 table instead. Old Arduino web figures (VIN limit 6-20 V, 3.3 V pin 50 mA) are not printed in any current official Arduino document fetched and are omitted. Board datasheet page numbers are from the 16-page PDF (footer 'x / 16'); its 'Modified' footer shows the download date. XTAL1 pin overrides omitted (not broken out on the board headers). Port bits in each group not broken out to an Arduino pin (unused on the board): Ports J0-J7, A0-A7, G2: PJ2, PJ3, PJ4, PJ5, PJ6, PJ7; Ports C0-C7, G0-G1, D0-D7, L0-L7: PD4, PD5, PD6; Ports G3-G4, B0-B7, H0-H7: PG3, PG4, PH2, PH7; Ports E0-E7, G5: PE2, PE6, PE7. RESET is not a signal pin of this file; its own values: {\"vih\": {\"value\": \"4.5 V\", \"vcc\": \"5 V\", \"where\": \"Section 31.1 'DC Characteristics' table (TA=-40..85 C), page 355, VIH2 RESET pin, VCC = 1.8-5.5 V: min 0.9 x VCC; 0.9 x 5 V = 4.5 V\"}, \"vil\": {\"value\": \"0.5 V\", \"vcc\": \"5 V\", \"where\": \"Section 31.1 'DC Characteristics' table (TA=-40..85 C), page 355, VIL2 RESET pin, VCC = 1.8-5.5 V: max 0.1 x VCC; 0.1 x 5 V = 0.5 V\"}, \"pullUp\": {\"min\": \"30 kΩ\", \"max\": \"60 kΩ\", \"where\": \"Section 31.1 'DC Characteristics' table (TA=-40..85 C), page 355, RRST Reset Pull-up Resistor, min 30 / max 60 kΩ\"}, \"absolute\": {\"maxPinVoltage\": {\"value\": \"13 V\", \"where\": \"Section 31 'Electrical Characteristics', Absolute Maximum Ratings, page 354: 'Voltage on RESET with respect to Ground -0.5V to +13.0V'\"}, \"minPinVoltage\": {\"value\": \"-0.5 V\", \"where\": \"Section 31 'Electrical Characteristics', Absolute Maximum Ratings, page 354: 'Voltage on RESET with respect to Ground -0.5V'\"}}}"
+  },
   "pins": [
     {
       "name": "D0",

@@ -22,7 +22,7 @@ toda la placa para el diseño). Ver [`docs/ARQUITECTURA.md`](docs/ARQUITECTURA.m
 ## Estructura
 | Carpeta | Contenido |
 |---|---|
-| `boards/` | Modelo de tarjeta: `schema.json` y una ficha por placa |
+| `boards/` | Modelo de tarjeta: `schema.json` y una ficha por placa, con sus datos eléctricos (`sources`, `power`, `electrical`: niveles con su corriente de prueba, corrientes por pin, por grupo y total como máximo absoluto —daño— y recomendado —aviso—, pulls, tolerancia a 5 V, regulador), cada número con su hoja de datos y su tabla, en el formato de fuentes de KmilaCircuits (`BoardModel.ElectricalOf` los da por pin). Una ficha sin `firmware` es **solo de catálogo** (Pi Zero, ATF22V10C, GAL22V10, GAL16V8): sirve al simulador de circuitos y el puente la rechaza |
 | `maps/` | Mapas puerto del diseño → pin de la placa |
 | `designs/` | Diseños de demostración |
 | `conformance/` | Vectores del protocolo, los mismos para C++ y .NET; `kvfpga/`: semántica de cada celda (`cells.txt`, de `yosys eval`), la bench contra GHDL (`bench/`, `known-diffs.tsv`) y los casos con bloques de la placa (`blocks/`, con sus testbenches y trazas de GHDL) |

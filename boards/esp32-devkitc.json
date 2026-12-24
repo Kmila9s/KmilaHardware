@@ -9,6 +9,162 @@
   "firmware": {
     "platformio": "esp32dev"
   },
+  "sources": [
+    {
+      "id": "esp32-ds",
+      "publisher": "Espressif Systems",
+      "title": "ESP32 Series Datasheet",
+      "document": "Version 5.3 (2026.07)",
+      "url": "https://www.espressif.com/sites/default/files/documentation/esp32_datasheet_en.pdf"
+    },
+    {
+      "id": "devkitc-ug",
+      "publisher": "Espressif Systems",
+      "title": "ESP32-DevKitC V4 User Guide (esp-dev-kits)",
+      "document": "esp-dev-kits documentation, latest (master), retrieved 2026-12-23",
+      "url": "https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32/esp32-devkitc/user_guide.html"
+    },
+    {
+      "id": "devkitc-sch",
+      "publisher": "Espressif Systems",
+      "title": "ESP32_DevKitc_V4 schematic",
+      "document": "Rev C, V4, dated 2017-12-06, sheet 1 of 1",
+      "url": "https://dl.espressif.com/dl/schematics/esp32_devkitc_v4-sch.pdf"
+    },
+    {
+      "id": "ams1117-ds",
+      "publisher": "Advanced Monolithic Systems",
+      "title": "AMS1117 1A Low Dropout Voltage Regulator",
+      "document": "AMS1117 datasheet, 8 pages (no revision number printed)",
+      "url": "http://www.advanced-monolithic.com/pdf/ds1117.pdf"
+    }
+  ],
+  "power": [
+    {
+      "name": "3V3",
+      "role": "out",
+      "voltage": {
+        "value": "3.3 V",
+        "source": "devkitc-ug",
+        "where": "Header Block, J2 pin 1 '3V3': '3.3 V power supply'; schematic net VDD33 = AMS1117-3.3 output (U2)"
+      },
+      "minVoltage": {
+        "value": "3.201 V",
+        "source": "ams1117-ds",
+        "where": "Electrical Characteristics (p. 2), Output Voltage, AMS1117-3.3, VIN = 4.8 V, min over full range row"
+      },
+      "maxVoltage": {
+        "value": "3.399 V",
+        "source": "ams1117-ds",
+        "where": "Electrical Characteristics (p. 2), Output Voltage, AMS1117-3.3, VIN = 4.8 V, max over full range row"
+      },
+      "maxCurrent": {
+        "value": "1 A",
+        "source": "ams1117-ds",
+        "where": "p. 1 Features 'Output Current of 1A' (AMS1117-3.3 is U2 on the DevKitC V4 schematic); this is the regulator total, shared with the ESP32-WROOM-32 module itself"
+      },
+      "note": "J2 pin 1. Output of the on-board AMS1117-3.3 when powered from USB or 5V; the user guide (Power Supply Options) also allows feeding 3.3 V into this pin instead — the three power options are mutually exclusive ('one and only one')."
+    },
+    {
+      "name": "5V",
+      "role": "in",
+      "voltage": {
+        "value": "5 V",
+        "source": "devkitc-ug",
+        "where": "Header Block, J2 pin 19 '5V': '5 V power supply'; Power Supply Options (5V and GND header pins)"
+      },
+      "note": "J2 pin 19, schematic net EXT_5V = regulator input. USB VBUS reaches EXT_5V through diode D3 (BAT760-7), so with USB connected the pin carries USB 5 V minus the diode drop. No min/max voltage or current for this pin is printed in the user guide or schematic, so those keys are omitted."
+    },
+    {
+      "name": "GND",
+      "role": "ground",
+      "note": "J2 pin 14, J3 pins 1 and 7 (user guide Header Block / schematic CON19X1_2P54)."
+    }
+  ],
+  "electrical": {
+    "source": "esp32-ds",
+    "supply": {
+      "value": "3.3 V",
+      "where": "Table 5-3 DC Characteristics (3.3 V, 25 °C), p. 52 (VDD = 3.3 V)"
+    },
+    "io": {
+      "vih": {
+        "value": "2.475 V",
+        "vcc": "3.3 V",
+        "where": "Table 5-3, p. 52, VIH min = 0.75 × VDD with VDD = 3.3 V"
+      },
+      "vil": {
+        "value": "0.825 V",
+        "vcc": "3.3 V",
+        "where": "Table 5-3, p. 52, VIL max = 0.25 × VDD with VDD = 3.3 V"
+      },
+      "voh": {
+        "value": "2.64 V",
+        "at": "-40 mA",
+        "vcc": "3.3 V",
+        "where": "Table 5-3, p. 52: VOH min 0.8 × VDD (2.64 V with VDD = 3.3 V); its test current is the IOH row, which gives 40 mA typ with VOH >= 2.64 V for the VDD3P3_CPU and VDD3P3_RTC domains, drive strength at maximum"
+      },
+      "vol": {
+        "value": "0.495 V",
+        "at": "28 mA",
+        "vcc": "3.3 V",
+        "where": "Table 5-3, p. 52, IOL row: 28 mA typ with VOL = 0.495 V, drive strength at maximum (the VOL row's 0.1 × VDD = 0.33 V max prints no test current)"
+      },
+      "leakage": {
+        "value": "50 nA",
+        "where": "Table 5-3, p. 52, IIH and IIL max = 50 nA"
+      },
+      "pullUp": {
+        "value": "45 kΩ",
+        "where": "Table 5-3, p. 52, RPU typ = 45 kΩ (no min/max printed)"
+      },
+      "pullDown": {
+        "value": "45 kΩ",
+        "where": "Table 5-3, p. 52, RPD typ = 45 kΩ (no min/max printed)"
+      },
+      "recommended": {
+        "maxPinVoltage": {
+          "value": "3.6 V",
+          "vcc": "3.3 V",
+          "where": "Table 5-3, p. 52, VIH max = VDD + 0.3 with VDD = 3.3 V"
+        },
+        "minPinVoltage": {
+          "value": "-0.3 V",
+          "where": "Table 5-3, p. 52, VIL min = -0.3 V"
+        },
+        "sourceCurrent": {
+          "value": "40 mA",
+          "vcc": "3.3 V",
+          "where": "Table 5-3, p. 52, IOH typ = 40 mA for VDD3P3_CPU and VDD3P3_RTC power domains, drive strength at maximum; note 2: per-pin current drops from ~40 mA to ~29 mA as more pins in the same domain source current (condition: VOH >= 2.64 V)"
+        },
+        "sinkCurrent": {
+          "value": "28 mA",
+          "vcc": "3.3 V",
+          "where": "Table 5-3, p. 52, IOL typ = 28 mA (VDD = 3.3 V, VOL = 0.495 V, drive strength at maximum) (condition: VOL = 0.495 V)"
+        }
+      }
+    },
+    "totalCurrent": {
+      "absolute": {
+        "value": "1200 mA",
+        "where": "Table 5-1 Absolute Maximum Ratings, p. 51, Ioutput 'Cumulative IO output current' max = 1200 mA"
+      }
+    },
+    "regulator": {
+      "part": "AMS1117-3.3",
+      "output": {
+        "value": "3.3 V",
+        "source": "ams1117-ds",
+        "where": "Electrical Characteristics (p. 2), Output Voltage AMS1117-3.3 typ = 3.300 V; part identified as U2 on DevKitC V4 schematic (Power Supply block)"
+      },
+      "maxCurrent": {
+        "value": "1 A",
+        "source": "ams1117-ds",
+        "where": "p. 1 Features 'Output Current of 1A' and General Description 'up to 1A output current'; Electrical Characteristics p. 3: Current Limit min 900 mA / typ 1,100 mA / max 1,500 mA at (VIN - VOUT) = 1.5 V"
+      }
+    },
+    "note": "Chip ESP32-D0WD-V3 in ESP32-WROOM-32 on DevKitC V4. (1) All IO values in Table 5-3 are Min/Typ/Max as printed; IOH/IOL and RPU/RPD are TYPICAL only (no guaranteed min/max printed) — used as the recommended (warning) limits. (2) Omitted on purpose: io.absolute.maxPinVoltage/minPinVoltage — Table 5-1 only rates the SUPPLY pins (VDDA, VDD3P3, VDD3P3_RTC, VDD3P3_CPU, VDD_SDIO: -0.3 V to 3.6 V), not IO pins; io.absolute.sourceCurrent/sinkCurrent — no per-pin absolute maximum printed (Table 5-1 only has the 1200 mA cumulative figure, footnote: chip remained functional after all IO pins were pulled high while connected to ground for 24 h at 25 °C); totalCurrent.recommended — not printed; fiveVoltTolerant — the datasheet does not state it (VIH max = VDD + 0.3 V = 3.6 V implies 5 V inputs are outside the DC characteristics, but no explicit statement); banks — the datasheet defines power domains (VDD3P3_CPU, VDD3P3_RTC, VDD_SDIO) but prints no per-domain current limit, only the per-pin derating in notes 2/3, so expressed as pinOverrides instead; 5V pin voltage range/current — not printed in user guide or schematic. (3) VDD_SDIO pins exposed on the DevKitC headers: GPIO6 (CLK), GPIO7 (D0), GPIO8 (D1), GPIO9 (D2), GPIO10 (D3), GPIO11 (CMD), GPIO16, GPIO17. GPIO6-11 are wired to the module's SPI flash; the user guide says 'Avoid using these pins'. GPIO16/17 are usable only with WROOM/SOLO modules (reserved on WROVER). The pinOverrides assume VDD_SDIO = 3.3 V (WROOM-32 with 3.3 V flash: datasheet §3.2, MTDI = 0 default powers VDD_SDIO from VDD3P3_RTC, via a 6 Ω resistor per Table 5-2 note 1) — the module's 3.3 V flash voltage is from the module datasheet, not consulted here. In 1.8 V mode VDD_SDIO would instead be an internal LDO (max 40 mA, 1.65-2.0 V, Table 5-2 note 1) and the logic levels would scale with that VDD. (4) Input-only GPIO34-39 (DevKitC exposes GPIO34, GPIO35, GPIO36 = VP, GPIO39 = VN): per Appendix A.1 / Table 6-1 Notes on ESP32 Pin Lists (p. 61) they have no output driver and no internal pull-up/pull-down, so voh/vol/sourceCurrent/sinkCurrent/pullUp/pullDown do not apply to them. The schema has no key for 'not present', so no override was written; the catalog should treat them as input-only. (5) Table 5-2 (p. 51): recommended VDD3P3_CPU 1.8-3.6 V; VDD3P3_RTC/VDD3P3/VDDA 2.3 V (no in-package flash, e.g. D0WD-V3) or 3.0 V min to 3.6 V max; external supply must deliver >= 0.5 A. (6) The user guide page and schematic print no 3V3 output current; the 1 A on 3V3 is the AMS1117 rating, which also feeds the module (Wi-Fi TX up to 240 mA typ, Table 5-4). AMS1117 dropout is 1.1 V typ / 1.3 V max at 0.8 A (p. 3). The schematic link on the user guide is spelled esp32_devkitc_v4_sch.pdf; the file was downloaded from esp32_devkitc_v4-sch.pdf (same document, Rev C)."
+  },
   "pins": [
     {
       "name": "GPIO0",
@@ -86,7 +242,22 @@
         "in",
         "out"
       ],
-      "reserved": "conectado al flash SPI del módulo; usarlo cuelga la placa"
+      "reserved": "conectado al flash SPI del módulo; usarlo cuelga la placa",
+      "electrical": {
+        "recommended": {
+          "sourceCurrent": {
+            "value": "20 mA",
+            "vcc": "3.3 V",
+            "where": "Table 5-3, p. 52, IOH typ = 20 mA for VDD_SDIO power domain; note 3: reduces from ~30 mA to ~10 mA as more pins in that domain source current. GPIO6 = SD_CLK (pin 31), VDD_SDIO domain per Table 2-1 (p. 14-15) and IO_MUX table (Appendix A.4, p. 69) (condition: VOH >= 2.64 V)"
+          }
+        },
+        "voh": {
+          "value": "2.64 V",
+          "at": "-20 mA",
+          "vcc": "3.3 V",
+          "where": "Table 5-3, p. 52, IOH row: 20 mA typ with VOH >= 2.64 V for the VDD_SDIO domain, drive strength at maximum"
+        }
+      }
     },
     {
       "name": "GPIO7",
@@ -95,7 +266,22 @@
         "in",
         "out"
       ],
-      "reserved": "conectado al flash SPI del módulo; usarlo cuelga la placa"
+      "reserved": "conectado al flash SPI del módulo; usarlo cuelga la placa",
+      "electrical": {
+        "recommended": {
+          "sourceCurrent": {
+            "value": "20 mA",
+            "vcc": "3.3 V",
+            "where": "Table 5-3, p. 52, IOH typ (VDD_SDIO domain) + note 3. GPIO7 = SD_DATA_0 (pin 32), VDD_SDIO per IO_MUX table p. 69 (condition: VOH >= 2.64 V)"
+          }
+        },
+        "voh": {
+          "value": "2.64 V",
+          "at": "-20 mA",
+          "vcc": "3.3 V",
+          "where": "Table 5-3, p. 52, IOH row: 20 mA typ with VOH >= 2.64 V for the VDD_SDIO domain, drive strength at maximum"
+        }
+      }
     },
     {
       "name": "GPIO8",
@@ -104,7 +290,22 @@
         "in",
         "out"
       ],
-      "reserved": "conectado al flash SPI del módulo; usarlo cuelga la placa"
+      "reserved": "conectado al flash SPI del módulo; usarlo cuelga la placa",
+      "electrical": {
+        "recommended": {
+          "sourceCurrent": {
+            "value": "20 mA",
+            "vcc": "3.3 V",
+            "where": "Table 5-3, p. 52, IOH typ (VDD_SDIO domain) + note 3. GPIO8 = SD_DATA_1 (pin 33), VDD_SDIO per IO_MUX table p. 69 (condition: VOH >= 2.64 V)"
+          }
+        },
+        "voh": {
+          "value": "2.64 V",
+          "at": "-20 mA",
+          "vcc": "3.3 V",
+          "where": "Table 5-3, p. 52, IOH row: 20 mA typ with VOH >= 2.64 V for the VDD_SDIO domain, drive strength at maximum"
+        }
+      }
     },
     {
       "name": "GPIO9",
@@ -113,7 +314,22 @@
         "in",
         "out"
       ],
-      "reserved": "conectado al flash SPI del módulo; usarlo cuelga la placa"
+      "reserved": "conectado al flash SPI del módulo; usarlo cuelga la placa",
+      "electrical": {
+        "recommended": {
+          "sourceCurrent": {
+            "value": "20 mA",
+            "vcc": "3.3 V",
+            "where": "Table 5-3, p. 52, IOH typ (VDD_SDIO domain) + note 3. GPIO9 = SD_DATA_2 (pin 28), VDD_SDIO per IO_MUX table p. 69 (condition: VOH >= 2.64 V)"
+          }
+        },
+        "voh": {
+          "value": "2.64 V",
+          "at": "-20 mA",
+          "vcc": "3.3 V",
+          "where": "Table 5-3, p. 52, IOH row: 20 mA typ with VOH >= 2.64 V for the VDD_SDIO domain, drive strength at maximum"
+        }
+      }
     },
     {
       "name": "GPIO10",
@@ -122,7 +338,22 @@
         "in",
         "out"
       ],
-      "reserved": "conectado al flash SPI del módulo; usarlo cuelga la placa"
+      "reserved": "conectado al flash SPI del módulo; usarlo cuelga la placa",
+      "electrical": {
+        "recommended": {
+          "sourceCurrent": {
+            "value": "20 mA",
+            "vcc": "3.3 V",
+            "where": "Table 5-3, p. 52, IOH typ (VDD_SDIO domain) + note 3. GPIO10 = SD_DATA_3 (pin 29), VDD_SDIO per IO_MUX table p. 69 (condition: VOH >= 2.64 V)"
+          }
+        },
+        "voh": {
+          "value": "2.64 V",
+          "at": "-20 mA",
+          "vcc": "3.3 V",
+          "where": "Table 5-3, p. 52, IOH row: 20 mA typ with VOH >= 2.64 V for the VDD_SDIO domain, drive strength at maximum"
+        }
+      }
     },
     {
       "name": "GPIO11",
@@ -131,7 +362,22 @@
         "in",
         "out"
       ],
-      "reserved": "conectado al flash SPI del módulo; usarlo cuelga la placa"
+      "reserved": "conectado al flash SPI del módulo; usarlo cuelga la placa",
+      "electrical": {
+        "recommended": {
+          "sourceCurrent": {
+            "value": "20 mA",
+            "vcc": "3.3 V",
+            "where": "Table 5-3, p. 52, IOH typ (VDD_SDIO domain) + note 3. GPIO11 = SD_CMD (pin 30), VDD_SDIO per IO_MUX table p. 69 (condition: VOH >= 2.64 V)"
+          }
+        },
+        "voh": {
+          "value": "2.64 V",
+          "at": "-20 mA",
+          "vcc": "3.3 V",
+          "where": "Table 5-3, p. 52, IOH row: 20 mA typ with VOH >= 2.64 V for the VDD_SDIO domain, drive strength at maximum"
+        }
+      }
     },
     {
       "name": "GPIO12",
@@ -195,7 +441,22 @@
         "pulldown",
         "pwm"
       ],
-      "note": "en módulos WROVER lo usa la PSRAM"
+      "note": "en módulos WROVER lo usa la PSRAM",
+      "electrical": {
+        "recommended": {
+          "sourceCurrent": {
+            "value": "20 mA",
+            "vcc": "3.3 V",
+            "where": "Table 5-3, p. 52, IOH typ (VDD_SDIO domain) + note 3. GPIO16 = chip pin 25, VDD_SDIO per IO_MUX table p. 69 (condition: VOH >= 2.64 V)"
+          }
+        },
+        "voh": {
+          "value": "2.64 V",
+          "at": "-20 mA",
+          "vcc": "3.3 V",
+          "where": "Table 5-3, p. 52, IOH row: 20 mA typ with VOH >= 2.64 V for the VDD_SDIO domain, drive strength at maximum"
+        }
+      }
     },
     {
       "name": "GPIO17",
@@ -207,7 +468,22 @@
         "pulldown",
         "pwm"
       ],
-      "note": "en módulos WROVER lo usa la PSRAM"
+      "note": "en módulos WROVER lo usa la PSRAM",
+      "electrical": {
+        "recommended": {
+          "sourceCurrent": {
+            "value": "20 mA",
+            "vcc": "3.3 V",
+            "where": "Table 5-3, p. 52, IOH typ (VDD_SDIO domain) + note 3. GPIO17 = chip pin 27, VDD_SDIO per IO_MUX table p. 69 (condition: VOH >= 2.64 V)"
+          }
+        },
+        "voh": {
+          "value": "2.64 V",
+          "at": "-20 mA",
+          "vcc": "3.3 V",
+          "where": "Table 5-3, p. 52, IOH row: 20 mA typ with VOH >= 2.64 V for the VDD_SDIO domain, drive strength at maximum"
+        }
+      }
     },
     {
       "name": "GPIO18",

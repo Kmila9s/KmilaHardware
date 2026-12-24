@@ -1,7 +1,9 @@
 # Cableado seguro
 
 Lo que una ESP32 DevKit puede mover sin dañarse, y cómo cablear lo que pide más. Valores de la hoja de datos de la
-ESP32 (3,3 V; el máximo absoluto por pin es 40 mA, y el recomendable es mucho menos).
+ESP32 (3,3 V): la tabla 5-3 da unos 40 mA **típicos** de fuente por pin (20 mA en los pines de VDD_SDIO: GPIO6–11, 16
+y 17) y 28 mA de sumidero, que bajan cuantos más pines del mismo dominio dan corriente; no imprime un máximo absoluto
+por pin. Cada número, con su tabla y su hoja, está en `boards/esp32-devkitc.json` (`electrical`, HW-E9).
 
 ## LEDs y botones (M-Puente, E1)
 - **LED en una salida:** resistencia en serie de 330 Ω a 1 kΩ (unos 2–4 mA con un LED rojo). Nunca un LED directo

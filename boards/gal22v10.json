@@ -1,0 +1,285 @@
+{
+  "$schema": "./schema.json",
+  "id": "gal22v10",
+  "name": "Lattice GAL22V10 (DIP-24)",
+  "mcu": "GAL22V10D",
+  "voltage": 5.0,
+  "verified": false,
+  "verifiedNote": "Solo catálogo (HW-E9): sin firmware de puente; sus pines y datos eléctricos son para el simulador de circuitos. Los nombres P1…Pn son los pines del encapsulado DIP; VCC y GND están en power.",
+  "sources": [
+    {
+      "id": "gal22v10-ds",
+      "publisher": "Lattice Semiconductor",
+      "title": "GAL22V10 High Performance E2CMOS PLD Generic Array Logic data sheet (GAL22V10D), with 'All Devices Discontinued' cover",
+      "document": "22v10_12 (December 2006 pages), discontinuation cover September 2010",
+      "url": "https://www.latticesemi.com/-/media/LatticeSemi/Documents/DataSheets/GAL/GAL22V10DataSheet.ashx (retrieved via https://web.archive.org/web/20240727030543/https://www.latticesemi.com/-/media/LatticeSemi/Documents/DataSheets/GAL/GAL22V10DataSheet.ashx)"
+    }
+  ],
+  "power": [
+    {
+      "name": "VCC",
+      "role": "in",
+      "voltage": {
+        "value": "5 V",
+        "where": "Recommended Operating Conditions, printed p. 7: commercial supply voltage VCC +4.75 to +5.25 V (nominal 5 V; typical values at Vcc = 5 V, DC table note 3)"
+      },
+      "minVoltage": {
+        "value": "4.75 V",
+        "where": "Recommended Operating Conditions, printed p. 7: commercial VCC +4.75 V"
+      },
+      "maxVoltage": {
+        "value": "5.25 V",
+        "where": "Recommended Operating Conditions, printed p. 7: commercial VCC +5.25 V"
+      },
+      "maxCurrent": {
+        "value": "140 mA",
+        "where": "DC Electrical Characteristics, printed p. 7: commercial ICC operating power supply current, VIL = 0.5 V, VIH = 3.0 V, ftoggle = 15 MHz, outputs open: L-4/-5/-7 max 140 mA (L-10 130 mA, L-15/-25 90 mA, Q-10/-15/-25 55 mA); worst commercial grade used"
+      },
+      "note": "pin 24 (DIP, Pin Configuration figure, printed p. 1). Absolute maximum supply voltage VCC -0.5 V to +7 V (Absolute Maximum Ratings, printed p. 7)."
+    },
+    {
+      "name": "GND",
+      "role": "ground",
+      "note": "pin 12 (DIP, Pin Configuration figure, printed p. 1)"
+    }
+  ],
+  "electrical": {
+    "source": "gal22v10-ds",
+    "supply": {
+      "value": "5 V",
+      "where": "Recommended Operating Conditions, printed p. 7: commercial VCC 4.75-5.25 V"
+    },
+    "io": {
+      "vih": {
+        "value": "2.0 V",
+        "where": "DC Electrical Characteristics, printed p. 7: VIH min 2.0 V (max Vcc + 1)"
+      },
+      "vil": {
+        "value": "0.8 V",
+        "where": "DC Electrical Characteristics, printed p. 7: VIL max 0.8 V (min Vss - 0.5)"
+      },
+      "voh": {
+        "value": "2.4 V",
+        "at": "-3.2 mA",
+        "vcc": "4.75 V",
+        "where": "DC Electrical Characteristics, printed p. 7: VOH min 2.4 V at IOH = MAX (IOH max -3.2 mA), over recommended operating conditions"
+      },
+      "vol": {
+        "value": "0.4 V",
+        "at": "16 mA",
+        "vcc": "4.75 V",
+        "where": "DC Electrical Characteristics, printed p. 7: VOL max 0.4 V at IOL = MAX (16 mA), over recommended operating conditions"
+      },
+      "leakage": {
+        "value": "10 µA",
+        "where": "DC Electrical Characteristics, printed p. 7: IIH input or I/O high leakage max 10 µA (3.5 V ≤ VIN ≤ VCC); IIL is dominated by the pull-up, see pullUp/notes"
+      },
+      "absolute": {
+        "maxPinVoltage": {
+          "value": "6.0 V",
+          "where": "Absolute Maximum Ratings, printed p. 7: input voltage applied and off-state output voltage applied -2.5 to VCC + 1.0 V, with VCC = 5.0 V"
+        },
+        "minPinVoltage": {
+          "value": "-2.5 V",
+          "where": "Absolute Maximum Ratings, printed p. 7: input voltage applied -2.5 to VCC + 1.0 V"
+        }
+      },
+      "recommended": {
+        "maxPinVoltage": {
+          "value": "6.0 V",
+          "where": "DC Electrical Characteristics, printed p. 7: VIH max Vcc + 1 with Vcc = 5.0 V"
+        },
+        "minPinVoltage": {
+          "value": "-0.5 V",
+          "where": "DC Electrical Characteristics, printed p. 7: VIL min Vss - 0.5 V"
+        },
+        "sourceCurrent": {
+          "value": "3.2 mA",
+          "where": "DC Electrical Characteristics, printed p. 7: IOH high level output current max -3.2 mA"
+        },
+        "sinkCurrent": {
+          "value": "16 mA",
+          "where": "DC Electrical Characteristics, printed p. 7: IOL low level output current max 16 mA"
+        }
+      }
+    },
+    "note": "DIP-24 pinout (Pin Configuration, DIP top view, printed p. 1): pin 1 = I/CLK (dedicated input / clock); pins 2-11 = I (dedicated inputs); pin 13 = I (dedicated input); pins 14-23 = I/O/Q (10 output logic macrocells, bidirectional); pin 12 = GND; pin 24 = Vcc. Pull-ups (Input Buffers section, printed p. 13; DC table note 1, printed p. 7): all input and I/O pins have built-in active pull-ups, so floating inputs float to a TTL high; the DC table gives IIL (input or I/O low leakage, 0 V ≤ VIN ≤ VIL max) max -100 µA, stated to be due to the internal pull-up; the 'Typical Input Current' curve shows about -60 µA at 0 V. Lattice recommends tying unused inputs and tri-stated I/O to an adjacent active input, VCC or GND. pullUp is omitted on purpose: no resistance value is printed (only the IIL current). Output short-circuit current IOS -30 to -130 mA at VCC = 5 V, VOUT = 0.5 V, TA = 25 °C, one output at a time for max 1 s, characterized not 100% tested (DC table note 2, printed p. 7). Outputs use n-channel pull-ups (Latch-Up Protection, printed p. 13). Industrial VCC is 4.50-5.50 V (not used here). Omitted on purpose: absolute per-pin source/sink current and totalCurrent (not printed); fiveVoltTolerant (not stated; 5 V device, VIH max Vcc + 1); banks (single VCC). The 'vcc' of voh/vol is VCC min 4.75 V because the DC table is 'over recommended operating conditions' (worst case); the document does not print a specific VCC for those rows. Source: Lattice data sheet as served by latticesemi.com (discontinued product, September 2010 cover notice 'All Devices Discontinued!' before the original pages); retrieved through the Internet Archive capture of that same latticesemi.com URL because the live site now returns an HTML page. 'printed p.' = page number printed on the original datasheet pages; the PDF adds 2 cover pages (PDF page = printed + 2)."
+  },
+  "pins": [
+    {
+      "name": "P1",
+      "number": 1,
+      "caps": [
+        "in"
+      ],
+      "note": "entrada o reloj de los registros (CLK)"
+    },
+    {
+      "name": "P2",
+      "number": 2,
+      "caps": [
+        "in"
+      ]
+    },
+    {
+      "name": "P3",
+      "number": 3,
+      "caps": [
+        "in"
+      ]
+    },
+    {
+      "name": "P4",
+      "number": 4,
+      "caps": [
+        "in"
+      ]
+    },
+    {
+      "name": "P5",
+      "number": 5,
+      "caps": [
+        "in"
+      ]
+    },
+    {
+      "name": "P6",
+      "number": 6,
+      "caps": [
+        "in"
+      ]
+    },
+    {
+      "name": "P7",
+      "number": 7,
+      "caps": [
+        "in"
+      ]
+    },
+    {
+      "name": "P8",
+      "number": 8,
+      "caps": [
+        "in"
+      ]
+    },
+    {
+      "name": "P9",
+      "number": 9,
+      "caps": [
+        "in"
+      ]
+    },
+    {
+      "name": "P10",
+      "number": 10,
+      "caps": [
+        "in"
+      ]
+    },
+    {
+      "name": "P11",
+      "number": 11,
+      "caps": [
+        "in"
+      ]
+    },
+    {
+      "name": "P13",
+      "number": 13,
+      "caps": [
+        "in"
+      ]
+    },
+    {
+      "name": "P14",
+      "number": 14,
+      "caps": [
+        "in",
+        "out"
+      ],
+      "note": "E/S de macrocelda"
+    },
+    {
+      "name": "P15",
+      "number": 15,
+      "caps": [
+        "in",
+        "out"
+      ],
+      "note": "E/S de macrocelda"
+    },
+    {
+      "name": "P16",
+      "number": 16,
+      "caps": [
+        "in",
+        "out"
+      ],
+      "note": "E/S de macrocelda"
+    },
+    {
+      "name": "P17",
+      "number": 17,
+      "caps": [
+        "in",
+        "out"
+      ],
+      "note": "E/S de macrocelda"
+    },
+    {
+      "name": "P18",
+      "number": 18,
+      "caps": [
+        "in",
+        "out"
+      ],
+      "note": "E/S de macrocelda"
+    },
+    {
+      "name": "P19",
+      "number": 19,
+      "caps": [
+        "in",
+        "out"
+      ],
+      "note": "E/S de macrocelda"
+    },
+    {
+      "name": "P20",
+      "number": 20,
+      "caps": [
+        "in",
+        "out"
+      ],
+      "note": "E/S de macrocelda"
+    },
+    {
+      "name": "P21",
+      "number": 21,
+      "caps": [
+        "in",
+        "out"
+      ],
+      "note": "E/S de macrocelda"
+    },
+    {
+      "name": "P22",
+      "number": 22,
+      "caps": [
+        "in",
+        "out"
+      ],
+      "note": "E/S de macrocelda"
+    },
+    {
+      "name": "P23",
+      "number": 23,
+      "caps": [
+        "in",
+        "out"
+      ],
+      "note": "E/S de macrocelda"
+    }
+  ]
+}

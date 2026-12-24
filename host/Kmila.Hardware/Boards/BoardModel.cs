@@ -26,6 +26,8 @@ public sealed record BoardPin
     public string? Reserved { get; init; }
     /// <summary>A caution that does not forbid the pin (a boot strapping pin, a pin with an on-board part).</summary>
     public string? Note { get; init; }
+    /// <summary>What this pin changes from the board's <see cref="BoardElectrical.Io"/>; null when nothing.</summary>
+    public PinElectrical? Electrical { get; init; }
 
     public bool Can(PinCapability cap) => Reserved is null && Caps.Contains(cap);
 }
@@ -53,6 +55,40 @@ public sealed record BoardModel
     public string? VerifiedNote { get; init; }
     public required IReadOnlyList<BoardPin> Pins { get; init; }
     public IReadOnlyList<OnboardPart> Onboard { get; init; } = [];
+    /// <summary>Its bridge firmware; null for a board that is in the catalog only (its pins and electrical data).</summary>
+    public BoardFirmware? Firmware { get; init; }
+    /// <summary>The documents its numbers come from.</summary>
+    public IReadOnlyList<BoardSource> Sources { get; init; } = [];
+    /// <summary>The power pins of its header (3V3, 5V, VIN, GND, VCC).</summary>
+    public IReadOnlyList<PowerPin> Power { get; init; } = [];
+    /// <summary>Its electrical data; null when the file has none.</summary>
+    public BoardElectrical? Electrical { get; init; }
+
+    /// <summary>True when Kmila has a bridge firmware for it, so it can connect to the board and drive its pins.</summary>
+    public bool HasBridge => Firmware?.Platformio is not null;
+
+    /// <summary>Why Kmila cannot connect to this board, or null when it can (<see cref="HasBridge"/>).</summary>
+    public string? WhyNoBridge => HasBridge ? null :
+        $"'{Id}' ({Name}) is in the catalog for its pins and electrical data; it has no bridge firmware, so Kmila cannot " +
+        "connect to it or drive its pins: map the design to a board with one (kmila-board boards says which have one)";
+
+    /// <summary>
+    /// The electrical data of the pin named <paramref name="pinName"/>: the board's, with what the pin changes; null when
+    /// the file has no electrical data. The one rule of inheritance (<see cref="PinElectrical.Over"/>).
+    /// </summary>
+    public PinElectrical? ElectricalOf(string pinName)
+    {
+        var pin = PinNamed(pinName) ?? throw new KeyNotFoundException(
+            $"board '{Id}' has no pin '{pinName}'; its pins: {string.Join(", ", Pins.Select(p => p.Name))}.");
+        return Electrical?.Io.Over(pin.Electrical);
+    }
+
+    /// <summary>The document <paramref name="origin"/> comes from (its own source, else the file's), or null when derived or not listed.</summary>
+    public BoardSource? SourceOf(IBoardOrigin origin) =>
+        origin.Derived is not null ? null : Sources.FirstOrDefault(s => s.Id == SourceIdOf(origin, Electrical));
+
+    // The one rule of the origin: a value's own source, else the file's (KmilaCircuits' docs/CATALOG.md).
+    internal static string? SourceIdOf(IBoardOrigin origin, BoardElectrical? electrical) => origin.Source ?? electrical?.Source;
 
     /// <summary>
     /// The pin named <paramref name="name"/> (case-insensitive), or the pin of the on-board part of that name (LED,
@@ -99,7 +135,7 @@ public sealed record BoardModel
         return board;
     }
 
-    /// <summary>Internal consistency of the board file: unique names and numbers, parts on existing pins.</summary>
+    /// <summary>Internal consistency of the board file: unique names and numbers, parts on existing pins, and every electrical number with its unit and origin.</summary>
     public IReadOnlyList<string> Check()
     {
         var problems = new List<string>();
@@ -113,6 +149,14 @@ public sealed record BoardModel
             problems.Add($"on-board {part.Kind} '{part.Name}' is on pin '{part.Pin}', which the board does not list");
         foreach (var part in Onboard.Where(part => PinNamed(part.Name) is not null))
             problems.Add($"on-board {part.Kind} '{part.Name}' has the name of a pin; a map could not tell them apart");
+        foreach (var g in Power.GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1))
+            problems.Add($"power pin '{g.Key}' appears {g.Count()} times");
+        foreach (var p in Power.Where(p => PinNamed(p.Name) is not null))
+            problems.Add($"power pin '{p.Name}' has the name of a signal pin; a map could not tell them apart");
+        foreach (var bank in Electrical?.Banks ?? [])
+            foreach (var pin in bank.Pins.Where(p => PinNamed(p) is null))
+                problems.Add($"electrical.banks[{bank.Name}] lists pin '{pin}', which the board does not list");
+        problems.AddRange(BoardElectricalCheck.Problems(this));
         return problems;
     }
 }

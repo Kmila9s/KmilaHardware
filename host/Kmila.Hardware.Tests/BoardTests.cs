@@ -22,7 +22,8 @@ public class BoardTests
     public void Catalog_loads_every_board()
     {
         var ids = Catalog.All.Select(b => b.Id).Order(StringComparer.Ordinal).ToList();
-        string[] expected = ["esp32-devkitc", "mega2560", "nano", "pico2", "uno-r3"];
+        // HW-E9 adds the catalog-only files (Pi Zero and three GALs), approved by the user on 2026-12-23.
+        string[] expected = ["atf22v10c", "esp32-devkitc", "gal16v8", "gal22v10", "mega2560", "nano", "pico2", "pizero", "uno-r3"];
         Assert.True(ids.SequenceEqual(expected), $"catalog ids: {string.Join(", ", ids)}; expected {string.Join(", ", expected)}.");
     }
 
