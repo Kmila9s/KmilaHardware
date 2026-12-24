@@ -65,7 +65,13 @@ public class BridgeTests
         var seen = board.HistorySnapshot();
         Assert.True(seen.Any(h => h.Pin == 4 && h.High), "q[1] (GPIO4) never went high while the counter ran; history: " + Describe(seen));
 
+        // The running counter shows 0 each 16 counts, so a 0 on the LEDs says nothing until the bridge has the press:
+        // wait for that first (pipeline 1974 took a wrap through 0 for the reset and then saw 13). Subscribed after the
+        // runner, which subscribed before driving any pin: handlers run in order, so rst is written when this one fires.
+        var pressReceived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.Input += e => { if (e.Pin == 0 && !e.High) pressReceived.TrySetResult(); };
         await board.PressAsync(0, false); // BOOT pressed: active low → rst = '1'
+        await WaitUntil(() => pressReceived.Task.IsCompleted, run, "the bridge to receive the BOOT press (GPIO0 low)");
         await WaitUntil(() => Count(board, q) == 0, run, "the LEDs to show 0 with reset held");
         await Task.Delay(100);
         Assert.True(Count(board, q) == 0, $"with reset held the counter should stay at 0; LEDs show {Count(board, q)}.");
