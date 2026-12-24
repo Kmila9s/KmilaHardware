@@ -78,14 +78,17 @@ public sealed record BoardModel
     /// </summary>
     public PinElectrical? ElectricalOf(string pinName)
     {
-        var pin = Pin(pinName) ?? throw new KeyNotFoundException(
+        var pin = PinNamed(pinName) ?? throw new KeyNotFoundException(
             $"board '{Id}' has no pin '{pinName}'; its pins: {string.Join(", ", Pins.Select(p => p.Name))}.");
         return Electrical?.Io.Over(pin.Electrical);
     }
 
-    /// <summary>The document <paramref name="value"/> comes from (its own source, else the file's), or null when derived.</summary>
-    public BoardSource? SourceOf(BoardValue value) =>
-        value.Derived is not null ? null : Sources.FirstOrDefault(s => s.Id == (value.Source ?? Electrical?.Source));
+    /// <summary>The document <paramref name="origin"/> comes from (its own source, else the file's), or null when derived or not listed.</summary>
+    public BoardSource? SourceOf(IBoardOrigin origin) =>
+        origin.Derived is not null ? null : Sources.FirstOrDefault(s => s.Id == SourceIdOf(origin, Electrical));
+
+    // The one rule of the origin: a value's own source, else the file's (KmilaCircuits' docs/CATALOG.md).
+    internal static string? SourceIdOf(IBoardOrigin origin, BoardElectrical? electrical) => origin.Source ?? electrical?.Source;
 
     /// <summary>
     /// The pin named <paramref name="name"/> (case-insensitive), or the pin of the on-board part of that name (LED,
@@ -146,6 +149,13 @@ public sealed record BoardModel
             problems.Add($"on-board {part.Kind} '{part.Name}' is on pin '{part.Pin}', which the board does not list");
         foreach (var part in Onboard.Where(part => PinNamed(part.Name) is not null))
             problems.Add($"on-board {part.Kind} '{part.Name}' has the name of a pin; a map could not tell them apart");
+        foreach (var g in Power.GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1))
+            problems.Add($"power pin '{g.Key}' appears {g.Count()} times");
+        foreach (var p in Power.Where(p => PinNamed(p.Name) is not null))
+            problems.Add($"power pin '{p.Name}' has the name of a signal pin; a map could not tell them apart");
+        foreach (var bank in Electrical?.Banks ?? [])
+            foreach (var pin in bank.Pins.Where(p => PinNamed(p) is null))
+                problems.Add($"electrical.banks[{bank.Name}] lists pin '{pin}', which the board does not list");
         problems.AddRange(BoardElectricalCheck.Problems(this));
         return problems;
     }

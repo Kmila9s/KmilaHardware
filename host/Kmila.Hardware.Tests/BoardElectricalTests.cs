@@ -60,7 +60,7 @@ public class BoardElectricalTests
              "electrical": {"source": "ds", "supply": {"value": "3.3 V", "where": "T0"}, "io": { {{{io}}} }},
              "pins": [{"name": "IO1", "number": 1, "caps": ["in", "out"]}]}
             """);
-        var ex = Assert.Throws<InvalidDataException>(() => BoardModel.Load(path));
+        var ex = Assert.Throws<InvalidDataException>(() => LoadAndDelete(path));
         Assert.True(ex.Message.StartsWith(path, StringComparison.Ordinal) && ex.Message.Contains(expected, StringComparison.Ordinal),
             $"the error should name the file and say «{expected}»; it says: {ex.Message}");
     }
@@ -74,7 +74,7 @@ public class BoardElectricalTests
              "electrical": {"source": "ds", "banks": [{"name": "B0", "pins": ["IO1", "IO9"]}]},
              "pins": [{"name": "IO1", "number": 1, "caps": ["in"]}]}
             """);
-        var ex = Assert.Throws<InvalidDataException>(() => BoardModel.Load(path));
+        var ex = Assert.Throws<InvalidDataException>(() => LoadAndDelete(path));
         foreach (var expected in new[] { "electrical.banks[B0] lists pin 'IO9', which the board does not list", "power pin 'IO1' has the name of a signal pin" })
             Assert.True(ex.Message.Contains(expected, StringComparison.Ordinal), $"the error should say «{expected}»; it says: {ex.Message}");
     }
@@ -90,6 +90,18 @@ public class BoardElectricalTests
         var ex = Assert.Throws<BridgeException>(() => BridgeRunner.EnsureUsable(design, gal, map));
         Assert.True(ex.Message.Contains("'gal22v10'", StringComparison.Ordinal) && ex.Message.Contains("no bridge firmware", StringComparison.Ordinal),
             $"the bridge should refuse the GAL and say it has no bridge firmware: {ex.Message}");
+    }
+
+    private static BoardModel LoadAndDelete(string path)
+    {
+        try
+        {
+            return BoardModel.Load(path);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     private static string Write(string json)

@@ -232,7 +232,8 @@ public sealed record PinMap
 
     /// <summary>
     /// Every reason this map cannot drive <paramref name="board"/> with <paramref name="ports"/>, one line each, naming
-    /// the map file, the binding, the port, the pin and why (rule 25). Empty when the map is usable.
+    /// the map file, the binding, the port, the pin and why (rule 25); a board with no bridge firmware is one of them
+    /// (<see cref="BoardModel.WhyNoBridge"/>). Empty when the map is usable.
     /// </summary>
     public IReadOnlyList<string> Validate(BoardModel board, IReadOnlyList<DesignPort> ports, IReadOnlyList<DesignBlock>? blocks = null) =>
         new PinMapValidator(this, board, ports, blocks ?? []).Problems();

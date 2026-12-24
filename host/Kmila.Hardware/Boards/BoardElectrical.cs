@@ -42,8 +42,19 @@ public readonly record struct BoardQuantity(double Si, string Unit)
 /// prints it, <c>{"value", "derived"}</c> with the method. The origin rule is KmilaCircuits' (docs/CATALOG.md): a
 /// value's own <c>source</c> replaces the file's; its <c>where</c> says the table, section or page.
 /// </summary>
+/// <summary>Where a number or a yes-or-no of a board file comes from (<see cref="BoardModel.SourceOf"/>).</summary>
+public interface IBoardOrigin
+{
+    /// <summary>The id of its document, when not the file's (<see cref="BoardElectrical.Source"/>).</summary>
+    string? Source { get; }
+    /// <summary>Its table, section or page in the document.</summary>
+    string? Where { get; }
+    /// <summary>How it was computed, when no document prints it.</summary>
+    string? Derived { get; }
+}
+
 [JsonConverter(typeof(BoardValueConverter))]
-public sealed record BoardValue
+public sealed record BoardValue : IBoardOrigin
 {
     /// <summary>The value as printed, with its unit; null for a range.</summary>
     public string? Text { get; init; }
@@ -61,22 +72,27 @@ public sealed record BoardValue
     /// <summary>How it was computed, when no document prints it.</summary>
     public string? Derived { get; init; }
 
-    /// <summary>The value (<see cref="Text"/>), or for a range its typical, else its maximum, else its minimum.</summary>
-    public BoardQuantity? Value => BoardQuantity.Parse(Text ?? Typ ?? Max ?? Min);
+    /// <summary>The text <see cref="Value"/> reads: <see cref="Text"/>, or for a range its typical, else its maximum, else its minimum.</summary>
+    public string? Shown => Text ?? Typ ?? Max ?? Min;
+    /// <summary>The value (<see cref="Shown"/>).</summary>
+    public BoardQuantity? Value => BoardQuantity.Parse(Shown);
     public BoardQuantity? MinValue => BoardQuantity.Parse(Min);
     public BoardQuantity? MaxValue => BoardQuantity.Parse(Max);
 
-    /// <summary>The value's texts with their role, as the checks name them.</summary>
-    internal IEnumerable<(string Role, string Text)> Texts()
-    {
-        foreach (var (role, text) in new[] { ("value", Text), ("min", Min), ("typ", Typ), ("max", Max) })
-            if (text is not null)
-                yield return (role, text);
-    }
+    /// <summary>The keys of the object form, in the order they are written; the first four are numbers.</summary>
+    internal static readonly string[] Keys = ["value", "min", "typ", "max", "at", "vcc", "source", "where", "derived"];
+
+    /// <summary>Every key of the object form with its text (null when absent), in the order of <see cref="Keys"/>.</summary>
+    internal IEnumerable<(string Key, string? Text)> Fields() =>
+        Keys.Zip(new[] { Text, Min, Typ, Max, At, Vcc, Source, Where, Derived });
+
+    /// <summary>The value's numbers with their key, as the checks name them.</summary>
+    internal IEnumerable<(string Role, string Text)> Texts() =>
+        Fields().Take(4).Where(f => f.Text is not null).Select(f => (f.Key, f.Text!));
 }
 
 /// <summary>A yes or no of a board file with where it comes from (<c>fiveVoltTolerant</c>).</summary>
-public sealed record BoardFlag
+public sealed record BoardFlag : IBoardOrigin
 {
     public required bool Value { get; init; }
     public string? Source { get; init; }
@@ -226,9 +242,8 @@ internal sealed class BoardValueConverter : JsonConverter<BoardValue>
                 throw new JsonException($"\"{name}\" of a value must be a text (a number goes with its unit: \"40 mA\"); found {reader.TokenType}.");
             fields[name] = reader.GetString()!;
         }
-        string[] known = ["value", "min", "typ", "max", "at", "vcc", "source", "where", "derived"];
-        if (fields.Keys.FirstOrDefault(k => !known.Contains(k, StringComparer.OrdinalIgnoreCase)) is { } unknown)
-            throw new JsonException($"a value has no \"{unknown}\"; it takes {string.Join(", ", known)}.");
+        if (fields.Keys.FirstOrDefault(k => !BoardValue.Keys.Contains(k, StringComparer.OrdinalIgnoreCase)) is { } unknown)
+            throw new JsonException($"a value has no \"{unknown}\"; it takes {string.Join(", ", BoardValue.Keys)}.");
         string? F(string k) => fields.GetValueOrDefault(k);
         return new BoardValue
         {
@@ -240,13 +255,9 @@ internal sealed class BoardValueConverter : JsonConverter<BoardValue>
     public override void Write(Utf8JsonWriter writer, BoardValue value, JsonSerializerOptions options)
     {
         writer.WriteStartObject();
-        foreach (var (name, text) in new[]
-                 {
-                     ("value", value.Text), ("min", value.Min), ("typ", value.Typ), ("max", value.Max), ("at", value.At),
-                     ("vcc", value.Vcc), ("source", value.Source), ("where", value.Where), ("derived", value.Derived),
-                 })
+        foreach (var (key, text) in value.Fields())
             if (text is not null)
-                writer.WriteString(name, text);
+                writer.WriteString(key, text);
         writer.WriteEndObject();
     }
 }
@@ -266,32 +277,30 @@ internal static class BoardElectricalCheck
             yield return $"electrical.source is '{file}', which is not among the file's sources ({Known(sources)})";
 
         foreach (var (path, value, unit) in Values(board))
-            foreach (var problem in ValueProblems(path, value, unit, e?.Source, sources))
+            foreach (var problem in ValueProblems(path, value, unit, board))
                 yield return problem;
         foreach (var (path, flag) in Flags(board))
-            foreach (var problem in OriginProblems(path, flag.Source, flag.Where, flag.Derived, e?.Source, sources))
+            foreach (var problem in OriginProblems(path, flag, board))
                 yield return problem;
 
-        if (e is not null)
-        {
-            foreach (var problem in LevelProblems("electrical.io", e.Io, e.Supply))
+        // A pin's own levels are checked with the board's they inherit (ElectricalOf).
+        foreach (var (path, io, isPin) in Sections(board))
+            foreach (var problem in LevelProblems(path, isPin ? (e?.Io ?? new()).Over(io) : io, e?.Supply))
                 yield return problem;
-            foreach (var bank in e.Banks)
-                foreach (var pin in bank.Pins.Where(p => board.Pin(p) is null))
-                    yield return $"electrical.banks[{bank.Name}] lists pin '{pin}', which the board does not list";
-        }
+    }
+
+    /// <summary>The board's <c>electrical.io</c> and each pin's own electrical data, with their path.</summary>
+    private static IEnumerable<(string Path, PinElectrical Io, bool IsPin)> Sections(BoardModel board)
+    {
+        if (board.Electrical is { } e)
+            yield return ("electrical.io", e.Io, false);
         foreach (var pin in board.Pins.Where(p => p.Electrical is not null))
-            foreach (var problem in LevelProblems($"pins[{pin.Name}].electrical", (e?.Io ?? new()).Over(pin.Electrical), e?.Supply))
-                yield return problem;
-        foreach (var g in board.Power.GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1))
-            yield return $"power pin '{g.Key}' appears {g.Count()} times";
-        foreach (var p in board.Power.Where(p => board.Pin(p.Name) is not null))
-            yield return $"power pin '{p.Name}' has the name of a signal pin; a map could not tell them apart";
+            yield return ($"pins[{pin.Name}].electrical", pin.Electrical!, true);
     }
 
     private static string Known(IReadOnlyCollection<string> sources) => sources.Count == 0 ? "the file has none" : string.Join(", ", sources);
 
-    private static IEnumerable<string> ValueProblems(string path, BoardValue v, string unit, string? fileSource, List<string> sources)
+    private static IEnumerable<string> ValueProblems(string path, BoardValue v, string unit, BoardModel board)
     {
         var texts = v.Texts().ToList();
         if (texts.Count == 0)
@@ -306,22 +315,21 @@ internal static class BoardElectricalCheck
             yield return $"{path}.at is \"{v.At}\"; expected the test current in A (\"-20 mA\")";
         if (v.Vcc is not null && BoardQuantity.Parse(v.Vcc) is not { Unit: Volt })
             yield return $"{path}.vcc is \"{v.Vcc}\"; expected the supply of the measurement in V (\"3.3 V\")";
-        foreach (var problem in OriginProblems(path, v.Source, v.Where, v.Derived, fileSource, sources))
+        foreach (var problem in OriginProblems(path, v, board))
             yield return problem;
     }
 
-    private static IEnumerable<string> OriginProblems(string path, string? source, string? where, string? derived, string? fileSource,
-        List<string> sources)
+    private static IEnumerable<string> OriginProblems(string path, IBoardOrigin o, BoardModel board)
     {
-        if (derived is not null)
+        if (o.Derived is not null)
             yield break;
-        if (where is null)
+        if (o.Where is null)
             yield return $"{path} does not say where it comes from: give \"where\" (the table, section or page of its document), " +
                          "or \"derived\" with the method when no document prints it";
-        if ((source ?? fileSource) is not { } id)
+        if (BoardModel.SourceIdOf(o, board.Electrical) is not { } id)
             yield return $"{path} has no document: give its \"source\", or electrical.source for the whole file";
-        else if (!sources.Contains(id, StringComparer.Ordinal))
-            yield return $"{path} cites source '{id}', which is not among the file's sources ({Known(sources)})";
+        else if (board.SourceOf(o) is null)
+            yield return $"{path} cites source '{id}', which is not among the file's sources ({Known(board.Sources.Select(x => x.Id).ToList())})";
     }
 
     private static IEnumerable<string> LevelProblems(string path, PinElectrical io, BoardValue? supply)
@@ -329,12 +337,12 @@ internal static class BoardElectricalCheck
         static double? Si(BoardValue? v, string unit) => v?.Value is { } q && q.Unit == unit ? q.Si : null;
         double? vdd = Si(supply, Volt), vih = Si(io.Vih, Volt), vil = Si(io.Vil, Volt), voh = Si(io.Voh, Volt), vol = Si(io.Vol, Volt);
         if (vil is { } l && vih is { } h && l >= h)
-            yield return $"{path}: vil {io.Vil!.Text} is not below vih {io.Vih!.Text}";
+            yield return $"{path}: vil {io.Vil!.Shown} is not below vih {io.Vih!.Shown}";
         if (vol is { } ol && voh is { } oh && ol >= oh)
-            yield return $"{path}: vol {io.Vol!.Text} is not below voh {io.Voh!.Text}";
-        foreach (var (name, level) in new[] { ("vih", io.Vih), ("voh", io.Voh) })
-            if (Si(level, Volt) is { } x && vdd is { } s && x > s)
-                yield return $"{path}: {name} {level!.Text} is above the supply {supply!.Text}";
+            yield return $"{path}: vol {io.Vol!.Shown} is not below voh {io.Voh!.Shown}";
+        foreach (var (name, level, x) in new[] { ("vih", io.Vih, vih), ("voh", io.Voh, voh) })
+            if (x is { } v && vdd is { } s && v > s)
+                yield return $"{path}: {name} {level!.Shown} is above the supply {supply!.Shown}";
         if (io.Absolute is { } abs && io.Recommended is { } rec)
             foreach (var (name, a, r) in new[]
                      {
@@ -342,7 +350,7 @@ internal static class BoardElectricalCheck
                          ("sinkCurrent", abs.SinkCurrent, rec.SinkCurrent),
                      })
                 if (a?.Value is { } av && r?.Value is { } rv && av.Unit == rv.Unit && rv.Si > av.Si)
-                    yield return $"{path}: recommended.{name} {r.Text} is above absolute.{name} {a.Text}";
+                    yield return $"{path}: recommended.{name} {r.Shown} is above absolute.{name} {a.Shown}";
     }
 
     private static string Example(string unit) => unit switch { Volt => "3.3 V", Ampere => "40 mA", _ => "45 kΩ" };
@@ -358,12 +366,13 @@ internal static class BoardElectricalCheck
                      })
                 if (v is not null)
                     yield return ($"power[{p.Name}].{key}", v, unit);
+        foreach (var (path, io, _) in Sections(board))
+            foreach (var x in PinValues(path, io))
+                yield return x;
         if (board.Electrical is { } e)
         {
             if (e.Supply is not null)
                 yield return ("electrical.supply", e.Supply, Volt);
-            foreach (var x in PinValues("electrical.io", e.Io))
-                yield return x;
             foreach (var x in LimitValues("electrical.totalCurrent", e.TotalCurrent))
                 yield return x;
             foreach (var b in e.Banks)
@@ -381,9 +390,6 @@ internal static class BoardElectricalCheck
                     yield return ("electrical.regulator.maxCurrent", r.MaxCurrent, Ampere);
             }
         }
-        foreach (var pin in board.Pins.Where(p => p.Electrical is not null))
-            foreach (var x in PinValues($"pins[{pin.Name}].electrical", pin.Electrical!))
-                yield return x;
     }
 
     private static IEnumerable<(string, BoardValue, string)> PinValues(string path, PinElectrical io)
@@ -414,12 +420,6 @@ internal static class BoardElectricalCheck
             yield return ($"{path}.recommended", r, Ampere);
     }
 
-    private static IEnumerable<(string Path, BoardFlag Flag)> Flags(BoardModel board)
-    {
-        if (board.Electrical?.Io.FiveVoltTolerant is { } f)
-            yield return ("electrical.io.fiveVoltTolerant", f);
-        foreach (var pin in board.Pins)
-            if (pin.Electrical?.FiveVoltTolerant is { } pf)
-                yield return ($"pins[{pin.Name}].electrical.fiveVoltTolerant", pf);
-    }
+    private static IEnumerable<(string Path, BoardFlag Flag)> Flags(BoardModel board) =>
+        Sections(board).Where(s => s.Io.FiveVoltTolerant is not null).Select(s => ($"{s.Path}.fiveVoltTolerant", s.Io.FiveVoltTolerant!));
 }

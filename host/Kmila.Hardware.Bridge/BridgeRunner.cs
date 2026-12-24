@@ -110,9 +110,7 @@ public sealed class BridgeRunner
     /// <summary>Throws, with every reason one per line, when <paramref name="map"/> cannot drive <paramref name="board"/> with <paramref name="design"/>.</summary>
     public static void EnsureUsable(LoadedDesign design, BoardModel board, PinMap map)
     {
-        var problems = map.Validate(board, design.Ports).ToList();
-        if (board.WhyNoBridge is { } noBridge)
-            problems.Insert(0, noBridge);
+        var problems = map.Validate(board, design.Ports);
         if (problems.Count > 0)
             throw new BridgeException(
                 $"the map cannot drive {board.Name} with design '{design.Top}' ({design.Path}):\n  - " + string.Join("\n  - ", problems));

@@ -25,6 +25,8 @@ internal sealed class PinMapValidator(PinMap map, BoardModel board, IReadOnlyLis
     {
         if (!string.Equals(map.Board, board.Id, StringComparison.OrdinalIgnoreCase))
             _problems.Add($"{map.Source}: the map is for board '{map.Board}' but the session uses '{board.Id}'.");
+        if (board.WhyNoBridge is { } noBridge)
+            _problems.Add($"{map.Source}: {noBridge}.");
         CheckBindings();
         if (map.Clock is { } clock)
             CheckClock(clock);
@@ -317,7 +319,7 @@ internal sealed class PinMapValidator(PinMap map, BoardModel board, IReadOnlyLis
     // The on-board parts a map may name instead of a GPIO, for the «no such pin» message.
     // A pin the board does not have, or none chosen yet (a map just written by kmila-board map new).
     private string NoPin(string at, string name) => string.IsNullOrWhiteSpace(name)
-        ? $"{at}: no pin chosen yet: give it one of {board.Id}'s pins ({string.Join(", ", board.Pins.Where(p => p.Reserved is null).Take(3).Select(p => p.Name))}…" +
+        ? $"{at}: no pin chosen yet: give it one of {board.Id}'s pins ({string.Join(", ", board.Pins.Where(p => p.Reserved is null).Take(3).Select(p => p.Name))}{(board.Pins.Count(p => p.Reserved is null) > 3 ? "…" : "")}" +
           $"{(board.Onboard.Count == 0 ? "" : ", or a part: " + string.Join(", ", board.Onboard.Select(p => p.Name)))}; boards/{board.Id}.json lists them)."
         : $"{at}: board '{board.Id}' has no pin '{name}'{PartList} (boards/{board.Id}.json).";
 
