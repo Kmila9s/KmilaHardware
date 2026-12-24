@@ -9,6 +9,325 @@
   "firmware": {
     "platformio": "nanoatmega328"
   },
+  "sources": [
+    {
+      "id": "microchip-ds40002061b",
+      "publisher": "Microchip Technology Inc.",
+      "title": "ATmega48A/PA/88A/PA/168A/PA/328/P Data Sheet Complete",
+      "document": "DS40002061B, 2020",
+      "url": "https://ww1.microchip.com/downloads/aemDocuments/documents/MCU08/ProductDocuments/DataSheets/ATmega48A-PA-88A-PA-168A-PA-328-P-DS-DS40002061B.pdf"
+    },
+    {
+      "id": "arduino-a000005-datasheet",
+      "publisher": "Arduino S.r.l.",
+      "title": "Arduino Nano User Manual (datasheet), SKU A000005",
+      "document": "Change log revision 6, 10/12/2026 (page footer 'Modified: 23/12/2026'); power tree figure 'Last update: 12 June, 2025'",
+      "url": "https://docs.arduino.cc/resources/datasheets/A000005-datasheet.pdf"
+    },
+    {
+      "id": "arduino-a000005-schematic",
+      "publisher": "Arduino S.r.l.",
+      "title": "Arduino Nano V3.3 schematic",
+      "document": "NanoV3.3, 23/01/19, sheet 1/1",
+      "url": "https://docs.arduino.cc/resources/schematics/A000005-schematics.pdf"
+    },
+    {
+      "id": "arduino-nano-techspecs",
+      "publisher": "Arduino S.r.l.",
+      "title": "Nano product page, Tech Specs tab",
+      "document": "docs.arduino.cc page data, retrieved 2026-12-23",
+      "url": "https://docs.arduino.cc/hardware/nano/"
+    }
+  ],
+  "power": [
+    {
+      "name": "VIN",
+      "role": "in",
+      "minVoltage": {
+        "value": "7 V",
+        "source": "arduino-a000005-datasheet",
+        "where": "A000005 datasheet section 3.3 power tree, VIN 'RANGE 7V-12V', page 7"
+      },
+      "maxVoltage": {
+        "value": "12 V",
+        "source": "arduino-a000005-datasheet",
+        "where": "A000005 datasheet section 3.3 power tree, VIN 'RANGE 7V-12V', page 7"
+      },
+      "note": "Conflict in the same document: the Features list (page 2) says '7-15V unregulated external power supply (pin 30)'. The Tech Specs say 'Input voltage (nominal): 7-12V'. The narrower 7-12 V (power tree + Tech Specs) is used. VIN feeds IC2 LM1117IMPX-5.0 (schematic)."
+    },
+    {
+      "name": "USB",
+      "role": "in",
+      "voltage": {
+        "value": "5 V",
+        "source": "arduino-a000005-datasheet",
+        "where": "A000005 datasheet section 3.3 power tree, V USB 'RANGE 5V', page 7"
+      },
+      "note": "Schematic: VUSB passes polyfuse F1 MF-MSMF050 and Schottky D1 SS1P3L ('+5V AUTO SELECTOR') to +5V. The fuse part number suggests 500 mA but the schematic prints no current value, so no maxCurrent is given."
+    },
+    {
+      "name": "5V",
+      "role": "out",
+      "voltage": {
+        "value": "5 V",
+        "source": "arduino-a000005-datasheet",
+        "where": "A000005 datasheet section 3.3 power tree, '+5V' rail from LM1117IMPX-5.0, page 7"
+      },
+      "note": "Bidirectional: Features list (page 2) says '5V regulated external power supply (pin 27)', i.e. the 5V pin can also be an input. No output current limit for the pin is printed; from VIN it is bounded by the LDO (800 mA, see regulator)."
+    },
+    {
+      "name": "3V3",
+      "role": "out",
+      "voltage": {
+        "value": "3.3 V",
+        "source": "arduino-a000005-datasheet",
+        "where": "A000005 datasheet section 3.3 power tree: FT232RL 'LDO' -> '+3V3', page 7; schematic: FT232RL (IC1) pin 17 3V3OUT -> net 3V3 -> header"
+      },
+      "maxCurrent": {
+        "value": "50 mA",
+        "source": "arduino-a000005-datasheet",
+        "where": "A000005 datasheet section 3.3 power tree, FT232RL 'LDO MAX 50mA', page 7"
+      },
+      "note": "The Nano has NO separate 3.3 V regulator: the 3V3 pin is the internal LDO output (3V3OUT) of the FT232RL USB-UART chip, per both the power tree and the schematic. The pinout table (section 5.1, page 10) mislabels pin 1 '+3V3' with the description '5V USB Power'."
+    },
+    {
+      "name": "GND",
+      "role": "ground"
+    }
+  ],
+  "electrical": {
+    "source": "microchip-ds40002061b",
+    "supply": {
+      "value": "5 V",
+      "source": "arduino-nano-techspecs",
+      "where": "Arduino Nano Tech Specs: 'I/O Voltage: 5V'; datasheet section 3.2 'UART TTL (5V)'"
+    },
+    "io": {
+      "vih": {
+        "value": "3 V",
+        "vcc": "5 V",
+        "where": "Table 30-1 (Common DC characteristics, TA=-40..105 °C, VCC=1.8..5.5 V), DS40002061B pages 322-323: VIH (except XTAL1 and RESET), VCC = 2.4-5.5 V, min 0.6 VCC; computed 0.6 x 5 V"
+      },
+      "vil": {
+        "value": "1.5 V",
+        "vcc": "5 V",
+        "where": "Table 30-1 (Common DC characteristics, TA=-40..105 °C, VCC=1.8..5.5 V), DS40002061B pages 322-323: VIL (except XTAL1 and RESET), VCC = 2.4-5.5 V, max 0.3 VCC; computed 0.3 x 5 V"
+      },
+      "voh": {
+        "value": "4.2 V",
+        "at": "-20 mA",
+        "vcc": "5 V",
+        "where": "Table 30-1 (Common DC characteristics, TA=-40..105 °C, VCC=1.8..5.5 V), DS40002061B pages 322-323: VOH except RESET pin, IOH = -20 mA, VCC = 5 V, TA = 85 °C row, min 4.2 V (TA = 105 °C row: 4.1 V)"
+      },
+      "vol": {
+        "value": "0.9 V",
+        "at": "20 mA",
+        "vcc": "5 V",
+        "where": "Table 30-1 (Common DC characteristics, TA=-40..105 °C, VCC=1.8..5.5 V), DS40002061B pages 322-323: VOL except RESET pin, IOL = 20 mA, VCC = 5 V, TA = 85 °C row, max 0.9 V (TA = 105 °C row: 1.0 V)"
+      },
+      "leakage": {
+        "value": "1 µA",
+        "vcc": "5.5 V",
+        "where": "Table 30-1 (Common DC characteristics, TA=-40..105 °C, VCC=1.8..5.5 V), DS40002061B pages 322-323: IIL / IIH input leakage current I/O pin, VCC = 5.5 V, absolute value, max 1 µA"
+      },
+      "pullUp": {
+        "min": "20 kΩ",
+        "max": "50 kΩ",
+        "where": "Table 30-1 (Common DC characteristics, TA=-40..105 °C, VCC=1.8..5.5 V), DS40002061B pages 322-323: RPU I/O pin pull-up resistor, min 20 kΩ, max 50 kΩ"
+      },
+      "absolute": {
+        "maxPinVoltage": {
+          "value": "5.5 V",
+          "vcc": "5 V",
+          "where": "Section 29.1 Absolute Maximum Ratings, DS40002061B page 308: voltage on any pin except RESET -0.5 V to VCC+0.5 V; computed 5 V + 0.5 V"
+        },
+        "minPinVoltage": {
+          "value": "-0.5 V",
+          "where": "Section 29.1 Absolute Maximum Ratings, DS40002061B page 308: voltage on any pin except RESET -0.5 V to VCC+0.5 V"
+        },
+        "sourceCurrent": {
+          "value": "40 mA",
+          "where": "Section 29.1 Absolute Maximum Ratings, DS40002061B page 308: DC current per I/O pin 40.0 mA"
+        },
+        "sinkCurrent": {
+          "value": "40 mA",
+          "where": "Section 29.1 Absolute Maximum Ratings, DS40002061B page 308: DC current per I/O pin 40.0 mA"
+        }
+      },
+      "recommended": {
+        "maxPinVoltage": {
+          "value": "5.5 V",
+          "vcc": "5 V",
+          "where": "Table 30-1 (Common DC characteristics, TA=-40..105 °C, VCC=1.8..5.5 V), DS40002061B pages 322-323: VIH max VCC + 0.5; computed 5 V + 0.5 V"
+        },
+        "minPinVoltage": {
+          "value": "-0.5 V",
+          "where": "Table 30-1 (Common DC characteristics, TA=-40..105 °C, VCC=1.8..5.5 V), DS40002061B pages 322-323: VIL min -0.5 V"
+        },
+        "sourceCurrent": {
+          "value": "20 mA",
+          "vcc": "5 V",
+          "where": "Table 30-1 (Common DC characteristics, TA=-40..105 °C, VCC=1.8..5.5 V), DS40002061B pages 322-323, note 3: VOH test condition IOH = 20 mA at VCC = 5 V; 'Pins are not ensured to source current greater than the listed test condition'"
+        },
+        "sinkCurrent": {
+          "value": "20 mA",
+          "vcc": "5 V",
+          "where": "Table 30-1 (Common DC characteristics, TA=-40..105 °C, VCC=1.8..5.5 V), DS40002061B pages 322-323, note 4: VOL test condition IOL = 20 mA at VCC = 5 V; 'Pins are not ensured to sink current greater than the listed test condition'"
+        }
+      }
+    },
+    "totalCurrent": {
+      "absolute": {
+        "value": "200 mA",
+        "where": "Section 29.1 Absolute Maximum Ratings, DS40002061B page 308: DC current VCC and GND pins 200.0 mA"
+      }
+    },
+    "banks": [
+      {
+        "name": "source group 1 (PC0-PC5, PD0-PD4, ADC7, RESET)",
+        "pins": [
+          "A0",
+          "A1",
+          "A2",
+          "A3",
+          "A4",
+          "A5",
+          "D0",
+          "D1",
+          "D2",
+          "D3",
+          "D4",
+          "A7"
+        ],
+        "vccio": {
+          "value": "5 V",
+          "source": "arduino-nano-techspecs",
+          "where": "Tech Specs: 'I/O Voltage: 5V' (VCC of the MCU = +5V rail per schematic)"
+        },
+        "maxCurrent": {
+          "recommended": {
+            "value": "150 mA",
+            "vcc": "5 V",
+            "where": "Table 30-1 (Common DC characteristics, TA=-40..105 °C, VCC=1.8..5.5 V), DS40002061B pages 322-323, note 3 (IOH sums): 'The sum of all IOH, for ports C0 - C5, D0- D4, ADC7, RESET should not exceed 150mA'"
+          }
+        }
+      },
+      {
+        "name": "source group 2 (PB0-PB5, PD5-PD7, ADC6, XTAL1, XTAL2)",
+        "pins": [
+          "D8",
+          "D9",
+          "D10",
+          "D11",
+          "D12",
+          "D13",
+          "D5",
+          "D6",
+          "D7",
+          "A6"
+        ],
+        "vccio": {
+          "value": "5 V",
+          "source": "arduino-nano-techspecs",
+          "where": "Tech Specs: 'I/O Voltage: 5V' (VCC of the MCU = +5V rail per schematic)"
+        },
+        "maxCurrent": {
+          "recommended": {
+            "value": "150 mA",
+            "vcc": "5 V",
+            "where": "Table 30-1 (Common DC characteristics, TA=-40..105 °C, VCC=1.8..5.5 V), DS40002061B pages 322-323, note 3 (IOH sums): 'The sum of all IOH, for ports B0 - B5, D5 - D7, ADC6, XTAL1, XTAL2 should not exceed 150mA'"
+          }
+        }
+      },
+      {
+        "name": "sink group 1 (PC0-PC5, ADC7, ADC6)",
+        "pins": [
+          "A0",
+          "A1",
+          "A2",
+          "A3",
+          "A4",
+          "A5",
+          "A6",
+          "A7"
+        ],
+        "vccio": {
+          "value": "5 V",
+          "source": "arduino-nano-techspecs",
+          "where": "Tech Specs: 'I/O Voltage: 5V' (VCC of the MCU = +5V rail per schematic)"
+        },
+        "maxCurrent": {
+          "recommended": {
+            "value": "100 mA",
+            "vcc": "5 V",
+            "where": "Table 30-1 (Common DC characteristics, TA=-40..105 °C, VCC=1.8..5.5 V), DS40002061B pages 322-323, note 4 (IOL sums): 'The sum of all IOL, for ports C0 - C5, ADC7, ADC6 should not exceed 100mA'"
+          }
+        }
+      },
+      {
+        "name": "sink group 2 (PB0-PB5, PD5-PD7, XTAL1, XTAL2)",
+        "pins": [
+          "D8",
+          "D9",
+          "D10",
+          "D11",
+          "D12",
+          "D13",
+          "D5",
+          "D6",
+          "D7"
+        ],
+        "vccio": {
+          "value": "5 V",
+          "source": "arduino-nano-techspecs",
+          "where": "Tech Specs: 'I/O Voltage: 5V' (VCC of the MCU = +5V rail per schematic)"
+        },
+        "maxCurrent": {
+          "recommended": {
+            "value": "100 mA",
+            "vcc": "5 V",
+            "where": "Table 30-1 (Common DC characteristics, TA=-40..105 °C, VCC=1.8..5.5 V), DS40002061B pages 322-323, note 4 (IOL sums): 'The sum of all IOL, for ports B0 - B5, D5 - D7, XTAL1, XTAL2 should not exceed 100mA'"
+          }
+        }
+      },
+      {
+        "name": "sink group 3 (PD0-PD4, RESET)",
+        "pins": [
+          "D0",
+          "D1",
+          "D2",
+          "D3",
+          "D4"
+        ],
+        "vccio": {
+          "value": "5 V",
+          "source": "arduino-nano-techspecs",
+          "where": "Tech Specs: 'I/O Voltage: 5V' (VCC of the MCU = +5V rail per schematic)"
+        },
+        "maxCurrent": {
+          "recommended": {
+            "value": "100 mA",
+            "vcc": "5 V",
+            "where": "Table 30-1 (Common DC characteristics, TA=-40..105 °C, VCC=1.8..5.5 V), DS40002061B pages 322-323, note 4 (IOL sums): 'The sum of all IOL, for ports D0 - D4, RESET should not exceed 100mA'"
+          }
+        }
+      }
+    ],
+    "regulator": {
+      "part": "LM1117IMPX-5.0",
+      "output": {
+        "value": "5 V",
+        "source": "arduino-a000005-datasheet",
+        "where": "A000005 datasheet section 3.3 power tree 'PMIC LM1117IMPX-5.0', '+5V'; schematic IC2 LM1117IMPX-5.0 '+5V REG'"
+      },
+      "maxCurrent": {
+        "value": "800 mA",
+        "source": "arduino-a000005-datasheet",
+        "where": "A000005 datasheet section 3.3 power tree, LM1117IMPX-5.0 'LDO MAX 800mA', page 7"
+      }
+    },
+    "note": "Logic levels and limits come from Microchip DS40002061B. That revision prints NO common DC characteristics table in section 29 (TA -40..85 °C; checked visually, page 308 goes straight from 29.1 to the per-device ICC tables); the only common DC table is Table 30-1 (TA -40..105 °C, pages 322-323), whose VOH/VOL rows are split by TA, so the TA = 85 °C rows are used. Absolute maximum ratings are identical in 29.1 (p. 308) and 30.1 (p. 322). VIH/VIL use the 'except XTAL1 and RESET' rows for VCC 2.4-5.5 V; RESET has its own levels in pinOverrides. Banks: the datasheet defines current SUMS by port group (notes 3 and 4 of Table 30-1), and the source (IOH, 150 mA) and sink (IOL, 100 mA) groups are different, so they are listed as separate 'source group'/'sink group' banks; only a recommended limit is printed, no absolute one. Port-to-Arduino-pin mapping (PD0-7 = D0-D7, PB0-5 = D8-D13, PC0-5 = A0-A5, ADC6/ADC7 = A6/A7, PC6 = RESET) is read from the board schematic. XTAL1/XTAL2 carry the 16 MHz crystal/resonator and are not on the headers. totalCurrent.absolute = 'DC Current VCC and GND Pins 200.0 mA' (29.1); totalCurrent.recommended omitted (not printed; only the group sums are). Omitted on purpose: pullDown (the I/O ports have no pull-down), fiveVoltTolerant (not stated; the absolute pin limit is VCC+0.5 V, which is 5.5 V at VCC = 5 V). recommended source/sink 20 mA = the DC-characteristics test condition, which the datasheet says is the most it guarantees; Arduino's tech specs also print 'DC Current per I/O Pin: 20 mA'. NANO-specific: the MCU is the QFN/TQFP ATmega328P (power tree 'ATMEGA328P-32MUR', schematic '328P-MUR'), although the datasheet text (section 3.2 and Features) says 'ATmega328'; the DC table used is common to both. A6/A7 (ADC6/ADC7) exist on this package and are included in the banks as the datasheet lists them, but they are analog-input-only pins (no digital output driver), so the I/O output limits do not apply to them; they are not modeled as a pinOverride because the schema has no 'input-only' key. The power-tree box for the MCU says 'MAX 8mA' (MCU supply estimate), not used. Power consumption table (section 2.2) prints only 'TBC'. The Nano schematic has no 3.3 V regulator; see the 3V3 power entry. RESET is not a signal pin of this file; its own values: {\"vih\": {\"value\": \"4.5 V\", \"vcc\": \"5 V\", \"where\": \"Table 30-1 (Common DC characteristics, TA=-40..105 °C, VCC=1.8..5.5 V), DS40002061B pages 322-323: VIH2 RESET pin, VCC = 1.8-5.5 V, min 0.9 VCC; computed 0.9 x 5 V\"}, \"vil\": {\"value\": \"0.5 V\", \"vcc\": \"5 V\", \"where\": \"Table 30-1 (Common DC characteristics, TA=-40..105 °C, VCC=1.8..5.5 V), DS40002061B pages 322-323: VIL2 RESET pin, VCC = 1.8-5.5 V, max 0.1 VCC; computed 0.1 x 5 V\"}, \"pullUp\": {\"min\": \"30 kΩ\", \"max\": \"60 kΩ\", \"where\": \"Table 30-1 (Common DC characteristics, TA=-40..105 °C, VCC=1.8..5.5 V), DS40002061B pages 322-323: RRST reset pull-up resistor, min 30 kΩ, max 60 kΩ\"}, \"absolute\": {\"maxPinVoltage\": {\"value\": \"13 V\", \"where\": \"Section 29.1 Absolute Maximum Ratings, DS40002061B page 308: voltage on RESET with respect to ground -0.5 V to +13.0 V\"}, \"minPinVoltage\": {\"value\": \"-0.5 V\", \"where\": \"Section 29.1 Absolute Maximum Ratings, DS40002061B page 308: voltage on RESET with respect to ground -0.5 V to +13.0 V\"}}} The port groups also count RESET (and XTAL1/XTAL2, ADC6/ADC7 where the board has no such pin), which this file does not list as signal pins."
+  },
   "pins": [
     {
       "name": "D0",

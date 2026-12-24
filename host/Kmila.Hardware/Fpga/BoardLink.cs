@@ -18,6 +18,8 @@ public static class BoardLink
     public static IReadOnlyList<string> Apply(Bitstream b, PinMap map, BoardModel board)
     {
         var problems = map.Validate(board, PortsOf(b), BlocksOf(b)).ToList();
+        if (board.WhyNoBridge is { } noBridge)
+            problems.Insert(0, $"{map.Source}: {noBridge}.");
         if (map.Displays.Count > 0)
             problems.Add($"{map.Source}: \"displays\" are scanned by the bridge; on the board's FPGA the design drives its segment and digit " +
                          "ports itself, so bind them as outputs in \"bindings\" and remove \"displays\".");

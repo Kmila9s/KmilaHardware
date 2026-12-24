@@ -1,0 +1,473 @@
+{
+  "$schema": "./schema.json",
+  "id": "pizero",
+  "name": "Raspberry Pi Zero (v1.3)",
+  "mcu": "BCM2835",
+  "voltage": 3.3,
+  "verified": false,
+  "verifiedNote": "Solo catálogo (HW-E9): sin firmware de puente; sus pines y datos eléctricos son para el simulador de circuitos. Pines GPIO0–GPIO27 del conector de 40 pines, con número BCM; PWM por hardware en 12, 13, 18 y 19.",
+  "sources": [
+    {
+      "id": "rpi-gpio",
+      "publisher": "Raspberry Pi Ltd",
+      "title": "Raspberry Pi hardware documentation: 40-pin GPIO header (Pin types, Pin functions, Inputs, Outputs, Voltage specifications)",
+      "document": "raspberrypi.com/documentation, source raspberrypi/documentation master, documentation/asciidoc/computers/raspberry-pi/gpio-on-raspberry-pi.adoc (last commit 0fb4163, 2026-10-29), read 2026-12-23",
+      "url": "https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#gpio"
+    },
+    {
+      "id": "rpi-pads",
+      "publisher": "Raspberry Pi Ltd",
+      "title": "Raspberry Pi hardware documentation: GPIO pads control (Drive strength, Current value, Safe current)",
+      "document": "raspberrypi.com/documentation, source documentation/asciidoc/computers/raspberry-pi/gpio-pad-controls.adoc (master), read 2026-12-23",
+      "url": "https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#gpio-pads-control"
+    },
+    {
+      "id": "rpi-power",
+      "publisher": "Raspberry Pi Ltd",
+      "title": "Raspberry Pi hardware documentation: Power supply (Typical power requirements)",
+      "document": "raspberrypi.com/documentation, source documentation/asciidoc/computers/raspberry-pi/power-supplies.adoc (master), read 2026-12-23",
+      "url": "https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#power-supply"
+    },
+    {
+      "id": "bcm2835",
+      "publisher": "Broadcom / Raspberry Pi Ltd",
+      "title": "BCM2835 ARM Peripherals",
+      "document": "06 February 2012, RP-008249-DS (same file as datasheets.raspberrypi.com/bcm2835/bcm2835-peripherals.pdf)",
+      "url": "https://pip.raspberrypi.com/documents/RP-008249-DS"
+    },
+    {
+      "id": "pizero-sch",
+      "publisher": "Raspberry Pi Ltd",
+      "title": "Raspberry Pi Zero (Reduced Schematics)",
+      "document": "Ref RPI-ZERO, Rev 1.3, 16 November 2016, sheet 1 of 1",
+      "url": "https://datasheets.raspberrypi.com/rpizero/raspberry-pi-zero-reduced-schematics.pdf"
+    }
+  ],
+  "power": [
+    {
+      "name": "5V",
+      "role": "in",
+      "voltage": {
+        "value": "5.1 V",
+        "source": "rpi-power",
+        "where": "rpi-power, Power supply: 'All models require a 5.1V supply' (micro-USB PWR IN, or header pins 2/4)"
+      },
+      "note": "Header pins 2 and 4. rpi-gpio 'Pin names, types, and typical functions': provides 5 V output to peripherals or accepts 5 V input to power the board. The Zero range has no low-voltage (4.63 V) detection (rpi-power, Power supply warnings). Max USB peripheral draw on Zero: 'Limited by PSU, board, and connector ratings only'. Typical bare-board active current 100mA."
+    },
+    {
+      "name": "3V3",
+      "role": "out",
+      "voltage": {
+        "value": "3.3 V",
+        "where": "rpi-gpio, table 'Pin types, quantity, and purpose', row Power: 3V3 (2 pins, 1 and 17) = 3.3 V DC"
+      },
+      "note": "Header pins 1 and 17, 'Provide power to compatible, low-current peripherals'. No maximum current for the 3V3 pins is printed for the Zero (omitted). rpi-pads 'Current value': 'The Raspberry Pi 3.3 V supply was designed with a maximum current of approximately 3 mA per GPIO pin'."
+    },
+    {
+      "name": "GND",
+      "role": "ground",
+      "voltage": {
+        "value": "0 V",
+        "where": "rpi-gpio, table 'Pin types, quantity, and purpose', row Ground: 8 pins, 0 V"
+      },
+      "note": "Header pins 6, 9, 14, 20, 25, 30, 34, 39."
+    }
+  ],
+  "electrical": {
+    "source": "rpi-gpio",
+    "supply": {
+      "value": "3.3 V",
+      "source": "rpi-pads",
+      "where": "rpi-pads, Current value: 'VOL ... (0.14 V at 3.3 V VDD IO)', 'VOH ... (3.0 V at 3.3 V VDD IO)'; rpi-gpio: GPIO is '3.3 V logic'"
+    },
+    "io": {
+      "vih": {
+        "value": "1.6 V",
+        "vcc": "3.3 V",
+        "where": "raspberry-pi.html#voltage-specifications, table 'Voltage specifications for GPIO pins on BCM2835, BCM2836, BCM2837, and RP3A0 products' (applies to Raspberry Pi Zero), VIH Input high voltage min 1.6 V (footnote a: hysteresis enabled)"
+      },
+      "vil": {
+        "value": "0.9 V",
+        "vcc": "3.3 V",
+        "where": "raspberry-pi.html#voltage-specifications, table 'Voltage specifications for GPIO pins on BCM2835, BCM2836, BCM2837, and RP3A0 products' (applies to Raspberry Pi Zero), VIL Input low voltage max 0.9 V"
+      },
+      "voh": {
+        "value": "3.0 V",
+        "at": "2 mA",
+        "vcc": "3.3 V",
+        "where": "raspberry-pi.html#voltage-specifications, table 'Voltage specifications for GPIO pins on BCM2835, BCM2836, BCM2837, and RP3A0 products' (applies to Raspberry Pi Zero), VOH Output high voltage min 3.0 V, condition IOH = 2 mA (as printed), footnote b: default drive strength (8 mA)"
+      },
+      "vol": {
+        "value": "0.14 V",
+        "at": "-2 mA",
+        "vcc": "3.3 V",
+        "where": "raspberry-pi.html#voltage-specifications, table 'Voltage specifications for GPIO pins on BCM2835, BCM2836, BCM2837, and RP3A0 products' (applies to Raspberry Pi Zero), VOL Output low voltage max 0.14 V, condition IOL = -2 mA (as printed), footnote b: default drive strength (8 mA)"
+      },
+      "leakage": {
+        "value": "5 µA",
+        "where": "raspberry-pi.html#voltage-specifications, table 'Voltage specifications for GPIO pins on BCM2835, BCM2836, BCM2837, and RP3A0 products' (applies to Raspberry Pi Zero), IIL Input leakage current max 5 µA at TA = +85 °C"
+      },
+      "pullUp": {
+        "min": "50 kΩ",
+        "max": "65 kΩ",
+        "where": "raspberry-pi.html#voltage-specifications, table 'Voltage specifications for GPIO pins on BCM2835, BCM2836, BCM2837, and RP3A0 products' (applies to Raspberry Pi Zero), RPU Pullup resistor 50 (min) to 65 (max) kΩ"
+      },
+      "pullDown": {
+        "min": "50 kΩ",
+        "max": "65 kΩ",
+        "where": "raspberry-pi.html#voltage-specifications, table 'Voltage specifications for GPIO pins on BCM2835, BCM2836, BCM2837, and RP3A0 products' (applies to Raspberry Pi Zero), RPD Pulldown resistor 50 (min) to 65 (max) kΩ"
+      },
+      "fiveVoltTolerant": {
+        "value": false,
+        "where": "rpi-gpio, 40-pin GPIO header > Inputs, WARNING: 'Raspberry Pi GPIO pins operate at 3.3 V and aren't 5 V tolerant ... Never apply 5 V directly to a GPIO pin'"
+      },
+      "absolute": {
+        "sourceCurrent": {
+          "value": "16 mA",
+          "source": "rpi-pads",
+          "where": "raspberry-pi.html#gpio-pads-control > Safe current, table 'Safe current limits for GPIO pins', row 'BCM2835, BCM2836, BCM2837, and RP3A0 products (for example, Raspberry Pi Zero ...)': Maximum per pin 16 mA ('maximum current you can draw from (source) or sink into a GPIO pin without damaging the device')"
+        },
+        "sinkCurrent": {
+          "value": "16 mA",
+          "source": "rpi-pads",
+          "where": "raspberry-pi.html#gpio-pads-control > Safe current, table 'Safe current limits for GPIO pins', row 'BCM2835, BCM2836, BCM2837, and RP3A0 products (for example, Raspberry Pi Zero ...)': Maximum per pin 16 mA (source or sink)"
+        }
+      },
+      "recommended": {
+        "maxPinVoltage": {
+          "value": "3.3 V",
+          "where": "rpi-gpio, Voltage specifications intro: 'general-purpose 3.3 V pins, high outputs are set to 3.3 V and inputs are 3.3 V-tolerant'"
+        },
+        "sourceCurrent": {
+          "value": "16 mA",
+          "where": "rpi-gpio, 40-pin GPIO header > Outputs: 'An individual GPIO pin can supply up to 16 mA to an attached device'"
+        },
+        "sinkCurrent": {
+          "value": "16 mA",
+          "source": "rpi-pads",
+          "where": "rpi-pads, Safe current: 'all the electronics of the pads are designed for 16 mA' (BCM2835 family); maximum drive strength setting 16 mA (DRIVE=7, Drive strength list)"
+        }
+      }
+    },
+    "totalCurrent": {
+      "absolute": {
+        "value": "50 mA",
+        "source": "rpi-pads",
+        "where": "raspberry-pi.html#gpio-pads-control > Safe current, table 'Safe current limits for GPIO pins', row 'BCM2835, BCM2836, BCM2837, and RP3A0 products (for example, Raspberry Pi Zero ...)': Maximum total (all GPIO pins) 50 mA"
+      },
+      "recommended": {
+        "value": "50 mA",
+        "where": "rpi-gpio, 40-pin GPIO header > Outputs: 'all GPIO pins combined can supply a maximum total current of 50 mA'; also rpi-power table 'Typical current draw...', GPIO pins (combined) 50 mA maximum"
+      }
+    },
+    "regulator": {
+      "part": "PAM2306AYPKE",
+      "output": {
+        "value": "3.3 V",
+        "source": "pizero-sch",
+        "where": "pizero-sch Rev 1.3: PAM2306AYPKE dual buck with outputs on nets 3V3 and 1V8 (L1 4.7 µH on the 3V3 rail), input 5V"
+      }
+    },
+    "note": "Header map (rpi-gpio table 'Pin names, types, and typical functions', standard for all Zero models): physical pin -> BCM GPIO: 3=GPIO2 (SDA), 5=GPIO3 (SCL), 7=GPIO4 (GPCLK0), 8=GPIO14 (TXD), 10=GPIO15 (RXD), 11=GPIO17, 12=GPIO18 (PCM_CLK), 13=GPIO27, 15=GPIO22, 16=GPIO23, 18=GPIO24, 19=GPIO10 (MOSI), 21=GPIO9 (MISO), 22=GPIO25, 23=GPIO11 (SCLK), 24=GPIO8 (CE0), 26=GPIO7 (CE1), 27=GPIO0 (ID_SD), 28=GPIO1 (ID_SC), 29=GPIO5, 31=GPIO6, 32=GPIO12 (PWM0), 33=GPIO13 (PWM1), 35=GPIO19 (PCM_FS), 36=GPIO16, 37=GPIO26, 38=GPIO20 (PCM_DIN), 40=GPIO21 (PCM_DOUT); power 1/17=3V3, 2/4=5V; GND 6,9,14,20,25,30,34,39. All 28 GPIO0..GPIO27 are on the header; Hardware PWM: bcm2835 section 6.2 'Alternative Function Assignments' (page 102): PWM0 on GPIO12 (ALT0) and GPIO18 (ALT5); PWM1 on GPIO13 (ALT0) and GPIO19 (ALT5). rpi-gpio labels pin 32 GP12 'PWM0 output' and pin 33 GP13 'PWM1 output'. Only two PWM channels exist, so at most two independent hardware PWM outputs at a time; HAT ID EEPROM pins: GPIO0 (ID_SD, pin 27) and GPIO1 (ID_SC, pin 28), rpi-gpio table 'Pin types, quantity, and purpose', row ID EEPROM: 'Reserved for use with Hardware Attached on Top (HAT) boards'; Default pulls after reset (bcm2835 6.2 table, Pull column): GPIO0-GPIO8 High, GPIO9-GPIO27 Low (not encoded as pinOverrides: resistor value is the same 50-65 kΩ); VOH/VOL conditions are copied as printed (IOH = 2 mA, IOL = -2 mA); the doc's sign convention is opposite to the usual one. They hold at the default 8 mA drive strength; IOL min 18 mA (VO = 0.4 V) and IOH min 17 mA (VO = 2.3 V) at maximum drive (16 mA) are capability figures, not limits, so not encoded; Drive strength is configurable 2-16 mA in 2 mA steps (rpi-pads); 'drive strength ... is not a current limit'; Omitted on purpose: absolute maxPinVoltage/minPinVoltage (no absolute-maximum-ratings table for BCM2835 GPIO is published by Raspberry Pi; the BCM2835 ARM Peripherals document has none either); recommended minPinVoltage (not printed); pull resistor values are not printed in BCM2835 ARM Peripherals, taken from rpi-gpio; 3V3 pin max current (not printed for Zero; only the ~3 mA per GPIO design figure in rpi-pads); regulator maxCurrent (the Raspberry Pi docs/schematic do not print it; PAM2306 vendor datasheet is not a Raspberry Pi document); banks (no per-bank limits for the header; all header GPIOs are in pad group GPIO 0-27, register 0x7e10002c, rpi-pads); Recommended source/sink 16 mA equals the absolute value because the docs give only the single 16 mA per-pin figure; rpi-pads also warns that loading every pin with 16 mA (272 mA) collapses the 3.3 V supply — the 50 mA total applies; Zero product brief PDF (datasheets.raspberrypi.com/rpizero/raspberry-pi-zero-product-brief.pdf) returned 404; mechanical drawing has no electrical data; raspberrypi.com pages are behind a Cloudflare challenge, so their asciidoc source in github.com/raspberrypi/documentation (master) was read instead The 1.2 A in the Zero documentation is the recommended power supply capacity, not a pin limit: rpi-power, table 'Typical power requirements by Raspberry Pi model', row Zero, 'Recommended PSU current capacity' = 1.2A (a PSU recommendation, not a pin rating)"
+  },
+  "pins": [
+    {
+      "name": "GPIO0",
+      "number": 0,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown"
+      ],
+      "reserved": "ID_SD/ID_SC: la EEPROM de identificación de los HAT"
+    },
+    {
+      "name": "GPIO1",
+      "number": 1,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown"
+      ],
+      "reserved": "ID_SD/ID_SC: la EEPROM de identificación de los HAT"
+    },
+    {
+      "name": "GPIO2",
+      "number": 2,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown"
+      ],
+      "electrical": {
+        "pullUp": {
+          "value": "1.8 kΩ",
+          "where": "rpi-gpio, table 'Pin names, types, and typical functions', pin 3 GP2 (SDA): 'this pin has a 1.8 kΩ on-board pull-up resistor to 3.3 V'; Inputs: 'GP2 (SDA) and GP3 (SCL) have fixed 1.8 kΩ resistors'"
+        }
+      }
+    },
+    {
+      "name": "GPIO3",
+      "number": 3,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown"
+      ],
+      "electrical": {
+        "pullUp": {
+          "value": "1.8 kΩ",
+          "where": "rpi-gpio, table 'Pin names, types, and typical functions', pin 5 GP3 (SCL): 'this pin has a 1.8 kΩ on-board pull-up resistor to 3.3 V'"
+        }
+      }
+    },
+    {
+      "name": "GPIO4",
+      "number": 4,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown"
+      ]
+    },
+    {
+      "name": "GPIO5",
+      "number": 5,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown"
+      ]
+    },
+    {
+      "name": "GPIO6",
+      "number": 6,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown"
+      ]
+    },
+    {
+      "name": "GPIO7",
+      "number": 7,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown"
+      ]
+    },
+    {
+      "name": "GPIO8",
+      "number": 8,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown"
+      ]
+    },
+    {
+      "name": "GPIO9",
+      "number": 9,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown"
+      ]
+    },
+    {
+      "name": "GPIO10",
+      "number": 10,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown"
+      ]
+    },
+    {
+      "name": "GPIO11",
+      "number": 11,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown"
+      ]
+    },
+    {
+      "name": "GPIO12",
+      "number": 12,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm"
+      ]
+    },
+    {
+      "name": "GPIO13",
+      "number": 13,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm"
+      ]
+    },
+    {
+      "name": "GPIO14",
+      "number": 14,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown"
+      ]
+    },
+    {
+      "name": "GPIO15",
+      "number": 15,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown"
+      ]
+    },
+    {
+      "name": "GPIO16",
+      "number": 16,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown"
+      ]
+    },
+    {
+      "name": "GPIO17",
+      "number": 17,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown"
+      ]
+    },
+    {
+      "name": "GPIO18",
+      "number": 18,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm"
+      ]
+    },
+    {
+      "name": "GPIO19",
+      "number": 19,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown",
+        "pwm"
+      ]
+    },
+    {
+      "name": "GPIO20",
+      "number": 20,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown"
+      ]
+    },
+    {
+      "name": "GPIO21",
+      "number": 21,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown"
+      ]
+    },
+    {
+      "name": "GPIO22",
+      "number": 22,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown"
+      ]
+    },
+    {
+      "name": "GPIO23",
+      "number": 23,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown"
+      ]
+    },
+    {
+      "name": "GPIO24",
+      "number": 24,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown"
+      ]
+    },
+    {
+      "name": "GPIO25",
+      "number": 25,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown"
+      ]
+    },
+    {
+      "name": "GPIO26",
+      "number": 26,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown"
+      ]
+    },
+    {
+      "name": "GPIO27",
+      "number": 27,
+      "caps": [
+        "in",
+        "out",
+        "pullup",
+        "pulldown"
+      ]
+    }
+  ]
+}

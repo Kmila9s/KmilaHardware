@@ -2,40 +2,106 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://gitlab.lab/kmila-9s/KmilaHardware/boards/schema.json",
   "title": "Kmila board",
-  "description": "One board of the KmilaHardware catalog: its pins, what each can do, which must never be driven, and the parts mounted on it. Read by host/Kmila.Hardware/Boards/BoardModel.cs.",
+  "description": "One board (or chip) of the KmilaHardware catalog: its pins, what each can do, which must never be driven, the parts mounted on it, and its electrical data with the document each number comes from. Read by host/Kmila.Hardware/Boards/BoardModel.cs. A file with no 'firmware' is in the catalog only (its pins and electrical data, for the circuits simulator): Kmila cannot connect to it.",
   "type": "object",
-  "required": ["id", "name", "mcu", "voltage", "pins"],
+  "required": [
+    "id",
+    "name",
+    "mcu",
+    "voltage",
+    "pins"
+  ],
   "additionalProperties": false,
   "properties": {
-    "$schema": { "type": "string" },
-    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$", "description": "Stable id; the file is boards/<id>.json and maps name it." },
-    "name": { "type": "string" },
-    "mcu": { "type": "string" },
-    "voltage": { "enum": [3.3, 5.0], "description": "Logic level in volts." },
-    "verified": { "type": "boolean", "default": false, "description": "True once checked against a real board." },
-    "verifiedNote": { "type": "string", "description": "With what and when it was checked, or what is missing." },
+    "$schema": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]*$",
+      "description": "Stable id; the file is boards/<id>.json and maps name it."
+    },
+    "name": {
+      "type": "string"
+    },
+    "mcu": {
+      "type": "string",
+      "description": "The microcontroller, processor or programmable chip (ATmega328P, BCM2835, ATF22V10C)."
+    },
+    "voltage": {
+      "enum": [
+        3.3,
+        5.0
+      ],
+      "description": "Logic level in volts."
+    },
+    "verified": {
+      "type": "boolean",
+      "default": false,
+      "description": "True once checked against a real board."
+    },
+    "verifiedNote": {
+      "type": "string",
+      "description": "With what and when it was checked, or what is missing."
+    },
     "firmware": {
       "type": "object",
       "additionalProperties": false,
-      "properties": { "platformio": { "type": "string", "description": "PlatformIO board id of its bridge firmware." } }
+      "properties": {
+        "platformio": {
+          "type": "string",
+          "description": "PlatformIO board id of its bridge firmware."
+        }
+      },
+      "description": "Its bridge firmware; without it the file is in the catalog only (BoardModel.HasBridge)."
     },
     "pins": {
       "type": "array",
       "minItems": 1,
       "items": {
         "type": "object",
-        "required": ["name", "number"],
+        "required": [
+          "name",
+          "number"
+        ],
         "additionalProperties": false,
         "properties": {
-          "name": { "type": "string", "description": "As printed on the board or its pinout (GPIO2, D13, GP25)." },
-          "number": { "type": "integer", "minimum": 0, "maximum": 255, "description": "The firmware's pin number." },
+          "name": {
+            "type": "string",
+            "description": "As printed on the board or its pinout (GPIO2, D13, GP25)."
+          },
+          "number": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 255,
+            "description": "The firmware's pin number; in a file with no firmware, the package pin (a GAL) or the SoC's GPIO number (BCM on a Raspberry Pi)."
+          },
           "caps": {
             "type": "array",
             "uniqueItems": true,
-            "items": { "enum": ["in", "out", "pullup", "pulldown", "adc", "pwm"] }
+            "items": {
+              "enum": [
+                "in",
+                "out",
+                "pullup",
+                "pulldown",
+                "adc",
+                "pwm"
+              ]
+            }
           },
-          "reserved": { "type": "string", "description": "Why it must never be driven; the host and the firmware both refuse it." },
-          "note": { "type": "string", "description": "A caution that does not forbid the pin." }
+          "reserved": {
+            "type": "string",
+            "description": "Why it must never be driven; the host and the firmware both refuse it."
+          },
+          "note": {
+            "type": "string",
+            "description": "A caution that does not forbid the pin."
+          },
+          "electrical": {
+            "$ref": "#/$defs/pinElectrical",
+            "description": "What this pin changes from electrical.io (BoardModel.ElectricalOf)."
+          }
         }
       }
     },
@@ -43,14 +109,316 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["kind", "name", "pin"],
+        "required": [
+          "kind",
+          "name",
+          "pin"
+        ],
         "additionalProperties": false,
         "properties": {
-          "kind": { "enum": ["led", "button", "switch"], "description": "Same names as Kmila's Visual widgets (KvizWidgetKinds)." },
-          "name": { "type": "string" },
-          "pin": { "type": "string" },
-          "activeLow": { "type": "boolean", "default": false },
-          "note": { "type": "string" }
+          "kind": {
+            "enum": [
+              "led",
+              "button",
+              "switch"
+            ],
+            "description": "Same names as Kmila's Visual widgets (KvizWidgetKinds)."
+          },
+          "name": {
+            "type": "string"
+          },
+          "pin": {
+            "type": "string"
+          },
+          "activeLow": {
+            "type": "boolean",
+            "default": false
+          },
+          "note": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "sources": {
+      "type": "array",
+      "description": "The documents the numbers come from, as in KmilaCircuits' catalog (docs/CATALOG.md).",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "publisher",
+          "title"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]*$"
+          },
+          "publisher": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "document": {
+            "type": "string",
+            "description": "Revision, date or document number."
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "power": {
+      "type": "array",
+      "description": "The power pins of the header or package; signals are in 'pins'.",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "role"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "in",
+              "out",
+              "ground"
+            ],
+            "description": "in: the board takes its supply there; out: it gives one (from its regulator); ground."
+          },
+          "voltage": {
+            "$ref": "#/$defs/value"
+          },
+          "minVoltage": {
+            "$ref": "#/$defs/value"
+          },
+          "maxVoltage": {
+            "$ref": "#/$defs/value"
+          },
+          "maxCurrent": {
+            "$ref": "#/$defs/value",
+            "description": "Out: the current it can give (past it, overload). In: its limit."
+          },
+          "note": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "electrical": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "type": "string",
+          "description": "The source of every number that names none."
+        },
+        "supply": {
+          "$ref": "#/$defs/value",
+          "description": "The I/O supply the levels refer to."
+        },
+        "io": {
+          "$ref": "#/$defs/pinElectrical",
+          "description": "Every signal pin, unless the pin's own 'electrical' changes it."
+        },
+        "totalCurrent": {
+          "$ref": "#/$defs/currentLimit",
+          "description": "All the pins together (the package)."
+        },
+        "banks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "pins"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "pins": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "vccio": {
+                "$ref": "#/$defs/value"
+              },
+              "maxCurrent": {
+                "$ref": "#/$defs/currentLimit"
+              }
+            }
+          }
+        },
+        "regulator": {
+          "type": "object",
+          "required": [
+            "part"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "part": {
+              "type": "string"
+            },
+            "output": {
+              "$ref": "#/$defs/value"
+            },
+            "maxCurrent": {
+              "$ref": "#/$defs/value"
+            }
+          }
+        },
+        "note": {
+          "type": "string",
+          "description": "What the documents leave ambiguous, and every number left out on purpose with why."
+        }
+      }
+    }
+  },
+  "$defs": {
+    "value": {
+      "description": "A number with its unit ('2.475 V', '40 mA', '45 kΩ': a decimal point, an optional prefix p n µ u m k M, the unit V A Ω), or an object with where it comes from. If no document prints it and it cannot be derived from printed numbers, the key is left out.",
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "value": {
+              "type": "string"
+            },
+            "min": {
+              "type": "string"
+            },
+            "typ": {
+              "type": "string"
+            },
+            "max": {
+              "type": "string"
+            },
+            "at": {
+              "type": "string",
+              "description": "The test current (VOH, VOL), as printed."
+            },
+            "vcc": {
+              "type": "string",
+              "description": "The supply of that measurement."
+            },
+            "source": {
+              "type": "string",
+              "description": "Its document, when not electrical.source."
+            },
+            "where": {
+              "type": "string",
+              "description": "Its table, section or page."
+            },
+            "derived": {
+              "type": "string",
+              "description": "How it was computed, when no document prints it."
+            }
+          }
+        }
+      ]
+    },
+    "flag": {
+      "type": "object",
+      "required": [
+        "value"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "value": {
+          "type": "boolean"
+        },
+        "source": {
+          "type": "string"
+        },
+        "where": {
+          "type": "string"
+        },
+        "derived": {
+          "type": "string"
+        }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "maxPinVoltage": {
+          "$ref": "#/$defs/value"
+        },
+        "minPinVoltage": {
+          "$ref": "#/$defs/value"
+        },
+        "sourceCurrent": {
+          "$ref": "#/$defs/value"
+        },
+        "sinkCurrent": {
+          "$ref": "#/$defs/value"
+        }
+      }
+    },
+    "currentLimit": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "absolute": {
+          "$ref": "#/$defs/value"
+        },
+        "recommended": {
+          "$ref": "#/$defs/value"
+        }
+      }
+    },
+    "pinElectrical": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "vih": {
+          "$ref": "#/$defs/value"
+        },
+        "vil": {
+          "$ref": "#/$defs/value"
+        },
+        "voh": {
+          "$ref": "#/$defs/value"
+        },
+        "vol": {
+          "$ref": "#/$defs/value"
+        },
+        "leakage": {
+          "$ref": "#/$defs/value"
+        },
+        "pullUp": {
+          "$ref": "#/$defs/value"
+        },
+        "pullDown": {
+          "$ref": "#/$defs/value"
+        },
+        "fiveVoltTolerant": {
+          "$ref": "#/$defs/flag"
+        },
+        "absolute": {
+          "$ref": "#/$defs/limits",
+          "description": "Absolute maximum ratings: past them the pin is damaged."
+        },
+        "recommended": {
+          "$ref": "#/$defs/limits",
+          "description": "Recommended conditions: past them the pin is out of its specification."
         }
       }
     }

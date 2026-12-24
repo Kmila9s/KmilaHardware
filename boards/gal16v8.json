@@ -1,0 +1,254 @@
+{
+  "$schema": "./schema.json",
+  "id": "gal16v8",
+  "name": "Lattice GAL16V8 (DIP-20)",
+  "mcu": "GAL16V8D",
+  "voltage": 5.0,
+  "verified": false,
+  "verifiedNote": "Solo catálogo (HW-E9): sin firmware de puente; sus pines y datos eléctricos son para el simulador de circuitos. Los nombres P1…Pn son los pines del encapsulado DIP; VCC y GND están en power.",
+  "sources": [
+    {
+      "id": "gal16v8-ds",
+      "publisher": "Lattice Semiconductor",
+      "title": "GAL16V8 High Performance E2CMOS PLD Generic Array Logic data sheet (GAL16V8D), with 'All Devices Discontinued' cover",
+      "document": "16v8_11 (August 2006 pages), discontinuation cover September 2010",
+      "url": "https://www.latticesemi.com/-/media/LatticeSemi/Documents/DataSheets/GAL/GAL16V8DataSheet.ashx (retrieved via https://web.archive.org/web/20251117124247/https://www.latticesemi.com/-/media/LatticeSemi/Documents/DataSheets/GAL/GAL16V8DataSheet.ashx)"
+    }
+  ],
+  "power": [
+    {
+      "name": "VCC",
+      "role": "in",
+      "voltage": {
+        "value": "5 V",
+        "where": "Recommended Operating Conditions, printed p. 11: commercial supply voltage VCC +4.75 to +5.25 V (nominal 5 V; typical values at Vcc = 5 V, DC table note 3)"
+      },
+      "minVoltage": {
+        "value": "4.75 V",
+        "where": "Recommended Operating Conditions, printed p. 11: commercial VCC +4.75 V"
+      },
+      "maxVoltage": {
+        "value": "5.25 V",
+        "where": "Recommended Operating Conditions, printed p. 11: commercial VCC +5.25 V"
+      },
+      "maxCurrent": {
+        "value": "115 mA",
+        "where": "DC Electrical Characteristics, printed p. 11: commercial ICC operating power supply current, VIL = 0.5 V, VIH = 3.0 V, ftoggle = 15 MHz, outputs open: L-3/-5/-7/-10 max 115 mA (L-15/-25 90 mA, Q-10/-15/-25 55 mA); worst commercial grade used"
+      },
+      "note": "pin 20 (DIP, Pin Configuration figure, printed p. 1). Absolute maximum supply voltage VCC -0.5 V to +7 V (Absolute Maximum Ratings, printed p. 11)."
+    },
+    {
+      "name": "GND",
+      "role": "ground",
+      "note": "pin 10 (DIP, Pin Configuration figure, printed p. 1)"
+    }
+  ],
+  "electrical": {
+    "source": "gal16v8-ds",
+    "supply": {
+      "value": "5 V",
+      "where": "Recommended Operating Conditions, printed p. 11: commercial VCC 4.75-5.25 V"
+    },
+    "io": {
+      "vih": {
+        "value": "2.0 V",
+        "where": "DC Electrical Characteristics, printed p. 11: VIH min 2.0 V (max Vcc + 1)"
+      },
+      "vil": {
+        "value": "0.8 V",
+        "where": "DC Electrical Characteristics, printed p. 11: VIL max 0.8 V (min Vss - 0.5)"
+      },
+      "voh": {
+        "value": "2.4 V",
+        "at": "-3.2 mA",
+        "vcc": "4.75 V",
+        "where": "DC Electrical Characteristics, printed p. 11: VOH min 2.4 V at IOH = MAX (IOH max -3.2 mA), over recommended operating conditions"
+      },
+      "vol": {
+        "value": "0.5 V",
+        "at": "16 mA",
+        "vcc": "4.75 V",
+        "where": "DC Electrical Characteristics, printed p. 11: VOL max 0.5 V at IOL = MAX (16 mA for L-3/-5 and -7 (Ind. PLCC); 24 mA for L-7 (except Ind. PLCC)/-10/-15/-25 and Q-10/-15/-20/-25; the lower 16 mA is used as the conservative limit), over recommended operating conditions"
+      },
+      "leakage": {
+        "value": "10 µA",
+        "where": "DC Electrical Characteristics, printed p. 11: IIH input or I/O high leakage max 10 µA (3.5 V ≤ VIN ≤ VCC); IIL is dominated by the pull-up, see pullUp/notes"
+      },
+      "absolute": {
+        "maxPinVoltage": {
+          "value": "6.0 V",
+          "where": "Absolute Maximum Ratings, printed p. 11: input voltage applied and off-state output voltage applied -2.5 to VCC + 1.0 V, with VCC = 5.0 V"
+        },
+        "minPinVoltage": {
+          "value": "-2.5 V",
+          "where": "Absolute Maximum Ratings, printed p. 11: input voltage applied -2.5 to VCC + 1.0 V"
+        }
+      },
+      "recommended": {
+        "maxPinVoltage": {
+          "value": "6.0 V",
+          "where": "DC Electrical Characteristics, printed p. 11: VIH max Vcc + 1 with Vcc = 5.0 V"
+        },
+        "minPinVoltage": {
+          "value": "-0.5 V",
+          "where": "DC Electrical Characteristics, printed p. 11: VIL min Vss - 0.5 V"
+        },
+        "sourceCurrent": {
+          "value": "3.2 mA",
+          "where": "DC Electrical Characteristics, printed p. 11: IOH high level output current max -3.2 mA"
+        },
+        "sinkCurrent": {
+          "value": "16 mA",
+          "where": "DC Electrical Characteristics, printed p. 11: IOL low level output current max 16 mA for L-3/-5 and -7 (Ind. PLCC); 24 mA for L-7 (except Ind. PLCC)/-10/-15/-25 and Q-10/-15/-20/-25; the lower 16 mA is used as the conservative limit"
+        }
+      }
+    },
+    "note": "DIP-20 pinout (Pin Configuration, DIP top view, printed p. 1): pin 1 = I/CLK; pins 2-9 = I (dedicated inputs); pin 11 = I/OE; pins 12-19 = I/O/Q (8 output logic macrocells); pin 10 = GND; pin 20 = Vcc. Mode dependence (Output Logic Macrocell description, printed pp. 4-5): in registered mode pin 1 and pin 11 are permanently the common CLK and common /OE of the registered outputs and cannot be inputs; in complex mode pins 1 and 11 are dedicated inputs using the feedback paths of pins 19 and 12 (which then lose feedback); in simple mode pins 1 and 11 are data inputs and the two centre macrocells (pins 15 and 16) are dedicated combinatorial outputs only (no input/feedback). Pull-ups (Input Buffers section, printed p. 16; DC table note 1, printed p. 11): all input and I/O pins have built-in active pull-ups, so floating inputs float to a TTL high; the DC table gives IIL (input or I/O low leakage, 0 V ≤ VIN ≤ VIL max) max -100 µA, stated to be due to the internal pull-up; the 'Typical Input Current' curve shows about -60 µA at 0 V. Lattice recommends tying unused inputs and tri-stated I/O to an adjacent active input, VCC or GND. pullUp is omitted on purpose: no resistance value is printed (only the IIL current). IOL is speed/power-grade dependent (printed p. 11): 16 mA for L-3/-5 and -7 Ind. PLCC, 24 mA for the other grades; sinkCurrent and vol 'at' use 16 mA (conservative; for a 24 mA grade the VOL 0.5 V is guaranteed at 24 mA). Output short-circuit current IOS -30 to -150 mA at VCC = 5 V, VOUT = 0.5 V, TA = 25 °C, one output at a time for max 1 s, characterized not 100% tested (note 2, printed p. 11). Outputs use n-channel pull-ups (Latch-Up Protection, printed p. 16). Industrial VCC 4.50-5.50 V (not used here). Omitted on purpose: absolute per-pin source/sink current and totalCurrent (not printed); fiveVoltTolerant (not stated; 5 V device, VIH max Vcc + 1); banks (single VCC). The 'vcc' of voh/vol is VCC min 4.75 V because the DC table is 'over recommended operating conditions' (worst case); the document does not print a specific VCC for those rows. Source: Lattice data sheet as served by latticesemi.com (discontinued product, September 2010 cover notice 'All Devices Discontinued!' before the original pages); retrieved through the Internet Archive capture of that same latticesemi.com URL because the live site now returns an HTML page. 'printed p.' = page number printed on the original datasheet pages; the PDF adds 2 cover pages (PDF page = printed + 2)."
+  },
+  "pins": [
+    {
+      "name": "P1",
+      "number": 1,
+      "caps": [
+        "in"
+      ],
+      "note": "entrada o reloj de los registros (CLK)"
+    },
+    {
+      "name": "P2",
+      "number": 2,
+      "caps": [
+        "in"
+      ]
+    },
+    {
+      "name": "P3",
+      "number": 3,
+      "caps": [
+        "in"
+      ]
+    },
+    {
+      "name": "P4",
+      "number": 4,
+      "caps": [
+        "in"
+      ]
+    },
+    {
+      "name": "P5",
+      "number": 5,
+      "caps": [
+        "in"
+      ]
+    },
+    {
+      "name": "P6",
+      "number": 6,
+      "caps": [
+        "in"
+      ]
+    },
+    {
+      "name": "P7",
+      "number": 7,
+      "caps": [
+        "in"
+      ]
+    },
+    {
+      "name": "P8",
+      "number": 8,
+      "caps": [
+        "in"
+      ]
+    },
+    {
+      "name": "P9",
+      "number": 9,
+      "caps": [
+        "in"
+      ]
+    },
+    {
+      "name": "P11",
+      "number": 11,
+      "caps": [
+        "in"
+      ],
+      "note": "entrada o /OE común de los registros"
+    },
+    {
+      "name": "P12",
+      "number": 12,
+      "caps": [
+        "in",
+        "out"
+      ],
+      "note": "E/S de macrocelda"
+    },
+    {
+      "name": "P13",
+      "number": 13,
+      "caps": [
+        "in",
+        "out"
+      ],
+      "note": "E/S de macrocelda"
+    },
+    {
+      "name": "P14",
+      "number": 14,
+      "caps": [
+        "in",
+        "out"
+      ],
+      "note": "E/S de macrocelda"
+    },
+    {
+      "name": "P15",
+      "number": 15,
+      "caps": [
+        "in",
+        "out"
+      ],
+      "note": "E/S de macrocelda"
+    },
+    {
+      "name": "P16",
+      "number": 16,
+      "caps": [
+        "in",
+        "out"
+      ],
+      "note": "E/S de macrocelda"
+    },
+    {
+      "name": "P17",
+      "number": 17,
+      "caps": [
+        "in",
+        "out"
+      ],
+      "note": "E/S de macrocelda"
+    },
+    {
+      "name": "P18",
+      "number": 18,
+      "caps": [
+        "in",
+        "out"
+      ],
+      "note": "E/S de macrocelda"
+    },
+    {
+      "name": "P19",
+      "number": 19,
+      "caps": [
+        "in",
+        "out"
+      ],
+      "note": "E/S de macrocelda"
+    }
+  ]
+}

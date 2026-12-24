@@ -9,6 +9,354 @@
   "firmware": {
     "platformio": "uno"
   },
+  "sources": [
+    {
+      "id": "microchip-ds40002061b",
+      "publisher": "Microchip Technology Inc.",
+      "title": "ATmega48A/PA/88A/PA/168A/PA/328/P Data Sheet Complete",
+      "document": "DS40002061B, 2020",
+      "url": "https://ww1.microchip.com/downloads/aemDocuments/documents/MCU08/ProductDocuments/DataSheets/ATmega48A-PA-88A-PA-168A-PA-328-P-DS-DS40002061B.pdf"
+    },
+    {
+      "id": "arduino-a000066-datasheet",
+      "publisher": "Arduino S.r.l.",
+      "title": "Arduino UNO R3 User Manual (datasheet), SKU A000066",
+      "document": "Change log revision 7, 18/12/2026 (page footer 'Modified: 23/12/2026')",
+      "url": "https://docs.arduino.cc/resources/datasheets/A000066-datasheet.pdf"
+    },
+    {
+      "id": "arduino-a000066-schematic",
+      "publisher": "Arduino S.r.l.",
+      "title": "Arduino(TM) UNO Rev3 schematic",
+      "document": "A000066-schematics.pdf, sheet 1",
+      "url": "https://docs.arduino.cc/resources/schematics/A000066-schematics.pdf"
+    },
+    {
+      "id": "arduino-uno-rev3-techspecs",
+      "publisher": "Arduino S.r.l.",
+      "title": "UNO R3 product page, Tech Specs tab",
+      "document": "docs.arduino.cc page data, retrieved 2026-12-23",
+      "url": "https://docs.arduino.cc/hardware/uno-rev3/"
+    },
+    {
+      "id": "onsemi-ncp1117",
+      "publisher": "onsemi",
+      "title": "NCP1117 1.0 A Low-Dropout Positive Fixed and Adjustable Voltage Regulators",
+      "document": "NCP1117/D Rev. 31, August 2021",
+      "url": "https://www.onsemi.com/download/data-sheet/pdf/ncp1117-d.pdf"
+    },
+    {
+      "id": "ti-lp2985",
+      "publisher": "Texas Instruments",
+      "title": "LP2985 150mA, Low-Noise, Low-Dropout Regulator With Shutdown",
+      "document": "SLVS522S, revised May 2025",
+      "url": "https://www.ti.com/lit/ds/symlink/lp2985.pdf"
+    }
+  ],
+  "power": [
+    {
+      "name": "VIN",
+      "role": "in",
+      "minVoltage": {
+        "value": "7 V",
+        "source": "arduino-a000066-datasheet",
+        "where": "A000066 datasheet section 2.2 table, VIN 'DC Barrel Jack Voltage Range' min 7 V, page 5"
+      },
+      "maxVoltage": {
+        "value": "12 V",
+        "source": "arduino-a000066-datasheet",
+        "where": "A000066 datasheet section 2.2 table, VIN 'DC Barrel Jack Voltage Range' max 12 V, page 5"
+      },
+      "note": "Same range in the Tech Specs ('Input voltage (nominal): 7-12V'). VIN feeds U1 NCP1117ST50T3G through diode D1 (M7) per the schematic; the regulator's own absolute maximum input is 20 V (NCP1117/D Maximum Ratings, page 2), which is a part rating, not a board rating."
+    },
+    {
+      "name": "USB",
+      "role": "in",
+      "voltage": {
+        "value": "5 V",
+        "source": "arduino-a000066-datasheet",
+        "where": "A000066 datasheet section 3.3 power tree (USBVCC -> +5V via op-amp-controlled switch), page 6"
+      },
+      "maxVoltage": {
+        "value": "5.5 V",
+        "source": "arduino-a000066-datasheet",
+        "where": "A000066 datasheet section 2.2 table, VUSB 'USB connector Voltage (recommended)' max 5.5 V, page 5"
+      },
+      "maxCurrent": {
+        "value": "500 mA",
+        "source": "arduino-a000066-schematic",
+        "where": "Schematic: F1 MF-MSMF050-2 500mA polyfuse on USBVCC"
+      },
+      "note": "The 500 mA is the resettable fuse rating on the USB input, not a regulated output limit."
+    },
+    {
+      "name": "5V",
+      "role": "out",
+      "voltage": {
+        "value": "5 V",
+        "source": "arduino-a000066-schematic",
+        "where": "Schematic: +5V rail from U1 NCP1117ST50T3G (VIN) or USBVCC through T1 FDN340P"
+      },
+      "note": "No current limit for the 5V header pin is printed in the Arduino documents. From VIN it is bounded by U1 (see regulator); from USB by the 500 mA fuse F1. The power-tree figure (page 6) lists per-load maxima (ATmega16U2 261 mA, ATmega328P-PU 410 mA, LEDs), which are not pin limits and are not used here."
+    },
+    {
+      "name": "3V3",
+      "role": "out",
+      "voltage": {
+        "value": "3.3 V",
+        "source": "arduino-a000066-schematic",
+        "where": "Schematic: U2 LP2985-33DBVR, OUT pin 5 = +3V3, input from +5V"
+      },
+      "maxCurrent": {
+        "value": "150 mA",
+        "source": "ti-lp2985",
+        "where": "LP2985 datasheet SLVS522S page 1, Features: 'Output current: Up to 150mA' (regulator part rating)"
+      },
+      "note": "Arduino's current documents (datasheet rev 7 and Tech Specs) print no 3V3 pin current; the value given is the regulator part's rating, and the rail also feeds the LMV358 comparator (U5A) on the board."
+    },
+    {
+      "name": "IOREF",
+      "role": "out",
+      "voltage": {
+        "value": "5 V",
+        "source": "arduino-a000066-datasheet",
+        "where": "A000066 datasheet section 5.1 JANALOG pin 2: 'Reference for digital logic V - connected to 5V', page 9"
+      }
+    },
+    {
+      "name": "GND",
+      "role": "ground"
+    }
+  ],
+  "electrical": {
+    "source": "microchip-ds40002061b",
+    "supply": {
+      "value": "5 V",
+      "source": "arduino-uno-rev3-techspecs",
+      "where": "Arduino UNO R3 Tech Specs: 'I/O Voltage: 5V'"
+    },
+    "io": {
+      "vih": {
+        "value": "3 V",
+        "vcc": "5 V",
+        "where": "Table 30-1 (Common DC characteristics, TA=-40..105 °C, VCC=1.8..5.5 V), DS40002061B pages 322-323: VIH (except XTAL1 and RESET), VCC = 2.4-5.5 V, min 0.6 VCC; computed 0.6 x 5 V"
+      },
+      "vil": {
+        "value": "1.5 V",
+        "vcc": "5 V",
+        "where": "Table 30-1 (Common DC characteristics, TA=-40..105 °C, VCC=1.8..5.5 V), DS40002061B pages 322-323: VIL (except XTAL1 and RESET), VCC = 2.4-5.5 V, max 0.3 VCC; computed 0.3 x 5 V"
+      },
+      "voh": {
+        "value": "4.2 V",
+        "at": "-20 mA",
+        "vcc": "5 V",
+        "where": "Table 30-1 (Common DC characteristics, TA=-40..105 °C, VCC=1.8..5.5 V), DS40002061B pages 322-323: VOH except RESET pin, IOH = -20 mA, VCC = 5 V, TA = 85 °C row, min 4.2 V (TA = 105 °C row: 4.1 V)"
+      },
+      "vol": {
+        "value": "0.9 V",
+        "at": "20 mA",
+        "vcc": "5 V",
+        "where": "Table 30-1 (Common DC characteristics, TA=-40..105 °C, VCC=1.8..5.5 V), DS40002061B pages 322-323: VOL except RESET pin, IOL = 20 mA, VCC = 5 V, TA = 85 °C row, max 0.9 V (TA = 105 °C row: 1.0 V)"
+      },
+      "leakage": {
+        "value": "1 µA",
+        "vcc": "5.5 V",
+        "where": "Table 30-1 (Common DC characteristics, TA=-40..105 °C, VCC=1.8..5.5 V), DS40002061B pages 322-323: IIL / IIH input leakage current I/O pin, VCC = 5.5 V, absolute value, max 1 µA"
+      },
+      "pullUp": {
+        "min": "20 kΩ",
+        "max": "50 kΩ",
+        "where": "Table 30-1 (Common DC characteristics, TA=-40..105 °C, VCC=1.8..5.5 V), DS40002061B pages 322-323: RPU I/O pin pull-up resistor, min 20 kΩ, max 50 kΩ"
+      },
+      "absolute": {
+        "maxPinVoltage": {
+          "value": "5.5 V",
+          "vcc": "5 V",
+          "where": "Section 29.1 Absolute Maximum Ratings, DS40002061B page 308: voltage on any pin except RESET -0.5 V to VCC+0.5 V; computed 5 V + 0.5 V"
+        },
+        "minPinVoltage": {
+          "value": "-0.5 V",
+          "where": "Section 29.1 Absolute Maximum Ratings, DS40002061B page 308: voltage on any pin except RESET -0.5 V to VCC+0.5 V"
+        },
+        "sourceCurrent": {
+          "value": "40 mA",
+          "where": "Section 29.1 Absolute Maximum Ratings, DS40002061B page 308: DC current per I/O pin 40.0 mA"
+        },
+        "sinkCurrent": {
+          "value": "40 mA",
+          "where": "Section 29.1 Absolute Maximum Ratings, DS40002061B page 308: DC current per I/O pin 40.0 mA"
+        }
+      },
+      "recommended": {
+        "maxPinVoltage": {
+          "value": "5.5 V",
+          "vcc": "5 V",
+          "where": "Table 30-1 (Common DC characteristics, TA=-40..105 °C, VCC=1.8..5.5 V), DS40002061B pages 322-323: VIH max VCC + 0.5; computed 5 V + 0.5 V"
+        },
+        "minPinVoltage": {
+          "value": "-0.5 V",
+          "where": "Table 30-1 (Common DC characteristics, TA=-40..105 °C, VCC=1.8..5.5 V), DS40002061B pages 322-323: VIL min -0.5 V"
+        },
+        "sourceCurrent": {
+          "value": "20 mA",
+          "vcc": "5 V",
+          "where": "Table 30-1 (Common DC characteristics, TA=-40..105 °C, VCC=1.8..5.5 V), DS40002061B pages 322-323, note 3: VOH test condition IOH = 20 mA at VCC = 5 V; 'Pins are not ensured to source current greater than the listed test condition'"
+        },
+        "sinkCurrent": {
+          "value": "20 mA",
+          "vcc": "5 V",
+          "where": "Table 30-1 (Common DC characteristics, TA=-40..105 °C, VCC=1.8..5.5 V), DS40002061B pages 322-323, note 4: VOL test condition IOL = 20 mA at VCC = 5 V; 'Pins are not ensured to sink current greater than the listed test condition'"
+        }
+      }
+    },
+    "totalCurrent": {
+      "absolute": {
+        "value": "200 mA",
+        "where": "Section 29.1 Absolute Maximum Ratings, DS40002061B page 308: DC current VCC and GND pins 200.0 mA"
+      }
+    },
+    "banks": [
+      {
+        "name": "source group 1 (PC0-PC5, PD0-PD4, ADC7, RESET)",
+        "pins": [
+          "A0",
+          "A1",
+          "A2",
+          "A3",
+          "A4",
+          "A5",
+          "D0",
+          "D1",
+          "D2",
+          "D3",
+          "D4"
+        ],
+        "vccio": {
+          "value": "5 V",
+          "source": "arduino-uno-rev3-techspecs",
+          "where": "Tech Specs: 'I/O Voltage: 5V' (VCC of the MCU = +5V rail per schematic)"
+        },
+        "maxCurrent": {
+          "recommended": {
+            "value": "150 mA",
+            "vcc": "5 V",
+            "where": "Table 30-1 (Common DC characteristics, TA=-40..105 °C, VCC=1.8..5.5 V), DS40002061B pages 322-323, note 3 (IOH sums): 'The sum of all IOH, for ports C0 - C5, D0- D4, ADC7, RESET should not exceed 150mA'"
+          }
+        }
+      },
+      {
+        "name": "source group 2 (PB0-PB5, PD5-PD7, ADC6, XTAL1, XTAL2)",
+        "pins": [
+          "D8",
+          "D9",
+          "D10",
+          "D11",
+          "D12",
+          "D13",
+          "D5",
+          "D6",
+          "D7"
+        ],
+        "vccio": {
+          "value": "5 V",
+          "source": "arduino-uno-rev3-techspecs",
+          "where": "Tech Specs: 'I/O Voltage: 5V' (VCC of the MCU = +5V rail per schematic)"
+        },
+        "maxCurrent": {
+          "recommended": {
+            "value": "150 mA",
+            "vcc": "5 V",
+            "where": "Table 30-1 (Common DC characteristics, TA=-40..105 °C, VCC=1.8..5.5 V), DS40002061B pages 322-323, note 3 (IOH sums): 'The sum of all IOH, for ports B0 - B5, D5 - D7, ADC6, XTAL1, XTAL2 should not exceed 150mA'"
+          }
+        }
+      },
+      {
+        "name": "sink group 1 (PC0-PC5, ADC7, ADC6)",
+        "pins": [
+          "A0",
+          "A1",
+          "A2",
+          "A3",
+          "A4",
+          "A5"
+        ],
+        "vccio": {
+          "value": "5 V",
+          "source": "arduino-uno-rev3-techspecs",
+          "where": "Tech Specs: 'I/O Voltage: 5V' (VCC of the MCU = +5V rail per schematic)"
+        },
+        "maxCurrent": {
+          "recommended": {
+            "value": "100 mA",
+            "vcc": "5 V",
+            "where": "Table 30-1 (Common DC characteristics, TA=-40..105 °C, VCC=1.8..5.5 V), DS40002061B pages 322-323, note 4 (IOL sums): 'The sum of all IOL, for ports C0 - C5, ADC7, ADC6 should not exceed 100mA'"
+          }
+        }
+      },
+      {
+        "name": "sink group 2 (PB0-PB5, PD5-PD7, XTAL1, XTAL2)",
+        "pins": [
+          "D8",
+          "D9",
+          "D10",
+          "D11",
+          "D12",
+          "D13",
+          "D5",
+          "D6",
+          "D7"
+        ],
+        "vccio": {
+          "value": "5 V",
+          "source": "arduino-uno-rev3-techspecs",
+          "where": "Tech Specs: 'I/O Voltage: 5V' (VCC of the MCU = +5V rail per schematic)"
+        },
+        "maxCurrent": {
+          "recommended": {
+            "value": "100 mA",
+            "vcc": "5 V",
+            "where": "Table 30-1 (Common DC characteristics, TA=-40..105 °C, VCC=1.8..5.5 V), DS40002061B pages 322-323, note 4 (IOL sums): 'The sum of all IOL, for ports B0 - B5, D5 - D7, XTAL1, XTAL2 should not exceed 100mA'"
+          }
+        }
+      },
+      {
+        "name": "sink group 3 (PD0-PD4, RESET)",
+        "pins": [
+          "D0",
+          "D1",
+          "D2",
+          "D3",
+          "D4"
+        ],
+        "vccio": {
+          "value": "5 V",
+          "source": "arduino-uno-rev3-techspecs",
+          "where": "Tech Specs: 'I/O Voltage: 5V' (VCC of the MCU = +5V rail per schematic)"
+        },
+        "maxCurrent": {
+          "recommended": {
+            "value": "100 mA",
+            "vcc": "5 V",
+            "where": "Table 30-1 (Common DC characteristics, TA=-40..105 °C, VCC=1.8..5.5 V), DS40002061B pages 322-323, note 4 (IOL sums): 'The sum of all IOL, for ports D0 - D4, RESET should not exceed 100mA'"
+          }
+        }
+      }
+    ],
+    "regulator": {
+      "part": "NCP1117ST50T3G",
+      "output": {
+        "value": "5 V",
+        "source": "arduino-a000066-schematic",
+        "where": "Schematic: U1 NCP1117ST50T3G, VIN -> +5V"
+      },
+      "maxCurrent": {
+        "value": "1 A",
+        "source": "onsemi-ncp1117",
+        "where": "NCP1117/D Rev. 31 page 1, Features: 'Output Current in Excess of 1.0 A'; Electrical Characteristics: output current limit min 1000 mA (Vin-Vout = 5 V, 25 °C)"
+      }
+    },
+    "note": "Logic levels and limits come from Microchip DS40002061B. That revision prints NO common DC characteristics table in section 29 (TA -40..85 °C; checked visually, page 308 goes straight from 29.1 to the per-device ICC tables); the only common DC table is Table 30-1 (TA -40..105 °C, pages 322-323), whose VOH/VOL rows are split by TA, so the TA = 85 °C rows are used. Absolute maximum ratings are identical in 29.1 (p. 308) and 30.1 (p. 322). VIH/VIL use the 'except XTAL1 and RESET' rows for VCC 2.4-5.5 V; RESET has its own levels in pinOverrides. Banks: the datasheet defines current SUMS by port group (notes 3 and 4 of Table 30-1), and the source (IOH, 150 mA) and sink (IOL, 100 mA) groups are different, so they are listed as separate 'source group'/'sink group' banks; only a recommended limit is printed, no absolute one. Port-to-Arduino-pin mapping (PD0-7 = D0-D7, PB0-5 = D8-D13, PC0-5 = A0-A5, ADC6/ADC7 = A6/A7, PC6 = RESET) is read from the board schematic. XTAL1/XTAL2 carry the 16 MHz crystal/resonator and are not on the headers. totalCurrent.absolute = 'DC Current VCC and GND Pins 200.0 mA' (29.1); totalCurrent.recommended omitted (not printed; only the group sums are). Omitted on purpose: pullDown (the I/O ports have no pull-down), fiveVoltTolerant (not stated; the absolute pin limit is VCC+0.5 V, which is 5.5 V at VCC = 5 V). recommended source/sink 20 mA = the DC-characteristics test condition, which the datasheet says is the most it guarantees; Arduino's tech specs also print 'DC Current per I/O Pin: 20 mA'. UNO-specific: the board uses the DIP ATmega328P-PU (schematic), which has no ADC6/ADC7, so A6/A7 are absent from the banks. The datasheet's topology table (page 5) names the 5 V regulator 'SPX1117M3-L-5' while the schematic names NCP1117ST50T3G; the schematic part is used (both are 1117-family 5 V LDOs, probably alternates). A second regulator, U2 LP2985-33DBVR (+5V -> +3V3, 150 mA part rating), is described on the 3V3 power entry because 'regulator' holds one object. Arduino's text says the main processor runs 'at up to 20 MHz' but the board clock is 16 MHz (Tech Specs); irrelevant for electrical limits. 5V pin output current: not printed by Arduino, omitted. The legacy '3.3V pin 50 mA' figure seen on older Arduino pages is not in the current documents and was not used. RESET is not a signal pin of this file; its own values: {\"vih\": {\"value\": \"4.5 V\", \"vcc\": \"5 V\", \"where\": \"Table 30-1 (Common DC characteristics, TA=-40..105 °C, VCC=1.8..5.5 V), DS40002061B pages 322-323: VIH2 RESET pin, VCC = 1.8-5.5 V, min 0.9 VCC; computed 0.9 x 5 V\"}, \"vil\": {\"value\": \"0.5 V\", \"vcc\": \"5 V\", \"where\": \"Table 30-1 (Common DC characteristics, TA=-40..105 °C, VCC=1.8..5.5 V), DS40002061B pages 322-323: VIL2 RESET pin, VCC = 1.8-5.5 V, max 0.1 VCC; computed 0.1 x 5 V\"}, \"pullUp\": {\"min\": \"30 kΩ\", \"max\": \"60 kΩ\", \"where\": \"Table 30-1 (Common DC characteristics, TA=-40..105 °C, VCC=1.8..5.5 V), DS40002061B pages 322-323: RRST reset pull-up resistor, min 30 kΩ, max 60 kΩ\"}, \"absolute\": {\"maxPinVoltage\": {\"value\": \"13 V\", \"where\": \"Section 29.1 Absolute Maximum Ratings, DS40002061B page 308: voltage on RESET with respect to ground -0.5 V to +13.0 V\"}, \"minPinVoltage\": {\"value\": \"-0.5 V\", \"where\": \"Section 29.1 Absolute Maximum Ratings, DS40002061B page 308: voltage on RESET with respect to ground -0.5 V to +13.0 V\"}}} The port groups also count RESET (and XTAL1/XTAL2, ADC6/ADC7 where the board has no such pin), which this file does not list as signal pins."
+  },
   "pins": [
     {
       "name": "D0",

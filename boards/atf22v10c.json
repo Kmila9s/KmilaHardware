@@ -1,0 +1,285 @@
+{
+  "$schema": "./schema.json",
+  "id": "atf22v10c",
+  "name": "Microchip ATF22V10C (DIP-24)",
+  "mcu": "ATF22V10C",
+  "voltage": 5.0,
+  "verified": false,
+  "verifiedNote": "Solo catálogo (HW-E9): sin firmware de puente; sus pines y datos eléctricos son para el simulador de circuitos. Los nombres P1…Pn son los pines del encapsulado DIP; VCC y GND están en power.",
+  "sources": [
+    {
+      "id": "atf22v10c-ds",
+      "publisher": "Microchip Technology (Atmel)",
+      "title": "Atmel ATF22V10C / ATF22V10CQ High-performance Electrically Erasable Programmable Logic Device datasheet",
+      "document": "0735U-PLD-7/10 (rev. U, July 2010)",
+      "url": "https://ww1.microchip.com/downloads/en/DeviceDoc/doc0735.pdf"
+    }
+  ],
+  "power": [
+    {
+      "name": "VCC",
+      "role": "in",
+      "voltage": {
+        "value": "5 V",
+        "where": "§4 DC and AC Operating Conditions, p. 3: VCC Power Supply, Commercial 5V ± 5%"
+      },
+      "minVoltage": {
+        "value": "4.75 V",
+        "where": "§4 DC and AC Operating Conditions, p. 3: Commercial 5V ± 5% → 5 × 0.95"
+      },
+      "maxVoltage": {
+        "value": "5.25 V",
+        "where": "§4 DC and AC Operating Conditions, p. 3: Commercial 5V ± 5% → 5 × 1.05"
+      },
+      "maxCurrent": {
+        "value": "150 mA",
+        "where": "§4.1 DC Characteristics, p. 4: ICC2 clocked power supply current, VCC = Max, outputs open, f = 15 MHz, C-5/7/10 Com. max 150.0 mA (standby ICC max 130.0 mA)"
+      },
+      "note": "pin 24 (DIP-24, Figure 2-2 DIP/SOIC, p. 2). Absolute maximum: voltage on any pin with respect to ground -2.0 V to +7.0 V (§3, p. 3); no separate VCC line is printed."
+    },
+    {
+      "name": "GND",
+      "role": "ground",
+      "note": "pin 12 (DIP-24, Figure 2-2 DIP/SOIC, p. 2)"
+    }
+  ],
+  "electrical": {
+    "source": "atf22v10c-ds",
+    "supply": {
+      "value": "5 V",
+      "where": "§4, p. 3: VCC +5V supply (Table 2-1) at 5V ± 5% commercial"
+    },
+    "io": {
+      "vih": {
+        "value": "2.0 V",
+        "where": "§4.1 DC Characteristics, p. 4: VIH min 2.0 V (max VCC + 0.75 V)"
+      },
+      "vil": {
+        "value": "0.8 V",
+        "where": "§4.1 DC Characteristics, p. 4: VIL max 0.8 V (min -0.5 V)"
+      },
+      "voh": {
+        "value": "2.4 V",
+        "at": "-4 mA",
+        "vcc": "4.75 V",
+        "where": "§4.1 DC Characteristics, p. 4: VOH min 2.4 V, IOH = -4.0 mA, VIN = VIH or VIL, VCC = Min"
+      },
+      "vol": {
+        "value": "0.5 V",
+        "at": "16 mA",
+        "vcc": "4.75 V",
+        "where": "§4.1 DC Characteristics, p. 4: VOL max 0.5 V, IOL = 16 mA (Com., Ind.), VCC = Min"
+      },
+      "leakage": {
+        "value": "10 µA",
+        "where": "§4.1 DC Characteristics, p. 4: IIL max -10.0 µA (0 ≤ VIN ≤ VIL max) and IIH max 10.0 µA (3.5 V ≤ VIN ≤ VCC), input or I/O"
+      },
+      "absolute": {
+        "maxPinVoltage": {
+          "value": "7.0 V",
+          "where": "§3 Absolute Maximum Ratings, p. 3: voltage on any pin with respect to ground -2.0 V to +7.0 V; note 1: output pin DC max is VCC + 0.75 V (7.0 V only for overshoot pulses < 20 ns)"
+        },
+        "minPinVoltage": {
+          "value": "-0.6 V",
+          "where": "§3 Absolute Maximum Ratings, p. 3, note 1: minimum voltage is -0.6 V DC, which may undershoot to -2.0 V for pulses < 20 ns"
+        }
+      },
+      "recommended": {
+        "maxPinVoltage": {
+          "value": "5.75 V",
+          "where": "§4.1 DC Characteristics, p. 4: VIH max VCC + 0.75 V with VCC = 5.0 V"
+        },
+        "minPinVoltage": {
+          "value": "-0.5 V",
+          "where": "§4.1 DC Characteristics, p. 4: VIL min -0.5 V"
+        },
+        "sourceCurrent": {
+          "value": "4 mA",
+          "where": "§4.1 DC Characteristics, p. 4: IOH = -4.0 mA is the VOH test condition (no separate IOH max is printed)"
+        },
+        "sinkCurrent": {
+          "value": "16 mA",
+          "where": "§4.1 DC Characteristics, p. 4: IOL = 16 mA (Com., Ind.) is the VOL test condition (no separate IOL max is printed)"
+        }
+      }
+    },
+    "note": "DIP-24 pinout (Figure 2-2 DIP/SOIC, p. 2; Table 2-1 pin names): pin 1 = CLK/IN (clock or logic input); pins 2-3 and 5-11 = IN (dedicated logic inputs); pin 4 = IN/PD (logic input, or power-down pin when PD is enabled in the design file, §9 p. 8); pin 13 = IN (dedicated input); pins 14-23 = I/O (10 bidirectional I/O macrocells); pin 12 = GND; pin 24 = VCC. Pin keeper (§8 Input and I/O Pin-keeper Circuits, p. 8): every input and I/O pin has a pin-keeper (weak feedback inverter) that holds the previous logic level instead of a pull-up or pull-down; no DC current is needed to hold a level; typical overdrive current 40 µA. Therefore pullUp/pullDown are omitted on purpose (no resistor is specified). Output short-circuit current IOS max -130 mA at VOUT = 0.5 V, not more than one output at a time, max 30 s (§4.1, p. 4). Standby ICC (C-5/7/10 Com.) typ 85 mA / max 130 mA; power-down IPD Com. typ 10 µA / max 500 µA (§4.1, p. 4). Omitted on purpose: absolute source/sink current per pin and totalCurrent (not printed; only the VOL/VOH test currents are given, used as recommended limits); fiveVoltTolerant (not stated; the part itself is a 5 V device, VIH max VCC + 0.75 V); banks (single VCC, no banks). Absolute max lists the table range -2.0 V to +7.0 V; minPinVoltage uses the DC value -0.6 V from note 1, maxPinVoltage keeps the table's 7.0 V (for outputs the DC max is VCC + 0.75 V). Industrial (5V ± 10%) and military values exist in the same tables; only commercial is used here. The datasheet is the Atmel document hosted on Microchip's site (Atmel acquired by Microchip)."
+  },
+  "pins": [
+    {
+      "name": "P1",
+      "number": 1,
+      "caps": [
+        "in"
+      ],
+      "note": "entrada o reloj de los registros (CLK)"
+    },
+    {
+      "name": "P2",
+      "number": 2,
+      "caps": [
+        "in"
+      ]
+    },
+    {
+      "name": "P3",
+      "number": 3,
+      "caps": [
+        "in"
+      ]
+    },
+    {
+      "name": "P4",
+      "number": 4,
+      "caps": [
+        "in"
+      ]
+    },
+    {
+      "name": "P5",
+      "number": 5,
+      "caps": [
+        "in"
+      ]
+    },
+    {
+      "name": "P6",
+      "number": 6,
+      "caps": [
+        "in"
+      ]
+    },
+    {
+      "name": "P7",
+      "number": 7,
+      "caps": [
+        "in"
+      ]
+    },
+    {
+      "name": "P8",
+      "number": 8,
+      "caps": [
+        "in"
+      ]
+    },
+    {
+      "name": "P9",
+      "number": 9,
+      "caps": [
+        "in"
+      ]
+    },
+    {
+      "name": "P10",
+      "number": 10,
+      "caps": [
+        "in"
+      ]
+    },
+    {
+      "name": "P11",
+      "number": 11,
+      "caps": [
+        "in"
+      ]
+    },
+    {
+      "name": "P13",
+      "number": 13,
+      "caps": [
+        "in"
+      ]
+    },
+    {
+      "name": "P14",
+      "number": 14,
+      "caps": [
+        "in",
+        "out"
+      ],
+      "note": "E/S de macrocelda"
+    },
+    {
+      "name": "P15",
+      "number": 15,
+      "caps": [
+        "in",
+        "out"
+      ],
+      "note": "E/S de macrocelda"
+    },
+    {
+      "name": "P16",
+      "number": 16,
+      "caps": [
+        "in",
+        "out"
+      ],
+      "note": "E/S de macrocelda"
+    },
+    {
+      "name": "P17",
+      "number": 17,
+      "caps": [
+        "in",
+        "out"
+      ],
+      "note": "E/S de macrocelda"
+    },
+    {
+      "name": "P18",
+      "number": 18,
+      "caps": [
+        "in",
+        "out"
+      ],
+      "note": "E/S de macrocelda"
+    },
+    {
+      "name": "P19",
+      "number": 19,
+      "caps": [
+        "in",
+        "out"
+      ],
+      "note": "E/S de macrocelda"
+    },
+    {
+      "name": "P20",
+      "number": 20,
+      "caps": [
+        "in",
+        "out"
+      ],
+      "note": "E/S de macrocelda"
+    },
+    {
+      "name": "P21",
+      "number": 21,
+      "caps": [
+        "in",
+        "out"
+      ],
+      "note": "E/S de macrocelda"
+    },
+    {
+      "name": "P22",
+      "number": 22,
+      "caps": [
+        "in",
+        "out"
+      ],
+      "note": "E/S de macrocelda"
+    },
+    {
+      "name": "P23",
+      "number": 23,
+      "caps": [
+        "in",
+        "out"
+      ],
+      "note": "E/S de macrocelda"
+    }
+  ]
+}
