@@ -82,3 +82,5 @@ kvfpga-oracle:
         - dotnet build host/Kmila.Hardware.Oracle -c Release -p:TargetFrameworks=net10.0 -p:KvfpgaSkip=true
         - dotnet run --project host/Kmila.Hardware.Oracle -c Release -p:TargetFrameworks=net10.0 --no-build -- cells --check
         - dotnet run --project host/Kmila.Hardware.Oracle -c Release -p:TargetFrameworks=net10.0 --no-build -- regen --cases ../SimulatorBench/Cases --parallel 2 --check
+        # HW-E10: the tri-state cases (D-HW40), their netlists and GHDL's traces.
+        - dotnet run --project host/Kmila.Hardware.Oracle -c Release -p:TargetFrameworks=net10.0 --no-build -- tristate --check

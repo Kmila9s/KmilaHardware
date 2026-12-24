@@ -1,6 +1,6 @@
 -- HW-E10: bidir_bus with the testbench as the other device on the bus (`ext`, 'Z' while the design drives): it writes
--- A5, reads it back, writes 3C, reads it, lets the design take its own value, and ends with the bus driven from
--- outside. Inputs change on the clock's falling edges. The oracle traces its ports (tools/oracle.sh tristate).
+-- A5, reads it back, writes 3C, reads it, lets the design take its own value, drives the bus from outside, and ends
+-- with nobody driving it ('Z'). Inputs change on the clock's falling edges. The oracle traces its ports (tools/oracle.sh tristate).
 library ieee;
 use ieee.std_logic_1164.all;
 
@@ -54,6 +54,8 @@ begin
     wait until falling_edge(clk);
     ext <= (others => 'Z');
     oe <= '1';
+    wait until falling_edge(clk);
+    oe <= '0';  -- nobody drives the bus: it floats ('Z')
     wait;
   end process;
 end architecture;

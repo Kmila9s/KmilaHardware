@@ -5,6 +5,8 @@
 #   tools/oracle.sh census --cases ../SimulatorBench/Cases --out census.tsv
 #   tools/oracle.sh cells --out conformance/kvfpga/cells.txt
 #   tools/oracle.sh regen --cases ../SimulatorBench/Cases [--check]     (conformance/kvfpga/bench/)
+#   tools/oracle.sh blocks [--check]                                    (conformance/kvfpga/blocks/)
+#   tools/oracle.sh tristate [--check]                                  (conformance/kvfpga/tristate/)
 # Arguments go to the oracle as they are; paths are relative to KmilaHardware.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)

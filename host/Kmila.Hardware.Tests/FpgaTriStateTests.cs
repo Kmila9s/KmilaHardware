@@ -191,6 +191,32 @@ public class FpgaTriStateTests
 
     // ---- Comparing with GHDL's trace ----
 
+    private static readonly string Folder = Path.Combine(AppContext.BaseDirectory, "conformance", "kvfpga", "tristate");
+
+    /// <summary>
+    /// Each case of conformance/kvfpga/tristate as GHDL runs it under its testbench (CASE.trace.gz, written by
+    /// tools/oracle.sh tristate), replayed on what yosys's tri-state script and the compiler make of it: the same ports at
+    /// every interval, 'Z' included. internal_bus has no 'Z' left at its ports (synthesis makes logic of it).
+    /// </summary>
+    [Theory]
+    [InlineData("tri_buffer", true)]
+    [InlineData("bidir_bus", true)]
+    [InlineData("open_drain", true)]
+    [InlineData("const_z", true)]
+    [InlineData("internal_bus", false)]
+    [InlineData("two_drivers_out", true)]
+    public void The_virtual_FPGA_gives_what_GHDL_gives_Z_included(string top, bool releases)
+    {
+        string origin = $"tristate/{top}", netlistPath = Path.Combine(Folder, top + ".json.gz"), tracePath = Path.Combine(Folder, top + ".trace.gz");
+        Assert.True(File.Exists(tracePath), $"{tracePath} is missing: run 'tools/oracle.sh tristate' (GHDL and yosys) and commit it.");
+        var compiled = BitstreamCompiler.Compile(new YosysJsonSource(FpgaFiles.ReadText(netlistPath), netlistPath).Read(top));
+        Assert.True(compiled.Warnings.Count == 0, $"{origin}: no warnings expected: {string.Join("; ", compiled.Warnings)}");
+        using var fpga = NativeFpga.Open(compiled.Bitstream.ToBytes(), origin);
+        var report = TraceReplay.Run(fpga, FpgaTrace.Parse(FpgaFiles.ReadText(tracePath), tracePath), origin);
+        Assert.True(report.Matches && report.Compared > 0 && report.Released > 0 == releases,
+            $"{origin}: expected every value to match{(releases ? ", some with a bit released" : ", none released")}: {report.Describe()}");
+    }
+
     [Fact]
     public void A_trace_with_an_inout_writes_and_reads_back_the_same()
     {

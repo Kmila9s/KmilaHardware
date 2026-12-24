@@ -5,3 +5,7 @@ obj/
 *.user
 .DS_Store
 TestResults/
+
+# GHDL's executables and objects, left where a testbench ran (ghdl --elab-run)
+e~*.o
+*_tb
