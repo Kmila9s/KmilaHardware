@@ -32,7 +32,7 @@ host:
     stage: test
     image: mcr.microsoft.com/dotnet/sdk:10.0-noble
     variables:
-        SIBLINGS: "Parser LibraryCompiler Interpreter TimeMachine Debugger"
+        SIBLINGS: "Core Parser LibraryCompiler Interpreter TimeMachine Debugger"
     before_script:
         # cmake and g++ build the virtual FPGA's native core (core/, libkvfpga.so) for the cosimulation tests.
         - apt-get update -qq && apt-get install -y -qq --no-install-recommends cmake g++ make > /dev/null
@@ -75,7 +75,7 @@ kvfpga-oracle:
     extends: .yosys
     timeout: 1h
     variables:
-        SIBLINGS: "Parser LibraryCompiler Interpreter TimeMachine Debugger SimulatorBench"
+        SIBLINGS: "Core Parser LibraryCompiler Interpreter TimeMachine Debugger SimulatorBench"
     script:
         - !reference [.clone-siblings, script]
         # The oracle only compiles netlists (managed code): the native core is not needed here.

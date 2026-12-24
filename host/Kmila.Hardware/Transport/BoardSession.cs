@@ -6,8 +6,23 @@ namespace Kmila.Hardware.Transport;
 /// <summary>A failure talking to a board; the message says what, where (the port) and what to do (rule 25).</summary>
 public sealed class BoardException(string message, Exception? inner = null) : Exception(message, inner)
 {
-    /// <summary>The order went out and no answer came in time (the board busy, or the answer lost on the link).</summary>
-    public bool NoAnswer { get; init; }
+    /// <summary>What kind of failure this is, for whoever decides what comes next (ask again, or connect again).</summary>
+    public BoardFailure Kind { get; internal set; }
+}
+
+/// <summary>What kind of failure a <see cref="BoardException"/> is; its message says the rest (what, where, what to do).</summary>
+public enum BoardFailure
+{
+    /// <summary>Anything else: an address that leads nowhere, a busy board, a firmware without what was asked, a key…</summary>
+    Other,
+    /// <summary>The order went out and no answer came in time (the board busy, or the answer lost on the link): asking
+    /// again may work.</summary>
+    NoAnswer,
+    /// <summary>The board answered and refused the order (an ACK with a status): asking the same again gets the same.</summary>
+    Refused,
+    /// <summary>The session stopped working (the link closed, the board restarted, a frame altered on the way): every
+    /// later order fails the same way until the board is connected again.</summary>
+    SessionEnded,
 }
 
 /// <summary>What carries a session's bytes: a serial port (USB) or a TCP connection over Wi-Fi (revision 2).</summary>
@@ -401,17 +416,25 @@ public sealed partial class BoardSession : IAsyncDisposable
         var tcs = _pendingPong = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var started = System.Diagnostics.Stopwatch.StartNew();
         await SendAsync(Messages.Ping(NextSeq()), ct).ConfigureAwait(false);
-        if (await Task.WhenAny(tcs.Task, Task.Delay(timeout, ct)).ConfigureAwait(false) != tcs.Task)
+        try
+        {
+            // The session may fail while waiting: that failure, not a PONG. WaitAsync drops its timer with the PONG (a
+            // keep-alive pings every second).
+            await tcs.Task.WaitAsync(timeout, ct).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
         {
             ThrowIfFaulted();
-            throw new BoardException($"{_where}: no PONG in {timeout.TotalMilliseconds:0} ms.{SilenceHint}");
+            throw new BoardException($"{_where}: no PONG in {timeout.TotalMilliseconds:0} ms.{SilenceHint}") { Kind = BoardFailure.NoAnswer };
         }
-        await tcs.Task.ConfigureAwait(false); // the session may have failed while waiting: that failure, not a PONG
         return started.Elapsed;
     }
 
     /// <summary>How often <see cref="KeepOpenAsync"/> pings: well inside the board's 3 s over USB.</summary>
     public static readonly TimeSpan KeepOpenEvery = TimeSpan.FromSeconds(1);
+
+    /// <summary>How long since the last frame went to the board: the silence the board counts (3 s over USB, 15 s over Wi-Fi).</summary>
+    internal TimeSpan SinceLastSent => Volatile.Read(ref _lastSentAt) is var at and not 0 ? System.Diagnostics.Stopwatch.GetElapsedTime(at) : TimeSpan.MaxValue;
 
     /// <summary>
     /// Waits <paramref name="time"/> with the session open: a PING every <see cref="KeepOpenEvery"/>. A board ends a
@@ -452,13 +475,18 @@ public sealed partial class BoardSession : IAsyncDisposable
                 ThrowIfFaulted();
                 throw new BoardException(acknowledged
                     ? $"{_where}: the board did not acknowledge «{what}» in {timeout.TotalMilliseconds:0} ms.{SilenceHint}"
-                    : $"{_where}: the board did not answer «{what}» in {timeout.TotalMilliseconds:0} ms.{SilenceHint}") { NoAnswer = true };
+                    : $"{_where}: the board did not answer «{what}» in {timeout.TotalMilliseconds:0} ms.{SilenceHint}") { Kind = BoardFailure.NoAnswer };
             }
             var answer = await tcs.Task.ConfigureAwait(false);
             if (answer.Type == MessageType.Ack && Messages.ParseAck(answer).Status is var status && status != AckStatus.Ok)
             {
+                // The board has no session for this PC (it restarted, or stopped hearing from it): this session is over, as
+                // when an unasked ACK says so; nothing more can be asked of it, not even why.
+                if (status == AckStatus.NoSession)
+                    throw Fail(new BoardException($"{_where}: the board refused to {what}: {Messages.Describe(status)}.{SilenceBefore(status, silence)}"));
                 string more = explain is null ? "" : await explain(ct).ConfigureAwait(false);
-                throw new BoardException($"{_where}: the board refused to {what}: {Messages.Describe(status)}{more}.{SilenceBefore(status, silence)}");
+                throw new BoardException($"{_where}: the board refused to {what}: {Messages.Describe(status)}{more}.{SilenceBefore(status, silence)}")
+                    { Kind = BoardFailure.Refused };
             }
             return answer;
         }
@@ -489,7 +517,7 @@ public sealed partial class BoardSession : IAsyncDisposable
                 chunk.AddRange(bytes);
             }
             await WriteChunkAsync(chunk, ct).ConfigureAwait(false);
-            _lastSentAt = System.Diagnostics.Stopwatch.GetTimestamp();
+            Volatile.Write(ref _lastSentAt, System.Diagnostics.Stopwatch.GetTimestamp());
         }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException or TimeoutException)
         {
@@ -665,6 +693,7 @@ public sealed partial class BoardSession : IAsyncDisposable
     {
         if (Fault is null)
         {
+            fault.Kind = BoardFailure.SessionEnded;
             Fault = fault;
             _pendingHello?.Reply.TrySetException(fault);
             _pendingPong?.TrySetException(fault);

@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Globalization;
 
 namespace Kmila.Hardware.Protocol;
 
@@ -61,6 +62,18 @@ public enum FpgaProblem : byte
 public sealed record FpgaRunSettings(FpgaRunMode Mode, byte ClockPort, uint MilliHz, uint Cycles)
 {
     public const byte NoClock = 0xFF;
+
+    /// <summary>The run in words: «the board's timer at 4 Hz on port 0, 100 cycles», «as fast as the board goes…», «free…».</summary>
+    public string Describe()
+    {
+        string limit = Cycles == 0 ? "" : $", {Cycles} cycles";
+        return Mode switch
+        {
+            FpgaRunMode.Timer => string.Create(CultureInfo.InvariantCulture, $"the board's timer at {MilliHz / 1000.0:0.###} Hz on port {ClockPort}{limit}"),
+            FpgaRunMode.Fastest => $"as fast as the board goes, clock on port {ClockPort}{limit}",
+            _ => "free, with no generated clock (inputs only)",
+        };
+    }
 }
 
 /// <summary>Where a board's recording stands (FPGA_RECORD_REPLY, revision 5); the values of kvfpga_record.h.</summary>
@@ -245,6 +258,14 @@ public static partial class Messages
         r.End();
         return new FpgaWatchReply(cycles, values);
     }
+
+    /// <summary>The board's autorun in words: off, on for the .kbit it keeps, or given for another one.</summary>
+    public static string Describe(FpgaAutorunState autorun) => autorun switch
+    {
+        FpgaAutorunState.ThisBitstream => "on, for the .kbit the board keeps",
+        FpgaAutorunState.OtherBitstream => "given for another .kbit (no effect until given again)",
+        _ => "off",
+    };
 
     /// <summary>
     /// The board's last FPGA problem as a sentence: what happened, with the numbers the board gave and what to do.

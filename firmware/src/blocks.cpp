@@ -43,6 +43,7 @@ constexpr size_t kMaxPacket = KVFPGA_BLOCK_MAX_PACKET;   // any block type's lon
 constexpr uint32_t kIoStack = 4096;
 constexpr UBaseType_t kIoPriority = 2;
 constexpr BaseType_t kIoCore = 0;  // the radio's core; the FPGA runs on core 1
+constexpr uint32_t kEspNowSendEndMs = 1000;  // the longest a stop waits for the send in flight (it takes a few ms)
 constexpr int64_t kMdnsPort = 5353;  // Kmila's link port is kmila::kTcpPort (kmila_wifi_cfg.h)
 // The Nordic UART Service, which BLE terminals (nRF Connect, bleak scripts) know: the central writes RX, the board
 // notifies TX.
@@ -76,6 +77,8 @@ struct Driver {
   volatile uint16_t peer_port = 0;
   // ESP-NOW: one packet in flight; the radio's callback ends it
   volatile bool in_flight = false, done = false, ok = false;
+  uint32_t refused = 0;           // sends the radio did not take (esp_now_send failed), said at the stop
+  esp_err_t last_refusal = ESP_OK;
 };
 
 Driver drivers[kMaxBlocks];
@@ -286,8 +289,11 @@ uint32_t espnow_send(Driver& d, const uint8_t* data, uint32_t length, const uint
     }
   }
   d.in_flight = true;
-  if (esp_now_send(dest, data, length) != ESP_OK) {
-    // Not even on the air: finished and unconfirmed, as the design reads it at tx_done.
+  if (const esp_err_t err = esp_now_send(dest, data, length); err != ESP_OK) {
+    // Not even on the air: finished and unconfirmed, as the design reads it at tx_done. Why is said at the stop (the
+    // FPGA task does not log).
+    d.refused++;
+    d.last_refusal = err;
     d.in_flight = false;
     d.ok = false;
     d.done = true;
@@ -415,7 +421,20 @@ void stop_pwm(Driver& d) {
 
 void stop_uart(Driver& d) { uart_driver_delete(d.uart); }
 
-void stop_espnow(Driver&) {
+// The send in flight ends first: esp_now_deinit with one in flight races the Wi-Fi task, which at the send's end calls
+// the callback deinit has just cleared (a jump to 0 and a panic, about once in 120 stops on 0.7.0; core dump in NOTAS,
+// 2026-12-23). The FPGA task has stopped (stop_run), so nothing sends meanwhile; one tick more lets the Wi-Fi task
+// leave the callback that ended it.
+void stop_espnow(Driver& d) {
+  const uint32_t start = millis();
+  while (d.in_flight && millis() - start < kEspNowSendEndMs) vTaskDelay(1);
+  if (d.in_flight)
+    DEBUG_LOG(2, "ESP-NOW: its last send did not end within %u ms; stopping it anyway (the board may restart)",
+              unsigned(kEspNowSendEndMs));
+  vTaskDelay(1);
+  if (d.refused)
+    DEBUG_LOG(2, "ESP-NOW: the radio refused %u of the design's sends, the last with %s", unsigned(d.refused),
+              esp_err_to_name(d.last_refusal));
   esp_now_deinit();
   espnow = nullptr;
   wifi_blocks_radio(false);

@@ -107,7 +107,7 @@ internal sealed class PinMapValidator(PinMap map, BoardModel board, IReadOnlyLis
             var pin = board.Pin(b.Pin);
             if (pin is null)
             {
-                _problems.Add($"{at}: board '{board.Id}' has no pin '{b.Pin}'{PartList} (boards/{board.Id}.json).");
+                _problems.Add(NoPin(at, b.Pin));
                 continue;
             }
             if (pin.Reserved is { } why)
@@ -292,7 +292,7 @@ internal sealed class PinMapValidator(PinMap map, BoardModel board, IReadOnlyLis
     {
         var pin = board.Pin(name);
         if (pin is null)
-            _problems.Add($"{at}: board '{board.Id}' has no pin '{name}'{PartList} (boards/{board.Id}.json).");
+            _problems.Add(NoPin(at, name));
         else if (pin.Reserved is { } why)
         {
             _problems.Add($"{at}: pin {pin.Name} is reserved on {board.Name}: {why}.");
@@ -315,6 +315,11 @@ internal sealed class PinMapValidator(PinMap map, BoardModel board, IReadOnlyLis
     private string PortList => string.Join(", ", ports.Select(p => p.Name));
 
     // The on-board parts a map may name instead of a GPIO, for the «no such pin» message.
+    // A pin the board does not have, or none chosen yet (a map just written by kmila-board map new).
+    private string NoPin(string at, string name) => string.IsNullOrWhiteSpace(name)
+        ? $"{at}: no pin chosen yet: give it one of {board.Id}'s pins (GPIOn{(board.Onboard.Count == 0 ? "" : ", or a part: " + string.Join(", ", board.Onboard.Select(p => p.Name)))}; kmila-board boards lists them)."
+        : $"{at}: board '{board.Id}' has no pin '{name}'{PartList} (boards/{board.Id}.json).";
+
     private string PartList => board.Onboard.Count == 0 ? "" : $" nor a part named so (its parts: {string.Join(", ", board.Onboard.Select(p => $"{p.Name} on {p.Pin}"))})";
 
     private static string DescribeCaps(BoardPin pin) =>

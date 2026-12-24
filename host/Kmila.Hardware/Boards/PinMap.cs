@@ -164,7 +164,12 @@ public sealed record DisplayWidgetConfig
 }
 
 /// <summary>A board block of the design (HW-E6): its instance and its type in <see cref="Fpga.HardBlocks"/>.</summary>
-public sealed record DesignBlock(string Name, string Type);
+public sealed record DesignBlock(string Name, string Type)
+{
+    /// <summary>The board blocks among a design's instances (label, unit): those whose unit is a block type.</summary>
+    public static IReadOnlyList<DesignBlock> Among(IEnumerable<(string Label, string Unit)> instances) =>
+        [.. instances.Where(i => Fpga.HardBlocks.Find(i.Unit) is not null).Select(i => new DesignBlock(i.Label, i.Unit))];
+}
 
 /// <summary>A map file (maps/*.json): which board, and the bindings.</summary>
 public sealed record PinMap
@@ -204,22 +209,25 @@ public sealed record PinMap
     /// <summary>The design's clock port when the board's timer drives it (no pin feeds it); null otherwise.</summary>
     [JsonIgnore] public string? TimerClockPort => Clock is { Source: ClockKind.Timer } c ? SplitPort(c.Port).Name : null;
 
-    public static PinMap Load(string path)
+    public static PinMap Load(string path) => Parse(File.ReadAllText(path), path);
+
+    /// <summary>The map in <paramref name="text"/> (read from <paramref name="source"/>, which messages name).</summary>
+    public static PinMap Parse(string text, string source)
     {
         PinMap? map;
         try
         {
-            map = JsonSerializer.Deserialize<PinMap>(File.ReadAllText(path), BoardModel.Json);
+            map = JsonSerializer.Deserialize<PinMap>(text, BoardModel.Json);
         }
         catch (JsonException ex)
         {
-            throw new InvalidDataException($"{path}: not a valid map file at line {ex.LineNumber + 1}: {ex.Message}", ex);
+            throw new InvalidDataException($"{source}: not a valid map file at line {ex.LineNumber + 1}: {ex.Message}", ex);
         }
         catch (InvalidDataException ex)
         {
-            throw new InvalidDataException($"{path}: {ex.Message}", ex);
+            throw new InvalidDataException($"{source}: {ex.Message}", ex);
         }
-        return (map ?? throw new InvalidDataException($"{path}: empty map file.")) with { Source = path };
+        return (map ?? throw new InvalidDataException($"{source}: empty map file.")) with { Source = source };
     }
 
     /// <summary>

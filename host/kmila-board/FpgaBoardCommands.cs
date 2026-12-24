@@ -2,6 +2,7 @@ using System.Globalization;
 using Kmila.Hardware.Boards;
 using Kmila.Hardware.Fpga;
 using Kmila.Hardware.Protocol;
+using Kmila.Hardware.Service;
 using Kmila.Hardware.Transport;
 using Kmila.Shared.Services;
 
@@ -14,7 +15,7 @@ namespace Kmila.Hardware.Cli;
 /// </summary>
 internal static class FpgaBoardCommands
 {
-    private delegate Task<int> Command(BoardSession session, Options o, TimeSpan timeout, CancellationToken ct);
+    private delegate Task<int> Command(BoardHost host, Options o, CancellationToken ct);
 
     private static readonly Dictionary<string, Command> Commands = new(StringComparer.Ordinal)
     {
@@ -25,59 +26,63 @@ internal static class FpgaBoardCommands
         ["status"] = StatusAsync,
         ["watch"] = WatchAsync,
         ["autorun"] = AutorunAsync,
-        ["speed"] = SpeedAsync,
         ["erase"] = EraseAsync,
     };
 
-    // An array (not the dictionary's keys): FpgaCommands asks it whether a null command is one.
-    public static readonly string[] Names = [.. Commands.Keys];
+    // An array (not the dictionary's keys): FpgaCommands asks it whether a null command is one. speed measures the
+    // protocol itself, on its own session.
+    public static readonly string[] Names = [.. Commands.Keys, "speed"];
 
-    /// <summary>Runs <paramref name="sub"/>, one of <see cref="Names"/>, on the board --port or --board names.</summary>
+    /// <summary>Runs <paramref name="sub"/>, one of <see cref="Names"/>, on the board --port or --board names (BoardHost).</summary>
     public static async Task<int> RunAsync(string sub, Options o, CancellationToken ct)
     {
+        if (sub == "speed")
+            return await SpeedAsync(o, ct);
         var command = Commands[sub];
-        await using var board = await o.ConnectAsync(ct);
-        return await command(board.Session, o, o.Timeout ?? board.Session.Timeout, ct);
+        await using var host = Host(o);
+        await host.ConnectAsync(o.Address(), o.Connect(), ct);
+        return await command(host, o, ct);
     }
 
-    private static async Task<int> StopAsync(BoardSession session, Options o, TimeSpan timeout, CancellationToken ct)
+    /// <summary>The board service with this command line's choices (the catalog only when --boards is given).</summary>
+    internal static BoardHost Host(Options o) => new(new BoardHostOptions
     {
-        await session.FpgaStopAsync(timeout, ct);
+        BoardsDir = o.Get("--boards"),
+        IsClockName = ClockPortPolicy.IsClockPortName,
+        Timeout = o.Timeout,
+    });
+
+    private static async Task<int> StopAsync(BoardHost host, Options o, CancellationToken ct)
+    {
+        await host.StopAsync(ct);
         Console.WriteLine("la FPGA de la placa se detuvo; sus pines volvieron a entrada (el .kbit sigue guardado).");
         return 0;
     }
 
-    private static async Task<int> EraseAsync(BoardSession session, Options o, TimeSpan timeout, CancellationToken ct)
+    private static async Task<int> EraseAsync(BoardHost host, Options o, CancellationToken ct)
     {
-        await session.FpgaEraseAsync(timeout, ct);
+        await host.EraseAsync(ct);
         Console.WriteLine("la placa borró su .kbit y su arranque automático: vuelve a ser solo puente.");
         return 0;
     }
 
-    private static async Task<int> LoadAsync(BoardSession session, Options o, TimeSpan timeout, CancellationToken ct)
+    private static async Task<int> LoadAsync(BoardHost host, Options o, CancellationToken ct)
     {
         string path = o.Require("--kbit");
-        byte[] image = File.ReadAllBytes(path);
-        using (var fpga = NativeFpga.Open(image, path))  // refused here, with the core's reason, before it travels
-            if (fpga.Pins.Count == 0 && !fpga.Blocks.SelectMany(b => b.Params).Any(p => p.Kind == FpgaParamKind.Pin))
-                Console.WriteLine($"aviso: {path} has no board pins: on the board the design runs without touching any pin " +
-                                  "(build it with fpga build --map for the board's pins).");
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        await session.FpgaLoadAsync(image, null, timeout, ct);
-        watch.Stop();
+        var report = await host.LoadAsync(File.ReadAllBytes(path), path, null, ct);
+        if (report.Warning is { } warning)
+            Console.WriteLine($"aviso: {warning}");
         Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
-            $"{path}: {image.Length} bytes guardados en la placa en {watch.Elapsed.TotalMilliseconds:0} ms " +
-            $"({image.Length / 1024.0 / Math.Max(watch.Elapsed.TotalSeconds, 1e-9):0.0} KiB/s), CRC32 {Crc32.Compute(image):x8}"));
+            $"{path}: {report.Bytes} bytes guardados en la placa en {report.Elapsed.TotalMilliseconds:0} ms " +
+            $"({report.Bytes / 1024.0 / Math.Max(report.Elapsed.TotalSeconds, 1e-9):0.0} KiB/s), CRC32 {report.Crc32:x8}"));
         return 0;
     }
 
-    private static async Task<int> RunDesignAsync(BoardSession session, Options o, TimeSpan timeout, CancellationToken ct)
+    private static async Task<int> RunDesignAsync(BoardHost host, Options o, CancellationToken ct)
     {
-        var run = await SettingsAsync(session, o, timeout, ct);
-        await session.FpgaRunAsync(run, timeout, ct);
-        if (o.Flag("--autorun"))
-            await session.FpgaAutorunAsync(run, timeout, ct);
-        Console.WriteLine($"la FPGA de la placa corre: {Describe(run)}{(o.Flag("--autorun") ? "; también al encenderla" : "")}. " +
+        bool autorun = o.Flag("--autorun");
+        var run = await host.RunAsync(Request(o), autorun, ct);
+        Console.WriteLine($"la FPGA de la placa corre: {Describe(run)}{(autorun ? "; también al encenderla" : "")}. " +
                           "Sigue corriendo sin la PC; fpga stop la detiene.");
         return 0;
     }
@@ -85,25 +90,15 @@ internal static class FpgaBoardCommands
     // FPGA_RUN with «record» (revision 5): the board runs its .kbit recording what enters the design, and the PC drains
     // the recording into --out as it comes (KrecFile: chunk by chunk, so a session that falls leaves what came). It ends
     // when the run does (--cycles), when the board's buffer fills, or on Ctrl-C, which stops the run and takes the rest.
-    private static async Task<int> RecordAsync(BoardSession session, Options o, TimeSpan timeout, CancellationToken ct)
+    private static async Task<int> RecordAsync(BoardHost host, Options o, CancellationToken ct)
     {
         string output = o.Require("--out");
         var every = o.Int("--every") is int ms ? TimeSpan.FromMilliseconds(ms) : FpgaRecordingReader.Pause;
-        var run = await SettingsAsync(session, o, timeout, ct);
-        // Frames the PC sets aside (damaged on the link, or late): the reader asks those bytes again; counted, and each one
-        // said with KMILA_BOARD_TRACE=1.
-        int setAside = 0;
-        bool trace = Environment.GetEnvironmentVariable("KMILA_BOARD_TRACE") == "1";
-        session.Dropped += why =>
-        {
-            Interlocked.Increment(ref setAside);
-            if (trace) Console.Error.WriteLine($"aviso: {why}");
-        };
-        var reader = new FpgaRecordingReader(session, timeout);
+        var request = Request(o);
         using var file = new KrecFile.Writer(output);
-        await session.FpgaRunRecordedAsync(run, timeout, ct);
-        Console.WriteLine($"la FPGA de la placa corre grabando: {Describe(run)}. Ctrl-C la detiene y baja lo que falte.");
-        var reply = await reader.DrainAsync(data => file.Append(data), every, ct: ct);
+        var outcome = await host.RecordAsync(request, data => file.Append(data), every,
+            run => Console.WriteLine($"la FPGA de la placa corre grabando: {Describe(run)}. Ctrl-C la detiene y baja lo que falte."), ct);
+        var reply = outcome.Last;
         string end = reply.State switch
         {
             FpgaRecordState.Ended => $"la corrida terminó en el ciclo {reply.Cycles}",
@@ -112,84 +107,65 @@ internal static class FpgaBoardCommands
             _ => "la placa ya no tiene la grabación (otra orden cerró el diseño mientras se bajaba): el archivo tiene lo bajado hasta ahí",
         };
         Console.WriteLine($"{output}: {file.Bytes} bytes; {end}. kmila-board fpga replay --kbit {o.Get("--kbit")} --rec {output} la reproduce.");
-        if (reader.Retries > 0 || setAside > 0)
-            Console.WriteLine($"enlace: {setAside} tramas de la placa llegaron dañadas o tarde y {reader.Retries} lecturas se pidieron de nuevo; " +
+        if (outcome.Retries > 0 || outcome.SetAside > 0)
+            Console.WriteLine($"enlace: {outcome.SetAside} tramas de la placa llegaron dañadas o tarde y {outcome.Retries} lecturas se pidieron de nuevo; " +
                               "la grabación está completa (cada lectura pide desde el último byte recibido).");
         return reply.State == FpgaRecordState.None ? 1 : 0;
     }
 
-    private static async Task<int> AutorunAsync(BoardSession session, Options o, TimeSpan timeout, CancellationToken ct)
+    private static async Task<int> AutorunAsync(BoardHost host, Options o, CancellationToken ct)
     {
         if (o.Flag("--off"))
         {
-            await session.FpgaAutorunAsync(null, timeout, ct);
+            await host.AutorunAsync(null, ct);
             Console.WriteLine("la placa ya no corre su .kbit al encender.");
             return 0;
         }
-        var run = await SettingsAsync(session, o, timeout, ct);
-        await session.FpgaAutorunAsync(run, timeout, ct);
-        Console.WriteLine($"al encender, la placa correrá su .kbit: {Describe(run)}.");
+        var run = await host.AutorunAsync(Request(o), ct);
+        Console.WriteLine($"al encender, la placa correrá su .kbit: {Describe(run!)}.");
         return 0;
     }
 
-    // FPGA_RUN's settings from --hz/--fastest/--free, --clock, --cycles and the map's clock, with the clock port found in
-    // --kbit, which must be the .kbit the board keeps.
-    private static async Task<FpgaRunSettings> SettingsAsync(BoardSession session, Options o, TimeSpan timeout, CancellationToken ct)
+    // The run --hz/--fastest/--free, --clock, --cycles and the map's clock ask for, on --kbit (the .kbit the board keeps,
+    // where the service finds the clock port by name).
+    private static FpgaRunRequest Request(Options o)
     {
         var map = o.Get("--map") is { } mapPath ? PinMap.Load(mapPath) : null;
-        string? hz = o.Get("--hz") ?? (map?.TimerClockPort is null ? null : map.Clock!.EffectiveHz?.ToString(CultureInfo.InvariantCulture));
-        int modes = (hz is null ? 0 : 1) + (o.Flag("--fastest") ? 1 : 0) + (o.Flag("--free") ? 1 : 0);
+        double? frequency = o.Hz() ?? (map?.TimerClockPort is null ? null : map.Clock!.EffectiveHz);
+        int modes = (frequency is null ? 0 : 1) + (o.Flag("--fastest") ? 1 : 0) + (o.Flag("--free") ? 1 : 0);
         if (modes != 1)
             throw new UsageException("say how the board clocks the design: --hz F (its timer; or the map's timer clock), --fastest " +
                                      "(one cycle after another) or --free (no clock: inputs only), one of them.");
-        uint cycles = (uint)(o.Int("--cycles") ?? 0);
-        if (o.Flag("--free"))
-        {
-            if (cycles != 0 || o.Get("--clock") is not null)
-                throw new UsageException("--free runs without a generated clock: it does not go with --clock or --cycles.");
-            return new FpgaRunSettings(FpgaRunMode.Free, FpgaRunSettings.NoClock, 0, 0);
-        }
-        byte port = await ClockPortAsync(session, o, o.Get("--clock") ?? map?.TimerClockPort, timeout, ct);
-        if (!o.Flag("--fastest"))
-        {
-            if (!double.TryParse(hz, NumberStyles.Float, CultureInfo.InvariantCulture, out double f) || f <= 0 || f * 1000 > uint.MaxValue)
-                throw new UsageException($"--hz expects a frequency in Hz greater than 0 (0.5, 2, 1000…), got '{hz}'.");
-            return new FpgaRunSettings(FpgaRunMode.Timer, port, (uint)Math.Round(f * 1000), cycles);
-        }
-        return new FpgaRunSettings(FpgaRunMode.Fastest, port, 0, cycles);
+        var mode = o.Flag("--free") ? FpgaRunMode.Free : o.Flag("--fastest") ? FpgaRunMode.Fastest : FpgaRunMode.Timer;
+        string? path = o.Get("--kbit");
+        string? clock = o.Get("--clock") ?? (mode == FpgaRunMode.Free ? null : map?.TimerClockPort);
+        return new FpgaRunRequest(path is null ? null : File.ReadAllBytes(path), path ?? "--kbit", mode, frequency, clock, (uint)(o.Int("--cycles") ?? 0));
     }
 
-    // The clock port's index in --kbit (by --clock's name, else the input named like a clock), once the board is seen to
-    // keep that very .kbit.
-    private static async Task<byte> ClockPortAsync(BoardSession session, Options o, string? clockName, TimeSpan timeout, CancellationToken ct)
+    // As fast as the board goes on --kbit's clock port (by --clock's name, else the input named like a clock), once the
+    // board is seen to keep that very .kbit.
+    private static async Task<FpgaRunSettings> FastestAsync(BoardSession session, Options o, TimeSpan timeout, CancellationToken ct)
     {
         string path = o.Get("--kbit") ?? throw new UsageException(
             "missing --kbit: the .kbit the board keeps, to find the clock port by its name (--clock, else clk, clock…).");
-        var asked = session.FpgaStatusAsync(timeout, ct);  // the .kbit is read while the board answers
         byte[] image = File.ReadAllBytes(path);
-        uint crc = Crc32.Compute(image);
-        var status = await asked;
-        if (status.State == FpgaBoardState.Empty)
-            throw new BoardException($"the board keeps no .kbit: load it first (kmila-board fpga load --kbit {path}).");
-        if (status.Crc32 != crc)
-            throw new BoardException($"the board keeps another .kbit ({status.Size} bytes, CRC32 {status.Crc32:x8}); {path} has CRC32 " +
-                                     $"{crc:x8}: load it first (kmila-board fpga load --kbit {path}).");
-        using var fpga = NativeFpga.Open(image, path);
-        var clock = clockName is null ? FpgaCommands.DefaultClock(fpga) : FpgaCommands.Input(fpga, clockName, "--clock");
-        return (byte)fpga.IndexOf(clock);
+        await FpgaRunPlan.RequireKeptAsync(session, Crc32.Compute(image), path, timeout, ct);
+        return FpgaRunPlan.Settings(new FpgaRunRequest(image, path, FpgaRunMode.Fastest, Clock: o.Get("--clock")), ClockPortPolicy.IsClockPortName);
     }
 
     // The stored .kbit as fast as the board runs it, for --seconds (2): its cycles per second between two status reads,
     // then stopped. The rate includes the board's own pauses (the loop's turn on core 1 every slice). With --pings N,
     // N PINGs before the run and N during it: what the FPGA costs the protocol's answers.
-    private static async Task<int> SpeedAsync(BoardSession session, Options o, TimeSpan timeout, CancellationToken ct)
+    private static async Task<int> SpeedAsync(Options o, CancellationToken ct)
     {
         int seconds = o.Int("--seconds") ?? 2, pings = o.Int("--pings") ?? 0;
         if (seconds == 0) throw new UsageException("--seconds must be at least 1.");
-        byte port = await ClockPortAsync(session, o, o.Get("--clock"), timeout, ct);
+        await using var board = await o.ConnectAsync(ct);
+        var session = board.Session;
+        var timeout = o.Timeout ?? session.Timeout;
+        var run = await FastestAsync(session, o, timeout, ct);
         string? idle = pings > 0 ? await PingsAsync(session, pings, timeout, ct) : null;
         bool record = o.Flag("--recorded");
-        var run = new FpgaRunSettings(FpgaRunMode.Fastest, port, 0, 0);
         if (record) await session.FpgaRunRecordedAsync(run, timeout, ct);
         else await session.FpgaRunAsync(run, timeout, ct);
         Exception? failure = null;
@@ -277,9 +253,11 @@ internal static class FpgaBoardCommands
             $"{count} pings: mín {rtts[0]:0.0} · p50 {At(0.5):0.0} · p90 {At(0.9):0.0} · p99 {At(0.99):0.0} · máx {rtts[^1]:0.0} ms");
     }
 
-    private static async Task<int> StatusAsync(BoardSession session, Options o, TimeSpan timeout, CancellationToken ct)
+    private static async Task<int> StatusAsync(BoardHost host, Options o, CancellationToken ct)
     {
-        var s = await session.FpgaStatusAsync(timeout, ct);
+        string? path = o.Get("--kbit");
+        var report = await host.StatusAsync(path is null ? null : File.ReadAllBytes(path), ct);
+        var s = report.Board;
         string state = s.State switch
         {
             FpgaBoardState.Running => "corriendo",
@@ -289,13 +267,11 @@ internal static class FpgaBoardCommands
         Console.WriteLine($"FPGA de la placa: {state}");
         if (s.State != FpgaBoardState.Empty)
         {
-            string mine = o.Get("--kbit") is { } path
-                ? Crc32.Compute(File.ReadAllBytes(path)) == s.Crc32 ? $" (es {path})" : $" (no es {path})"
-                : "";
+            string mine = report.IsThisKbit switch { true => $" (es {path})", false => $" (no es {path})", null => "" };
             Console.WriteLine($"  .kbit: {s.Size} bytes, CRC32 {s.Crc32:x8}{mine}");
-            Console.WriteLine(s.Run.Mode == FpgaRunMode.Timer && s.Run.MilliHz == 0 && s.Cycles == 0
-                ? "  corrida: aún no ha corrido"
-                : $"  corrida: {Describe(s.Run)}; {s.Cycles} {(s.Run.Mode == FpgaRunMode.Free ? "cambios de entrada" : "ciclos")}");
+            Console.WriteLine(report.HasRun
+                ? $"  corrida: {Describe(s.Run)}; {s.Cycles} {(s.Run.Mode == FpgaRunMode.Free ? "cambios de entrada" : "ciclos")}"
+                : "  corrida: aún no ha corrido");
             if (s.ArenaBytes > 0)
                 Console.WriteLine($"  diseño abierto: {s.Ports} puertos, {s.Watches} watches, arena de {s.ArenaBytes} bytes");
         }
@@ -306,37 +282,33 @@ internal static class FpgaBoardCommands
             _ => "no",
         });
         Console.WriteLine($"  memoria: {s.HeapFree} bytes libres (bloque mayor {s.HeapLargestBlock}); flash para un .kbit: {s.FlashSpace} bytes");
-        if (s.Problem != FpgaProblem.None)
-            Console.WriteLine($"  último problema: {Messages.DescribeFpgaProblem(s, NativeFpga.Describe)}");
+        if (report.Problem is { } problem)
+            Console.WriteLine($"  último problema: {problem}");
         return 0;
     }
 
     // The signals (by name, from --kbit: its ports, its watches, and GPIOn for the pad of one of its pins) read --count
-    // times every --every ms.
-    private static async Task<int> WatchAsync(BoardSession session, Options o, TimeSpan timeout, CancellationToken ct)
+    // times every --every ms; the service keeps the session open in between.
+    private static async Task<int> WatchAsync(BoardHost host, Options o, CancellationToken ct)
     {
         string path = o.Require("--kbit");
-        using var fpga = NativeFpga.Open(File.ReadAllBytes(path), path);
-        var signals = fpga.WatchSignals;
-        var chosen = o.Get("--signal") is null
-            ? signals.Where(s => fpga.Ports.Any(p => p.Direction == 1 && p.Name == s.Name)).ToList()
-            : o.All("--signal").SelectMany(s => s.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                .Select(name => signals.FirstOrDefault(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase))
-                    ?? throw new UsageException($"--signal: {path} has no port, watch or pin '{name}'; it has {string.Join(", ", signals.Select(s => s.Name))}."))
-                .ToList();
+        byte[] image = File.ReadAllBytes(path);
+        IReadOnlyList<string>? names = o.Get("--signal") is null
+            ? null
+            : [.. o.All("--signal").SelectMany(s => s.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))];
         int count = o.Int("--count") ?? 1;
         int every = o.Int("--every") ?? 500;
-        Console.WriteLine("ciclo\t" + string.Join('\t', chosen.Select(s => s.Name)));
         for (int i = 0; i < count; i++)
         {
-            if (i > 0) await session.KeepOpenAsync(TimeSpan.FromMilliseconds(every), ct);
-            var reply = await session.FpgaWatchAsync(chosen.Select(s => s.Number).ToList(), timeout, ct);
-            Console.WriteLine(reply.Cycles.ToString(CultureInfo.InvariantCulture) + "\t" +
-                              string.Join('\t', reply.Values.Select((v, k) => FpgaBits.ToText(v.Words, chosen[k].Width))));
+            if (i > 0) await Task.Delay(every, ct);
+            var sample = await host.WatchAsync(image, path, names, ct);
+            if (i == 0) Console.WriteLine("ciclo\t" + string.Join('\t', sample.Values.Select(v => v.Signal)));
+            Console.WriteLine(sample.Cycle.ToString(CultureInfo.InvariantCulture) + "\t" + string.Join('\t', sample.Values.Select(v => v.Bits)));
         }
         return 0;
     }
 
+    // The run in kmila-board's words (the library's FpgaRunSettings.Describe says it in English for the App and MCP).
     private static string Describe(FpgaRunSettings run)
     {
         string limit = run.Cycles == 0 ? "" : $", {run.Cycles} ciclos";

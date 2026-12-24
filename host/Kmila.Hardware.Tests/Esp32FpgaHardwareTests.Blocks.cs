@@ -283,13 +283,38 @@ public partial class Esp32FpgaHardwareTests
     }
 
     // ESP-NOW for two seconds, then stopped: what the probe counted (its values stay after the stop).
+    // FPGA_STOP with ESP-NOW running. An unacknowledged stop (once in 10 full HIL runs, NOTAS 2026-12-23) fails with the
+    // board's log and what it says after it: «fpga: stopped» in the log means the stop happened and its ACK was lost;
+    // without it, the stop itself took longer than the limit.
+    private static async Task StopSayingWhyNotAsync(Rig rig, string top)
+    {
+        try
+        {
+            await rig.Session.FpgaStopAsync(Step);
+        }
+        catch (BoardException ex) when (ex.Kind == BoardFailure.NoAnswer)
+        {
+            string after;
+            try
+            {
+                var status = await rig.Session.FpgaStatusAsync(Step);
+                after = $"then the board said its FPGA is {status.State} at {status.Cycles} cycles";
+            }
+            catch (BoardException again)
+            {
+                after = $"and the status after it failed too: {again.Message}";
+            }
+            throw new BoardException($"{top}: {ex.Message} With ESP-NOW running, {after}.{rig.Context()}", ex);
+        }
+    }
+
     private async Task<(uint Done, uint Ok, WifiState WifiAfter)> EspNowAsync(string top)
     {
         await using var rig = await OpenForBlocksAsync();
         var before = (await rig.Session.WifiStatusAsync(Step)).State;
         var design = await LoadAndRunAsync(rig, top, FpgaRunMode.Fastest, 0, "done", "ok", "heard");
         await Task.Delay(2000);
-        await rig.Session.FpgaStopAsync(Step);
+        await StopSayingWhyNotAsync(rig, top);
         var v = await ReadAsync(rig.Session, design);
         // ESP-NOW shares the radio with the board's network (D-HW34): after the stop the board is where it was.
         var waited = Stopwatch.StartNew();
@@ -299,7 +324,7 @@ public partial class Esp32FpgaHardwareTests
             await Task.Delay(500);
             after = (await rig.Session.WifiStatusAsync(Step)).State;
         }
-        output.WriteLine($"{top}: {Show(design, v)}; Wi-Fi {before} before, {after} after");
+        output.WriteLine($"{top}: {Show(design, v)}; Wi-Fi {before} before, {after} after.{rig.Context()}");
         Assert.True(after == before, $"{top}: the board's Wi-Fi was {before} before ESP-NOW ran and is {after} 15 s after it stopped.{rig.Context()}");
         return (v[0], v[1], after);
     }
@@ -314,6 +339,25 @@ public partial class Esp32FpgaHardwareTests
         Assert.True(nobody.Done >= 20 && nobody.Ok == 0,
             $"espnow_probe_nobody (to 02:00:00:00:00:01, no such board): {nobody.Done} sends finished in 2 s, {nobody.Ok} confirmed; " +
             "expected at least 20, none confirmed.");
+    }
+
+    [Esp32HardwareFact]
+    public async Task Blocks4b_stopping_espnow_while_it_sends_never_restarts_the_board()
+    {
+        // Firmware 0.7.0 panicked about once in 120 stops: esp_now_deinit with a send in flight, and the Wi-Fi task then
+        // called the send's callback deinit had just cleared (core dump, NOTAS 2026-12-23). espnow_probe sends as fast as
+        // the radio takes it, so nearly every stop finds a send in flight: 300 stops, each 50 ms into its run.
+        const int Stops = 300;
+        await using var rig = await OpenForBlocksAsync();
+        var design = DesignOf("espnow_probe", "done", "ok", "heard");
+        await rig.Session.FpgaLoadAsync(File.ReadAllBytes(design.Kbit), null, Step);
+        var run = new FpgaRunSettings(FpgaRunMode.Fastest, design.Clock, 0, 0);
+        for (int i = 1; i <= Stops; i++)
+        {
+            await rig.Session.FpgaRunAsync(run, Step);
+            await Task.Delay(50);
+            await StopSayingWhyNotAsync(rig, $"espnow_probe, stop {i} of {Stops}");
+        }
     }
 
     [Esp32TwoBoardsFact]

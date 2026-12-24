@@ -167,6 +167,13 @@ internal sealed class FakeBoard
     public int DamagedHellos { get; set; }
     private long _garbledUntil;
     private FakeLink? _owner;
+    private TimeSpan _ownerHeardAt;
+
+    /// <summary>
+    /// Test knob: the board ends a session after this long without a frame from its owner, as the firmware does (3 s over
+    /// USB, 15 s over Wi-Fi); null: never. It notices on the owner's next frame, which then gets NO_SESSION.
+    /// </summary>
+    public TimeSpan? SessionSilence { get; init; }
     private readonly List<FakeLink> _tcpLinks = [];
 
     /// <summary>Whether a link holds the session, and whether it is a TCP one.</summary>
@@ -320,6 +327,22 @@ internal sealed class FakeBoard
     }
 
     private async Task HandleAsync(FakeLink link, Frame f)
+    {
+        if (_owner == link && SessionSilence is { } silence && _clock.Elapsed - _ownerHeardAt > silence
+            && f.Type != MessageType.Hello)
+            EndSession();
+        try
+        {
+            await HandleAdmittedAsync(link, f).ConfigureAwait(false);
+        }
+        finally
+        {
+            // Heard from the owner: also the frame that made it the owner (HELLO over USB, AUTH over TCP).
+            if (_owner == link) _ownerHeardAt = _clock.Elapsed;
+        }
+    }
+
+    private async Task HandleAdmittedAsync(FakeLink link, Frame f)
     {
         var admitted = Admit(link, f.Type);
         if (admitted != AckStatus.Ok)
@@ -499,21 +522,43 @@ internal sealed class FakeBoard
                 await AckAsync(link, f.Seq, inOrder ? AckStatus.Ok : AckStatus.BitstreamBad).ConfigureAwait(false);
                 return true;
             case MessageType.FpgaLoadEnd:
+                if (fpga.Crc32Matches) fpga.Keep(FpgaBoardState.Stopped);
                 await AckAsync(link, f.Seq, fpga.Crc32Matches ? AckStatus.Ok : AckStatus.BitstreamBad).ConfigureAwait(false);
                 return true;
             case MessageType.FpgaRun:
                 fpga.LastRun = f.Body;
+                if (fpga.RunAnswer == AckStatus.Ok) fpga.Keep(FpgaBoardState.Running);
                 await AckAsync(link, f.Seq, fpga.RunAnswer).ConfigureAwait(false);
                 return true;
+            case MessageType.FpgaWatch when fpga.KeepsWhatItLoads:
+            {
+                // Each asked signal's value as one word (WatchValue), at the cycle the status says.
+                int n = f.Body[0];
+                var signals = Enumerable.Range(0, n).Select(i => BinaryPrimitives.ReadUInt16LittleEndian(f.Body.AsSpan(1 + 2 * i))).ToArray();
+                var watched = new byte[9 + 7 * n];
+                fpga.Status.AsSpan(9, 8).CopyTo(watched);
+                watched[8] = (byte)n;
+                for (int i = 0; i < n; i++)
+                {
+                    BinaryPrimitives.WriteUInt16LittleEndian(watched.AsSpan(9 + 7 * i), signals[i]);
+                    watched[11 + 7 * i] = 1;
+                    BinaryPrimitives.WriteUInt32LittleEndian(watched.AsSpan(12 + 7 * i), fpga.WatchValue(signals[i]));
+                }
+                await SendAsync(link, new Frame(MessageType.FpgaWatchReply, f.Seq, watched)).ConfigureAwait(false);
+                return true;
+            }
             case MessageType.FpgaRecordRead:
                 // FPGA_RECORD_REPLY: the next queued body, or «no recording» (state 0, nothing pending).
                 byte[] reply = fpga.RecordReplies.TryDequeue(out var queued) ? queued : new byte[Messages.FpgaRecordHeader];
                 await SendAsync(link, new Frame(MessageType.FpgaRecordReply, f.Seq, reply)).ConfigureAwait(false);
                 return true;
             case MessageType.FpgaStatus:
+                fpga.StatusAsked++;
                 await SendAsync(link, new Frame(MessageType.FpgaStatusReply, f.Seq, fpga.Status)).ConfigureAwait(false);
                 return true;
             case MessageType.FpgaStop or MessageType.FpgaAutorun or MessageType.FpgaErase:
+                if (f.Type == MessageType.FpgaStop && fpga.Status[0] == (byte)FpgaBoardState.Running) fpga.Keep(FpgaBoardState.Stopped);
+                if (f.Type == MessageType.FpgaErase) fpga.Keep(FpgaBoardState.Empty);
                 await AckAsync(link, f.Seq, AckStatus.Ok).ConfigureAwait(false);
                 return true;
             default:
@@ -883,4 +928,32 @@ internal sealed class FakeFpga
     public Queue<byte[]> RecordReplies { get; } = new();
     /// <summary>The body of FPGA_STATUS_REPLY (85 bytes; all zeros: empty, no problem).</summary>
     public byte[] Status { get; } = new byte[Messages.FpgaStatusBody];
+
+    /// <summary>
+    /// Test knob: <see cref="Status"/> follows what the board keeps and does (load, run, stop, erase: its state, size and
+    /// CRC32), and FPGA_WATCH answers with <see cref="WatchValue"/>. Off: Status is whatever the test writes.
+    /// </summary>
+    public bool KeepsWhatItLoads { get; init; }
+
+    /// <summary>The value FPGA_WATCH gives each signal (one word).</summary>
+    public Func<ushort, uint> WatchValue { get; init; } = _ => 0;
+
+    /// <summary>How many FPGA_STATUS the board answered.</summary>
+    public int StatusAsked { get; set; }
+
+    internal void Keep(FpgaBoardState state)
+    {
+        if (!KeepsWhatItLoads) return;
+        if (state == FpgaBoardState.Empty)
+        {
+            Array.Clear(Status);
+            return;
+        }
+        Status[0] = (byte)state;
+        if (state == FpgaBoardState.Stopped)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(Status.AsSpan(1), (uint)Loaded.Count);
+            BinaryPrimitives.WriteUInt32LittleEndian(Status.AsSpan(5), AnnouncedCrc);
+        }
+    }
 }

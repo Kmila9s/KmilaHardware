@@ -17,10 +17,7 @@ public static class BoardLink
     /// </summary>
     public static IReadOnlyList<string> Apply(Bitstream b, PinMap map, BoardModel board)
     {
-        // A block's ports are the host's, never a pin's: its pins are chosen in the map's "blocks" (HW-E6).
-        var ports = b.Ports.Where(p => p.Direction is FpgaDirection.Input or FpgaDirection.Output)
-            .Select(p => new DesignPort(p.Name, p.Direction == FpgaDirection.Input, p.Direction == FpgaDirection.Output, b.Width(p.Vector), 0, b.Width(p.Vector) - 1)).ToList();
-        var problems = map.Validate(board, ports, [.. b.Blocks.Select(k => new DesignBlock(k.Name, k.Type))]).ToList();
+        var problems = map.Validate(board, PortsOf(b), BlocksOf(b)).ToList();
         if (map.Displays.Count > 0)
             problems.Add($"{map.Source}: \"displays\" are scanned by the bridge; on the board's FPGA the design drives its segment and digit " +
                          "ports itself, so bind them as outputs in \"bindings\" and remove \"displays\".");
@@ -45,6 +42,25 @@ public static class BoardLink
             b.Blocks[i] = WithPins(b.Blocks[i], map, board);
         return [];
     }
+
+    /// <summary>
+    /// The design's ports a map binds, as the netlist has them (a bit counts from 0, the least significant). A block's
+    /// ports are the host's, never a pin's: its pins are chosen in the map's "blocks" (HW-E6).
+    /// </summary>
+    public static IReadOnlyList<DesignPort> PortsOf(Bitstream b) =>
+        [.. b.Ports.Where(p => p.Direction is FpgaDirection.Input or FpgaDirection.Output)
+            .Select(p => new DesignPort(p.Name, p.Direction == FpgaDirection.Input, p.Direction == FpgaDirection.Output, b.Width(p.Vector), 0, b.Width(p.Vector) - 1))];
+
+    /// <summary>The board's blocks the design instantiates.</summary>
+    public static IReadOnlyList<DesignBlock> BlocksOf(Bitstream b) => [.. b.Blocks.Select(k => new DesignBlock(k.Name, k.Type))];
+
+    /// <summary>
+    /// The same ports and blocks read from the synthesized netlist, before it is compiled (a new pin map): its ports bit
+    /// by bit from 0, and its cells of a block type.
+    /// </summary>
+    public static (IReadOnlyList<DesignPort> Ports, IReadOnlyList<DesignBlock> Blocks) Of(Netlist n) =>
+        ([.. n.Ports.Select(p => new DesignPort(p.Name, p.Direction == PortDirection.Input, p.Direction == PortDirection.Output, p.Bits.Count, 0, p.Bits.Count - 1))],
+         DesignBlock.Among(n.Cells.Select(c => (c.Name, c.Type))));
 
     /// <summary>
     /// The block with its pins from the map as parameters (kind pin: the GPIO, and active low for a part that is, as

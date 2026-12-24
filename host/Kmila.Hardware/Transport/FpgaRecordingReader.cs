@@ -33,16 +33,16 @@ public sealed class FpgaRecordingReader(BoardSession session, TimeSpan timeout)
                 Received += (ulong)reply.Data.Length;
                 return reply;
             }
-            catch (BoardException ex) when (ex.NoAnswer && attempt < Tries)
+            catch (BoardException ex) when (ex.Kind == BoardFailure.NoAnswer && attempt < Tries)
             {
                 // Lost on the link: the board still holds those bytes; the next read asks for them again.
                 Retries++;
             }
-            catch (BoardException ex) when (ex.NoAnswer)
+            catch (BoardException ex) when (ex.Kind == BoardFailure.NoAnswer)
             {
                 throw new BoardException($"{ex.Message} The recording was read up to byte {Received}; {Tries} reads from there got no " +
                                          "answer: the board may have restarted or the cable come loose (kmila-board hello says which).", ex)
-                    { NoAnswer = true };
+                    { Kind = BoardFailure.NoAnswer };
             }
         }
     }
