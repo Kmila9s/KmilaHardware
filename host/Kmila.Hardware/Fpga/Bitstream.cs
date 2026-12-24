@@ -50,12 +50,24 @@ public sealed record FpgaSignal(string Name, int Vector, int Direction);
 /// <summary>
 /// A port's direction in the .kbit (kvfpga.h KVFPGA_DIR_*). <see cref="FromBlock"/> and <see cref="ToBlock"/> are a
 /// board block's ports (format 2, HW-E6): the host writes what the block drives into the design and reads what the
-/// design drives into it, at each edge (D-HW31).
+/// design drives into it, at each edge (D-HW31). <see cref="TriState"/> and <see cref="Inout"/> have an enable (format
+/// 4, D-HW38): the host reads a tri-state output's data and enable, and writes an inout's outside value, whose data
+/// and enable it reads (<see cref="FpgaTriState"/>).
 /// </summary>
 public static class FpgaDirection
 {
-    public const int Input = 0, Output = 1, FromBlock = 3, ToBlock = 4;
+    public const int Input = 0, Output = 1, FromBlock = 3, ToBlock = 4, TriState = 5, Inout = 6;
+
+    /// <summary>A direction the host writes: an input, what a block drives into the design, or an inout's outside value.</summary>
+    public static bool HostWrites(int direction) => direction is Input or FromBlock or Inout;
 }
+
+/// <summary>
+/// A port with an enable (format 4, D-HW38/D-HW39): <see cref="Data"/> and <see cref="Enable"/> are vectors of the
+/// port's width; a bit with enable 0 is released ('Z'). For a <see cref="FpgaDirection.TriState"/> port the data is
+/// the port's own vector; for an <see cref="FpgaDirection.Inout"/>, the port's vector is the outside value.
+/// </summary>
+public readonly record struct FpgaTriState(int Port, int Data, int Enable);
 
 /// <summary>What a block's parameter holds: a generic's number or text, or a board pin from the map.</summary>
 public enum FpgaParamKind : ushort { Number = 0, Text = 1, Pin = 2 }
@@ -109,14 +121,15 @@ public sealed record FpgaWatchSignal(ushort Number, string Name, int Width);
 /// <summary>
 /// A «Kmila bitstream» (.kbit; docs/KVFPGA.md «Formato .kbit») being built: vectors with their initial words,
 /// instructions in evaluation order, registers, memories, ports, watches, pins and the board's blocks.
-/// <see cref="ToBytes"/> writes it as format 1 when it has no blocks (byte for byte what every board since 0.5.0 runs)
-/// and as format 2 when it has; checking that every index and width holds is the core's (kvfpga_open), which refuses a
-/// bad one with its cause.
+/// <see cref="ToBytes"/> writes it as format 1 when it has no blocks (byte for byte what every board since 0.5.0 runs),
+/// as format 2 when it has, and as format 4 when a port has an enable (<see cref="TriStates"/>, D-HW39); checking that
+/// every index and width holds is the core's (kvfpga_open), which refuses a bad one with its cause.
 /// </summary>
 public sealed class Bitstream
 {
     public const int FormatVersion = 1;
     public const int BlocksFormatVersion = 2;
+    public const int TriStateFormatVersion = 4;  // 3 is not used: cores since HW-E6 refuse it as unknown (D-HW39)
 
     /// <summary>The format a .kbit's header gives (after its magic "KBIT"); null when the bytes are not a .kbit.</summary>
     public static int? FormatOf(ReadOnlySpan<byte> image) =>
@@ -138,6 +151,12 @@ public sealed class Bitstream
     public List<FpgaSignal> Watches { get; } = [];
     public List<FpgaPin> Pins { get; } = [];
     public List<FpgaBlock> Blocks { get; } = [];
+
+    /// <summary>The ports with an enable, in port order (format 4).</summary>
+    public List<FpgaTriState> TriStates { get; } = [];
+
+    /// <summary>The format <see cref="ToBytes"/> writes: 4 with a port with an enable, 2 with a block, otherwise 1.</summary>
+    public int Format => TriStates.Count > 0 ? TriStateFormatVersion : Blocks.Count > 0 ? BlocksFormatVersion : FormatVersion;
 
     public int Width(int vector) => _vectors[vector].Width;
 
@@ -226,8 +245,9 @@ public sealed class Bitstream
             var (off, len) = Name(w.Name);
             body.AddRange([(uint)w.Vector, off, len]);
         }
-        bool withBlocks = Blocks.Count > 0;
-        int headerBytes = withBlocks ? BlocksHeaderBytes : HeaderBytes;
+        int format = Format;
+        bool extended = format >= BlocksFormatVersion;  // formats 2 and 3: the 72-byte header, blocks and parameters
+        int headerBytes = extended ? BlocksHeaderBytes : HeaderBytes;
         var blockWords = new List<uint>();
         var paramWords = new List<uint>();
         foreach (var b in Blocks)
@@ -250,7 +270,7 @@ public sealed class Bitstream
         byte[] nameBytes = Encoding.UTF8.GetBytes(names.ToString());
         int namesAt = headerBytes + body.Count * 4, pinsAt = namesAt + (nameBytes.Length + 3) / 4 * 4;
         int blocksAt = pinsAt + Pins.Count * 16;
-        int length = blocksAt + (blockWords.Count + paramWords.Count) * 4;
+        int length = blocksAt + (blockWords.Count + paramWords.Count + TriStates.Count * 4) * 4;
         var image = new byte[length];
         var span = image.AsSpan();
         for (int i = 0; i < body.Count; i++)
@@ -265,18 +285,20 @@ public sealed class Bitstream
             BinaryPrimitives.WriteUInt32LittleEndian(at[8..], (uint)p.Gpio);
             BinaryPrimitives.WriteUInt32LittleEndian(at[12..], p.Flags);
         }
-        uint[] tail = [.. blockWords, .. paramWords];
+        var driverWords = TriStates.SelectMany(d => new[] { (uint)d.Port, (uint)d.Data, (uint)d.Enable, 0u });
+        uint[] tail = [.. blockWords, .. paramWords, .. driverWords];
         for (int i = 0; i < tail.Length; i++)
             BinaryPrimitives.WriteUInt32LittleEndian(span[(blocksAt + i * 4)..], tail[i]);
         Magic.CopyTo(span);
-        BinaryPrimitives.WriteUInt16LittleEndian(span[4..], (ushort)(withBlocks ? BlocksFormatVersion : FormatVersion));
-        if (withBlocks)
+        BinaryPrimitives.WriteUInt16LittleEndian(span[4..], (ushort)format);
+        if (extended)
         {
             BinaryPrimitives.WriteUInt32LittleEndian(span[HeaderBytes..], (uint)Blocks.Count);
             BinaryPrimitives.WriteUInt32LittleEndian(span[(HeaderBytes + 4)..], (uint)paramWords.Count / 4);
         }
         uint[] counts = [(uint)length, 0, (uint)_state.Count, (uint)_vectors.Count, (uint)Code.Count, (uint)Registers.Count, (uint)Memories.Count,
-            (uint)WritePorts.Count, (uint)_memoryWords.Count, (uint)Ports.Count, (uint)Watches.Count, (uint)nameBytes.Length, (uint)Pins.Count, 0];
+            (uint)WritePorts.Count, (uint)_memoryWords.Count, (uint)Ports.Count, (uint)Watches.Count, (uint)nameBytes.Length, (uint)Pins.Count,
+            (uint)TriStates.Count];  // format 4's drivers, in what formats 1 and 2 keep reserved (0)
         for (int i = 0; i < counts.Length; i++)
             BinaryPrimitives.WriteUInt32LittleEndian(span[(8 + i * 4)..], counts[i]);
         BinaryPrimitives.WriteUInt32LittleEndian(span[12..], Crc32.Compute(span[16..]));

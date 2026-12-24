@@ -1,7 +1,7 @@
 # HW-E10, E10.0: qué hacen GHDL y yosys con `Z` e `inout` (2026-12-24)
 
 GHDL 6.0.0 (`ghdl synth --std=08 --out=verilog`) y Yosys 0.33 (contenedor `kmila-hw-oracle` del homelab) sobre los seis
-diseños de `conformance/kvfpga/tristate/`. «Hoy» es el script de la red de referencia (`YosysRunner.Script`);
+diseños de `conformance/kvfpga/tristate/`. «Hoy» es el script de la red de referencia (`YosysScript.Default`, antes `YosysRunner.Script`);
 «variante» es el mismo con `tribuf -merge -logic` después de `flatten` y sin `setundef -undriven -zero` (D-HW40).
 
 ## Lo que escribe GHDL

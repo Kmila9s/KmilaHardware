@@ -6,8 +6,8 @@ namespace Kmila.Hardware.Fpga.Yosys;
 /// A <see cref="Netlist"/> from yosys's <c>write_json</c> output (yosyshq.readthedocs.io, «write_json»), read as it
 /// is: ports, cells with their type, parameters and connections, and named nets with their <c>init</c>. Running
 /// yosys is not this class's business (D-HW6: only development and CI do). An <c>x</c> constant reads as 0 (D-HW24); a
-/// <c>z</c> is a tri-state, which the virtual FPGA does not have, and is refused naming where it is. Every malformed
-/// element is named by its path in the document.
+/// <c>z</c> is kept as <see cref="NetBit.Z"/>, which the compiler makes a released bit on a port (D-HW38). Every
+/// malformed element is named by its path in the document.
 /// </summary>
 public sealed class YosysJsonSource(string json, string origin) : INetlistSource
 {
@@ -104,9 +104,7 @@ public sealed class YosysJsonSource(string json, string origin) : INetlistSource
                 JsonValueKind.Number when b.GetInt32() >= 0 => NetBit.Net(b.GetInt32()),
                 JsonValueKind.String when b.GetString() is "0" or "x" => NetBit.Zero,
                 JsonValueKind.String when b.GetString() is "1" => NetBit.One,
-                JsonValueKind.String when b.GetString() is "z" => throw new FormatException(
-                    $"{where}[{i}]: a 'z' (tri-state). The virtual FPGA has no tri-state buffers or inout ports (D-HW24): " +
-                    "drive the signal with '0'/'1' inside the design, and leave 'Z' to the pins of a real board."),
+                JsonValueKind.String when b.GetString() is "z" => NetBit.Z,
                 _ => throw new FormatException($"{where}[{i}]: expected a net number or \"0\", \"1\", \"x\", \"z\"; got {b}."),
             });
             i++;
@@ -118,8 +116,8 @@ public sealed class YosysJsonSource(string json, string origin) : INetlistSource
     {
         "input" => PortDirection.Input,
         "output" => PortDirection.Output,
-        "inout" => throw new FormatException($"{where}: an inout port. The virtual FPGA has no tri-state (D-HW24): split it into an input and an output."),
-        _ => throw new FormatException($"{where}.direction: expected input or output; got \"{text}\"."),
+        "inout" => PortDirection.Inout,
+        _ => throw new FormatException($"{where}.direction: expected input, output or inout; got \"{text}\"."),
     };
 
     private static string? Attribute(JsonElement e, string name) =>

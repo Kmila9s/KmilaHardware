@@ -66,7 +66,8 @@ struct Builder {
   }
 };
 
-// The ports whose changes both sides fold into the CRC: the design's outputs and what it drives into blocks.
+// The ports whose changes both sides fold into the CRC: the design's outputs, what it drives into blocks, and the data
+// and the enable of a port with one (format 4: two entries of the same port).
 struct Watch {
   uint32_t count;
   uint32_t* port;     // its index
@@ -77,30 +78,47 @@ struct Watch {
   uint32_t crc;
 };
 
-bool watched(uint32_t direction) { return direction == KVFPGA_DIR_OUTPUT || direction == KVFPGA_DIR_TO_BLOCK; }
+// An input the recording carries (kInput): an input port, or an inout's outside value. A block's ports are not: its
+// transport's answers are recorded instead.
+bool recorded_input(uint32_t direction) { return direction == KVFPGA_DIR_INPUT || direction == KVFPGA_DIR_INOUT; }
 
-// Words of the widest input port: the replay's room to set one.
+// The vectors of port `i` the CRC covers, in `vectors` (at most 2): an output's or what it drives into a block, its
+// own; a tri-state output's or an inout's, its data and its enable. Returns how many.
+uint32_t watched(const kvfpga* f, uint32_t i, const kvfpga_signal_info& s, uint32_t vectors[2]) {
+  kvfpga_driver_info d;
+  if (s.direction == KVFPGA_DIR_OUTPUT || s.direction == KVFPGA_DIR_TO_BLOCK) {
+    vectors[0] = s.vector;
+    return 1;
+  }
+  if (kvfpga_driver(f, i, &d) != KVFPGA_OK) return 0;
+  vectors[0] = d.data;
+  vectors[1] = d.enable;
+  return 2;
+}
+
+// Words of the widest input the recording carries: the replay's room to set one.
 uint32_t input_words(const kvfpga* f) {
   uint32_t widest = 0;
   for (uint32_t i = 0; i < kvfpga_port_count(f); i++) {
     kvfpga_signal_info s;
-    if (kvfpga_port(f, i, &s) == KVFPGA_OK && s.direction == KVFPGA_DIR_INPUT && (s.width + 31) / 32 > widest)
+    if (kvfpga_port(f, i, &s) == KVFPGA_OK && recorded_input(s.direction) && (s.width + 31) / 32 > widest)
       widest = (s.width + 31) / 32;
   }
   return widest;
 }
 
 uint32_t watch_bytes(const kvfpga* f) {
-  uint32_t ports = 0, words = 0, widest = 0;
+  uint32_t entries = 0, words = 0, widest = 0;
   for (uint32_t i = 0; i < kvfpga_port_count(f); i++) {
     kvfpga_signal_info s;
-    if (kvfpga_port(f, i, &s) != KVFPGA_OK || !watched(s.direction)) continue;
-    const uint32_t w = (s.width + 31) / 32;
-    ports++;
-    words += w;
-    if (w > widest) widest = w;
+    uint32_t vectors[2];
+    if (kvfpga_port(f, i, &s) != KVFPGA_OK) continue;
+    const uint32_t n = watched(f, i, s, vectors), w = (s.width + 31) / 32;  // data and enable have the port's width
+    entries += n;
+    words += n * w;
+    if (n && w > widest) widest = w;
   }
-  return align8(3 * ports * 4) + align8((words + widest) * 4);
+  return align8(3 * entries * 4) + align8((words + widest) * 4);
 }
 
 // Lays the watch in `at` (watch_bytes long) with the design's values now.
@@ -108,7 +126,8 @@ void watch_open(Watch& w, const kvfpga* f, uint8_t* at) {
   w.count = 0;
   for (uint32_t i = 0; i < kvfpga_port_count(f); i++) {
     kvfpga_signal_info s;
-    if (kvfpga_port(f, i, &s) == KVFPGA_OK && watched(s.direction)) w.count++;
+    uint32_t vectors[2];
+    if (kvfpga_port(f, i, &s) == KVFPGA_OK) w.count += watched(f, i, s, vectors);
   }
   w.port = reinterpret_cast<uint32_t*>(at);
   w.vector = w.port + w.count;
@@ -117,13 +136,16 @@ void watch_open(Watch& w, const kvfpga* f, uint8_t* at) {
   uint32_t k = 0, total = 0;
   for (uint32_t i = 0; i < kvfpga_port_count(f); i++) {
     kvfpga_signal_info s;
-    if (kvfpga_port(f, i, &s) != KVFPGA_OK || !watched(s.direction)) continue;
-    w.port[k] = i;
-    w.vector[k] = s.vector;
-    w.words[k] = (s.width + 31) / 32;
-    kvfpga_read(f, s.vector, w.last + total, w.words[k]);
-    total += w.words[k];
-    k++;
+    uint32_t vectors[2];
+    if (kvfpga_port(f, i, &s) != KVFPGA_OK) continue;
+    for (uint32_t j = 0, n = watched(f, i, s, vectors); j < n; j++) {
+      w.port[k] = i;
+      w.vector[k] = vectors[j];
+      w.words[k] = (s.width + 31) / 32;
+      kvfpga_read(f, vectors[j], w.last + total, w.words[k]);
+      total += w.words[k];
+      k++;
+    }
   }
   w.scratch = w.last + total;
   w.crc = 0;
@@ -692,7 +714,7 @@ int32_t kvfpga_replay(kvfpga* f, void* arena, uint32_t arena_bytes, uint32_t kbi
         if (count > (length - in.at) / 4) in.cut = true;
         if (in.cut) break;
         kvfpga_signal_info s;
-        if (kvfpga_port(f, port, &s) != KVFPGA_OK || s.direction != KVFPGA_DIR_INPUT || count > r->input_words)
+        if (kvfpga_port(f, port, &s) != KVFPGA_OK || !recorded_input(s.direction) || count > r->input_words)
           return finish(fail(error, KVFPGA_E_RECORD, KVFPGA_KIND_PORT, port, KVFPGA_FIELD_PORT, tag, length, start));
         for (uint32_t i = 0; i < count; i++) r->input[i] = in.u32();
         if ((status = kvfpga_set_input(f, port, r->input, count, error)) != KVFPGA_OK) return finish(status);

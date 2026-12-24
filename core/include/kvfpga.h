@@ -1,7 +1,8 @@
 /* kvfpga: the virtual FPGA core of KmilaHardware (HW-E4; docs/KVFPGA.md). It runs a «Kmila bitstream» (.kbit,
- * formats 1 and 2): a synthesized design as word-level cells, evaluated as an FPGA would run it. Format 2 (HW-E6) adds
+ * formats 1, 2 and 4): a synthesized design as word-level cells, evaluated as an FPGA would run it. Format 2 (HW-E6) adds
  * the board's blocks (docs/BLOQUES.md): the core only holds their ports, which the host writes and reads at each edge
- * (D-HW31, D-HW32); it calls nothing outside itself.
+ * (D-HW31, D-HW32); it calls nothing outside itself. Format 4 (HW-E10) gives ports an enable: a tri-state output and
+ * an inout (D-HW38, D-HW39); the host reads each one's data and enable, and writes an inout's outside value.
  *
  * One implementation for every place it runs: Kmila's native library (P/Invoke, M-FPGA-Kmila), the ESP32 firmware
  * (M-FPGA-placa) and, later, Wasm. No dynamic memory and nothing but the C library: the caller gives the arena, sized
@@ -27,9 +28,12 @@ extern "C" {
 #endif
 
 /* Format 1: a design without the board's blocks, what every core since HW-E4 runs. Format 2: with them; its header has
- * an 8-byte extension (the counts of blocks and parameters), so its sections start at byte 72. This core runs both. */
+ * an 8-byte extension (the counts of blocks and parameters), so its sections start at byte 72. Format 4: a port with an
+ * enable; format 2's header, whose last word of the first 64 bytes (reserved, 0, in formats 1 and 2) counts the drivers,
+ * a section after the parameters. Format 3 is not used: this core refuses it as it refuses any format it does not run. */
 #define KVFPGA_FORMAT_VERSION 1u
 #define KVFPGA_FORMAT_BLOCKS 2u
+#define KVFPGA_FORMAT_TRISTATE 4u
 #define KVFPGA_HEADER_BYTES 64u
 #define KVFPGA_HEADER_V2_BYTES 72u
 /* Passes of one settle before it is an oscillation (docs/KVFPGA.md «Modelo de ejecución»). A ripple counter of N
@@ -54,7 +58,8 @@ typedef enum kvfpga_status {
   KVFPGA_E_ALIGN = 14,       /* the image is not 4-byte aligned, or the arena 8-byte aligned (field) */
   KVFPGA_E_ARENA = 15,       /* the arena has (got) bytes; this design needs (expected) */
   KVFPGA_E_PORT = 16,        /* port `index` does not exist (expected = port count) */
-  KVFPGA_E_DIRECTION = 17,   /* port `index` is an output: only inputs take values */
+  KVFPGA_E_DIRECTION = 17,   /* port `index` (direction got) does not take values: only inputs, a block's outputs and an
+                                 inout's outside do; or, for kvfpga_driver, it has no enable */
   KVFPGA_E_OSCILLATION = 18, /* the design did not settle in (expected) passes; `kind` `index` changed last */
   KVFPGA_E_BLOCK_PORT = 19,   /* a port with a block's direction (got) that no block lists (kind PORT), or a block that
                                  lists port (got), which is not a block's port or another block's (kind BLOCK) */
@@ -70,8 +75,12 @@ typedef enum kvfpga_status {
   KVFPGA_E_RECORD_KBIT = 24,    /* made with the .kbit of CRC32 (expected); the one given is (got) */
   KVFPGA_E_DIVERGED = 25,       /* the replay differs from the recording: `op` is KVFPGA_DIVERGED_* (kvfpga_record.h),
                                    `index` the block, expected/got as it says */
-  KVFPGA_E_RECORD_READ = 26     /* a recording read from byte (got), outside what the recorder holds: from (expected)
+  KVFPGA_E_RECORD_READ = 26,    /* a recording read from byte (got), outside what the recorder holds: from (expected)
                                    to (index); low 32 bits of each */
+  KVFPGA_E_DRIVER = 27          /* format 4's drivers: port `index` has an enable and no entry (kind PORT); or entry
+                                   `index` (kind DRIVER) names port (got), which has no enable or comes before the first
+                                   one it may name (expected), or gives a tri-state output data (got) that is not the
+                                   port's vector (expected; field DATA) */
 } kvfpga_status;
 
 /* Sections an error points into (kvfpga_error.kind). */
@@ -86,7 +95,8 @@ enum {
   KVFPGA_KIND_WATCH = 7,
   KVFPGA_KIND_PIN = 8,
   KVFPGA_KIND_BLOCK = 9,
-  KVFPGA_KIND_PARAM = 10
+  KVFPGA_KIND_PARAM = 10,
+  KVFPGA_KIND_DRIVER = 11
 };
 
 /* Fields of an element an error points at (kvfpga_error.field). */
@@ -124,6 +134,11 @@ enum {
 #define KVFPGA_DIR_WATCH 2u
 #define KVFPGA_DIR_FROM_BLOCK 3u
 #define KVFPGA_DIR_TO_BLOCK 4u
+/* Format 4 (D-HW38): a port with an enable, per bit; a bit with enable 0 is released ('Z'). A tri-state output's vector
+ * is its data; an inout's vector is its outside value (the pin's level), which the host writes, and the design reads
+ * its pad, enable ? data : outside (instructions of the .kbit compute it). kvfpga_driver gives the data and enable. */
+#define KVFPGA_DIR_TRISTATE 5u
+#define KVFPGA_DIR_INOUT 6u
 
 /* What failed: the status, which element (by its index in its section), which of its fields, the operation of an
  * instruction, and the expected and obtained values as each status explains. */
@@ -192,6 +207,13 @@ typedef struct kvfpga_param_info {
 #define KVFPGA_PARAM_TEXT 1u
 #define KVFPGA_PARAM_PIN 2u
 
+/* The data and enable of a port with one (KVFPGA_DIR_TRISTATE or KVFPGA_DIR_INOUT): vectors of the port's width, to
+ * read with kvfpga_read. */
+typedef struct kvfpga_driver_info {
+  uint32_t data;
+  uint32_t enable;
+} kvfpga_driver_info;
+
 /* Checks the image and says how many arena bytes kvfpga_open() needs for it. */
 KVFPGA_API int32_t kvfpga_measure(const uint8_t* image, uint32_t length, uint32_t* arena_bytes, kvfpga_error* error);
 
@@ -218,8 +240,11 @@ KVFPGA_API int32_t kvfpga_block(const kvfpga* f, uint32_t index, kvfpga_block_in
 KVFPGA_API uint32_t kvfpga_param_count(const kvfpga* f);
 /* Parameter `index` of the image, counted over every block (KVFPGA_E_OPERAND past the last). */
 KVFPGA_API int32_t kvfpga_param(const kvfpga* f, uint32_t index, kvfpga_param_info* info);
-/* Sets input port `port`, or a port a block drives (bit 0 in bit 0 of the first word; bits above its width are
- * ignored, missing words are 0). Takes effect at the next kvfpga_settle(). */
+/* The data and enable of port `port` (format 4): KVFPGA_E_PORT past the last port, KVFPGA_E_DIRECTION for a port
+ * without an enable. */
+KVFPGA_API int32_t kvfpga_driver(const kvfpga* f, uint32_t port, kvfpga_driver_info* info);
+/* Sets input port `port`, a port a block drives, or an inout's outside value (bit 0 in bit 0 of the first word; bits
+ * above its width are ignored, missing words are 0). Takes effect at the next kvfpga_settle(). */
 KVFPGA_API int32_t kvfpga_set_input(kvfpga* f, uint32_t port, const uint32_t* words, uint32_t word_count,
                                     kvfpga_error* error);
 

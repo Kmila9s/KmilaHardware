@@ -2,6 +2,7 @@ using System.Globalization;
 using System.IO.Compression;
 using System.Text;
 using Kmila.Hardware.Fpga;
+using Kmila.Hardware.Fpga.Yosys;
 using Kmila.TestKit.Cases;
 using Kmila.TestKit.Reference;
 
@@ -29,7 +30,7 @@ public static class Regen
         var built = await BenchCorpus.ForEachAsync(designs, parallel, "regen", d => EntryAsync(d, ghdl, yosys, timeout), e => e.Status);
         var byCase = built.ToDictionary(e => e.CaseId, StringComparer.Ordinal);
         var entries = cases.Select(c => byCase.GetValueOrDefault(c.CaseId) ?? new BenchEntry(c.CaseId, "", "skip", c.Skip ?? "", null, null)).ToList();
-        string comment = $"# kvfpga-oracle regen: {versions}; yosys script: {YosysRunner.Script}";
+        string comment = $"# kvfpga-oracle regen: {versions}; yosys script: {YosysScript.Default}";
 
         Console.WriteLine($"[regen] {entries.Count} cases: " +
                           string.Join(", ", entries.GroupBy(e => e.Status).OrderBy(g => g.Key, StringComparer.Ordinal).Select(g => $"{g.Key} {g.Count()}")));
