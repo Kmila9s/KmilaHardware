@@ -64,6 +64,24 @@ public class FpgaTriStateTests
 
     // ---- Compiling and running ----
 
+    /// <summary>tri_buffer, one bit: y &lt;= a when oe = '1' else 'Z'.</summary>
+    private const string TriBuffer = """
+        {"modules": {"t": {"ports": {"a": {"direction": "input", "bits": [2]}, "oe": {"direction": "input", "bits": [3]},
+                                     "y": {"direction": "output", "bits": [4]}},
+          "cells": {"$tribuf$t.vhdl:9$1": {"type": "$tribuf", "attributes": {"src": "t.vhdl:9.3-9.40"},
+                      "parameters": {"WIDTH": "00000000000000000000000000000001"}, "connections": {"A": [2], "EN": [3], "Y": [4]}}},
+          "netnames": {}}}}
+        """;
+
+    /// <summary>open_drain without its counter: sda &lt;= '0' when pull_low = '1' else 'Z'; level &lt;= sda.</summary>
+    private const string OpenDrain = """
+        {"modules": {"t": {"ports": {"pull_low": {"direction": "input", "bits": [2]}, "sda": {"direction": "inout", "bits": [3]},
+                                     "level": {"direction": "output", "bits": [3]}},
+          "cells": {"$tribuf$t.vhdl:9$1": {"type": "$tribuf", "attributes": {"src": "t.vhdl:9.3-9.40"},
+                      "parameters": {"WIDTH": "00000000000000000000000000000001"}, "connections": {"A": ["0"], "EN": [2], "Y": [3]}}},
+          "netnames": {}}}}
+        """;
+
     [Fact]
     public void A_constant_z_on_an_output_is_a_released_bit_in_format_4()
     {
@@ -89,15 +107,7 @@ public class FpgaTriStateTests
     [Fact]
     public void A_tri_state_buffer_drives_its_output_only_while_enabled()
     {
-        // tri_buffer: y <= a when oe = '1' else 'Z'.
-        const string json = """
-            {"modules": {"t": {"ports": {"a": {"direction": "input", "bits": [2]}, "oe": {"direction": "input", "bits": [3]},
-                                         "y": {"direction": "output", "bits": [4]}},
-              "cells": {"$tribuf$t.vhdl:9$1": {"type": "$tribuf", "attributes": {"src": "t.vhdl:9.3-9.40"},
-                          "parameters": {"WIDTH": "00000000000000000000000000000001"}, "connections": {"A": [2], "EN": [3], "Y": [4]}}},
-              "netnames": {}}}}
-            """;
-        var (_, f) = Run(json, "t");
+        var (_, f) = Run(TriBuffer, "t");
         using (f)
         {
             f.Set(f.Port("a"), [1]);
@@ -141,15 +151,7 @@ public class FpgaTriStateTests
     [Fact]
     public void An_open_drain_pulls_low_or_reads_the_line()
     {
-        // open_drain: sda <= '0' when pull_low = '1' else 'Z'; level <= sda.
-        const string json = """
-            {"modules": {"t": {"ports": {"pull_low": {"direction": "input", "bits": [2]}, "sda": {"direction": "inout", "bits": [3]},
-                                         "level": {"direction": "output", "bits": [3]}},
-              "cells": {"$tribuf$t.vhdl:9$1": {"type": "$tribuf", "attributes": {"src": "t.vhdl:9.3-9.40"},
-                          "parameters": {"WIDTH": "00000000000000000000000000000001"}, "connections": {"A": ["0"], "EN": [2], "Y": [3]}}},
-              "netnames": {}}}}
-            """;
-        var (_, f) = Run(json, "t");
+        var (_, f) = Run(OpenDrain, "t");
         using (f)
         {
             f.Set(f.Port("sda"), [1]);  // the pull-up
@@ -185,6 +187,170 @@ public class FpgaTriStateTests
         f.Set(f.Port("a"), [1]);
         f.Settle();
         ExpectRead(f, "y", 0, "a and 'z', with 'z' as 0");
+    }
+
+    // ---- Comparing with GHDL's trace ----
+
+    [Fact]
+    public void A_trace_with_an_inout_writes_and_reads_back_the_same()
+    {
+        const string text = "port pull_low in 1\ninout sda 1\nport level out 1\ni 0 0\ni 1 H\nt 0\n1 H\n";
+        var trace = FpgaTrace.Parse(text, "od.trace");
+        Assert.True(trace.Ports[1].Direction == PortDirection.Inout, $"sda is declared inout; read as {trace.Ports[1].Direction}.");
+        Assert.True(trace.ToText() == text, $"written back the same: expected\n{text}got\n{trace.ToText()}");
+    }
+
+    [Fact]
+    public void A_released_output_matches_an_expected_z_and_a_driven_one_its_value()
+    {
+        // GHDL: y is 'Z' while oe = '0' and a while oe = '1'.
+        var (_, f) = Run(TriBuffer, "t");
+        using (f)
+        {
+            var report = TraceReplay.Run(f, FpgaTrace.Parse("""
+                port a in 1
+                port oe in 1
+                port y out 1
+                i 0 1
+                i 1 0
+                i 2 Z
+                t 0
+                0 1
+                t 10000000
+                1 1
+                t 10000000 +1
+                2 1
+                t 20000000
+                0 0
+                t 20000000 +1
+                2 0
+                t 30000000
+                1 0
+                t 30000000 +1
+                2 Z
+                """, "tri.trace"), "tri.trace");
+            Assert.True(report.Matches && report.Compared == 4 && report.Released == 2,
+                $"y compared four times, twice released: {report.Describe()}");
+        }
+    }
+
+    [Fact]
+    public void A_driven_output_where_the_reference_has_z_differs_and_shows_what_it_drives()
+    {
+        var (_, f) = Run(TriBuffer, "t");
+        using (f)
+        {
+            // oe = '1' all along, but the trace claims y = 'Z'.
+            var report = TraceReplay.Run(f, FpgaTrace.Parse("port a in 1\nport oe in 1\nport y out 1\ni 0 1\ni 1 1\ni 2 Z\nt 0\n0 1\n", "tri.trace"), "tri.trace");
+            Assert.True(report.Mismatches is [{ Port: "y", Expected: "Z", Got: "1" }],
+                $"y expected Z, the design drives 1: {report.Describe()}");
+            // And the other way: released where the trace has a value.
+            var released = TraceReplay.Run(f, FpgaTrace.Parse("port a in 1\nport oe in 1\nport y out 1\ni 0 1\ni 1 0\ni 2 1\nt 0\n0 1\n", "tri.trace"), "tri.trace");
+            Assert.True(released.Mismatches is [{ Port: "y", Expected: "1", Got: "Z" }],
+                $"y expected 1, the design releases it: {released.Describe()}");
+        }
+    }
+
+    [Fact]
+    public void An_open_drain_compares_its_line_with_the_testbenchs_pull_up()
+    {
+        // GHDL with sda <= 'H' in the testbench: 'H' while released, '0' while pulled low; level reads it as 1 or 0.
+        var (_, f) = Run(OpenDrain, "t");
+        using (f)
+        {
+            var report = TraceReplay.Run(f, FpgaTrace.Parse("""
+                port pull_low in 1
+                inout sda 1
+                port level out 1
+                i 0 0
+                i 1 H
+                i 2 H
+                t 10000000
+                0 1
+                t 10000000 +1
+                1 0
+                t 10000000 +2
+                2 0
+                t 20000000
+                0 0
+                t 20000000 +1
+                1 H
+                t 20000000 +2
+                2 H
+                t 30000000
+                0 0
+                """, "od.trace"), "od.trace");
+            Assert.True(report.Matches && report.Released == 2 && report.Compared == 6,
+                $"sda and level at the end of three intervals, sda released twice: {report.Describe()}");
+        }
+    }
+
+    [Fact]
+    public void A_trace_whose_port_is_not_the_designs_direction_is_refused_saying_both()
+    {
+        var (_, f) = Run(OpenDrain, "t");
+        using (f)
+        {
+            var e = Assert.Throws<KvfpgaException>(() => TraceReplay.Run(f, FpgaTrace.Parse("port pull_low in 1\nport sda out 1\nt 0\n0 0\n", "od.trace"), "od.trace"));
+            Assert.True(e.Message.Contains("the trace has sda as out; in the design it is an inout", StringComparison.Ordinal), e.Message);
+        }
+    }
+
+    // ---- Printing, the VCD and a recording ----
+
+    [Fact]
+    public void A_released_bit_prints_and_dumps_as_z_and_an_inout_dumps_its_outside_value()
+    {
+        var (_, f) = Run(OpenDrain, "t");
+        using (f)
+        {
+            var text = new StringWriter();
+            using (var vcd = new VcdWriter(text, f, "t", "1 ns"))
+            {
+                f.Set(f.Port("sda"), [1]);
+                f.Set(f.Port("pull_low"), [0]);
+                f.PowerUp();
+                Assert.True(f.Text(f.Port("sda")) == "Z", $"released: expected Z, got {f.Text(f.Port("sda"))}.");
+                vcd.Sample(0);
+                f.Set(f.Port("pull_low"), [1]);
+                f.Settle();
+                Assert.True(f.Text(f.Port("sda")) == "0", $"pulled low: expected 0, got {f.Text(f.Port("sda"))}.");
+                vcd.Sample(1);
+            }
+            string vcdText = text.ToString();
+            Assert.True(vcdText.Contains(" sda $end", StringComparison.Ordinal) && vcdText.Contains(" sda_outside $end", StringComparison.Ordinal),
+                $"the VCD declares sda and sda_outside:\n{vcdText}");
+            var lines = vcdText.Split('\n').SkipWhile(l => !l.StartsWith("#0", StringComparison.Ordinal)).ToList();
+            Assert.True(lines.Count > 0 && lines.Any(l => l.StartsWith('z')) && lines.SkipWhile(l => l != "#1").Any(l => l.StartsWith('0')),
+                $"sda is z at 0 and 0 at 1:\n{vcdText}");
+        }
+    }
+
+    [Fact]
+    public void A_run_with_an_inout_recorded_on_the_pc_replays_the_same()
+    {
+        var (compiled, f) = Run(OpenDrain, "t");
+        byte[] image = compiled.Bitstream.ToBytes();
+        uint crc = Crc32.Compute(image);
+        var stream = new MemoryStream();
+        using (f)
+        using (var recorder = new FpgaRecorder(f, crc, null, 1, 1 << 16))
+        {
+            var drive = new FpgaDriver(f, null, null, recorder);
+            drive.PowerUp([(f.Port("sda"), [1u]), (f.Port("pull_low"), [0u])]);
+            drive.Set(f.Port("pull_low"), [1u]);
+            drive.Settle();
+            drive.Set(f.Port("pull_low"), [0u]);
+            drive.Set(f.Port("sda"), [0u]);  // another device pulls the line low
+            drive.Settle();
+            ExpectRead(f, "level", 0, "released, and the line low from outside");
+            recorder.Finish(b => stream.Write(b));
+        }
+        using var again = NativeFpga.Open(image, "t.json");
+        var report = FpgaReplay.Run(again, crc, stream.ToArray());
+        Assert.True(report.Matches, $"the replay is the run: {report.Describe()}");
+        ExpectRead(again, "level", 0, "after the replay, as after the run");
+        Assert.True(again.Read(again.Port("sda"))[0] == 0, "the outside value was recorded and replayed");
     }
 
     // ---- Errors ----

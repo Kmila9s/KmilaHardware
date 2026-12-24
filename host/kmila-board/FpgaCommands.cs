@@ -111,8 +111,9 @@ internal static class FpgaCommands
         var drive = new FpgaDriver(fpga, clock, blocks, recorder);
         drive.PowerUp(inputs);
 
-        var outputs = fpga.Ports.Where(p => p.Direction == 1).ToList();
+        var outputs = fpga.Ports.Where(p => FpgaDirection.DesignDrives(p.Direction)).ToList();
         var words = outputs.Select(p => new uint[Bitstream.WordsOf(fpga.Width(p))]).ToArray();
+        var drivers = outputs.Select(fpga.DriverOf).ToArray();  // a port with an enable prints 'Z' where it releases
         using var output = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = false };
         if (every > 0) output.WriteLine("cycle\t" + string.Join('\t', outputs.Select(p => p.Name)));
         var watch = Stopwatch.StartNew();
@@ -124,8 +125,9 @@ internal static class FpgaCommands
                 output.Write(c.ToString(CultureInfo.InvariantCulture));
                 for (int i = 0; i < outputs.Count; i++)
                 {
-                    fpga.Read(outputs[i], words[i]);
                     output.Write('\t');
+                    if (drivers[i] is not null) { output.Write(fpga.Text(outputs[i])); continue; }
+                    fpga.Read(outputs[i], words[i]);
                     output.Write(FpgaBits.ToText(words[i], fpga.Width(outputs[i])));
                 }
                 output.WriteLine();

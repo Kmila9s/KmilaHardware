@@ -58,8 +58,11 @@ public static class FpgaDirection
 {
     public const int Input = 0, Output = 1, FromBlock = 3, ToBlock = 4, TriState = 5, Inout = 6;
 
-    /// <summary>A direction the host writes: an input, what a block drives into the design, or an inout's outside value.</summary>
-    public static bool HostWrites(int direction) => direction is Input or FromBlock or Inout;
+    /// <summary>A port the design drives out, with or without an enable: an output, a tri-state output or an inout.</summary>
+    public static bool DesignDrives(int direction) => direction is Output or TriState or Inout;
+
+    /// <summary>A port whose value is set from outside the design (not by a block): an input, or an inout's outside value.</summary>
+    public static bool TakesValue(int direction) => direction is Input or Inout;
 }
 
 /// <summary>

@@ -10,11 +10,11 @@ namespace Kmila.Hardware.Service;
 /// </summary>
 public static class FpgaPorts
 {
-    /// <summary>The input <paramref name="name"/> of the design.</summary>
+    /// <summary>The input <paramref name="name"/> of the design, or an inout, whose value set is its outside value (D-HW38).</summary>
     public static FpgaSignal Input(NativeFpga fpga, string name, BoardRequestPart part = BoardRequestPart.Input) =>
-        fpga.FindPort(name) is { Direction: FpgaDirection.Input } port
+        fpga.FindPort(name) is { } port && FpgaDirection.TakesValue(port.Direction)
             ? port
-            : throw NoInput(fpga.Origin, name, fpga.Ports.Where(p => p.Direction == FpgaDirection.Input).Select(p => p.Name), part);
+            : throw NoInput(fpga.Origin, name, fpga.Ports.Where(p => FpgaDirection.TakesValue(p.Direction)).Select(p => p.Name), part);
 
     /// <summary>
     /// The input that clocks the design: <paramref name="name"/>, else the first one-bit input whose name reads like a
@@ -24,7 +24,9 @@ public static class FpgaPorts
     public static FpgaSignal Clock(NativeFpga fpga, string? name, Func<string, bool> isClockName)
     {
         if (name is not null)
-            return Input(fpga, name, BoardRequestPart.Clock);
+            return fpga.FindPort(name) is { Direction: FpgaDirection.Input } clock
+                ? clock
+                : throw NoInput(fpga.Origin, name, fpga.Ports.Where(p => p.Direction == FpgaDirection.Input).Select(p => p.Name), BoardRequestPart.Clock);
         var oneBit = fpga.Ports.Where(p => p.Direction == FpgaDirection.Input && fpga.Width(p) == 1).ToList();
         return oneBit.FirstOrDefault(p => isClockName(p.Name))
             ?? throw new BoardRequestException(BoardRequestPart.Clock,

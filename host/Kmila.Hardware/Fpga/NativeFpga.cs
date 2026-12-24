@@ -78,6 +78,16 @@ public sealed class NativeFpga : IDisposable
         return null;
     }
 
+    /// <summary>
+    /// <paramref name="port"/>'s value as text, most significant bit first: what the design drives, with 'Z' where a port
+    /// with an enable releases a bit (an inout's outside value is <see cref="Read(FpgaSignal)"/>).
+    /// </summary>
+    public string Text(FpgaSignal port)
+    {
+        int width = Width(port);
+        return DriverOf(port) is var (data, enable) ? FpgaBits.ToText(Read(data), Read(enable), width) : FpgaBits.ToText(Read(port), width);
+    }
+
     /// <summary>The board pins of the image (a .kbit built for a board with <c>fpga build --map</c>; none otherwise).</summary>
     public IReadOnlyList<FpgaPin> Pins { get; }
 

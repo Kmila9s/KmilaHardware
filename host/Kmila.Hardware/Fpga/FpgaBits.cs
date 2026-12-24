@@ -14,6 +14,20 @@ public static class FpgaBits
             }
         });
 
+    /// <summary>
+    /// A port with an enable as text, most significant first: 'Z' where <paramref name="enable"/> releases the bit, its
+    /// <paramref name="data"/> bit where it drives it (D-HW38).
+    /// </summary>
+    public static string ToText(uint[] data, uint[] enable, int width) =>
+        string.Create(width, (data, enable), (s, w) =>
+        {
+            for (int i = 0; i < s.Length; i++)
+            {
+                int bit = s.Length - 1 - i;
+                s[i] = (w.enable[bit / 32] >> (bit % 32) & 1) == 0 ? 'Z' : (w.data[bit / 32] >> (bit % 32) & 1) != 0 ? '1' : '0';
+            }
+        });
+
     /// <summary>Whether a value character reads as a known bit: 0, 1, L or H (the others are U, X, Z, W or -).</summary>
     public static bool IsBinary(char c) => c is '0' or '1' or 'L' or 'H' or 'l' or 'h';
 
