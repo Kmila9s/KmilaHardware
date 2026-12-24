@@ -1,0 +1,8 @@
+{
+  "board": "esp32-devkitc",
+  "bindings": [
+    { "port": "a",  "pin": "GPIO4",  "dir": "in" },
+    { "port": "oe", "pin": "GPIO16", "dir": "in" },
+    { "port": "y",  "pin": "GPIO13", "dir": "out", "pull": "down" }
+  ]
+}

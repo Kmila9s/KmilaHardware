@@ -84,13 +84,16 @@ AckStatus plan_pins(const kvfpga* f, FpgaPinAllowed allowed, FpgaPin* out, size_
     kvfpga_signal_info port;
     kvfpga_pin(f, i, &pin);
     kvfpga_port(f, pin.port, &port);  // the core checked the port and the bit when it opened the image
-    const uint8_t mode = port.direction == 1                      ? uint8_t(kModeOutput)
+    // A port with an enable (format 4): an input with its pull while released, an output while driven.
+    const bool enabled = port.direction == KVFPGA_DIR_TRISTATE || port.direction == KVFPGA_DIR_INOUT;
+    const uint8_t mode = port.direction == KVFPGA_DIR_OUTPUT          ? uint8_t(kModeOutput)
                          : (pin.flags & KVFPGA_PIN_PULL_UP) != 0   ? uint8_t(kModeInputPullUp)
                          : (pin.flags & KVFPGA_PIN_PULL_DOWN) != 0 ? uint8_t(kModeInputPullDown)
                                                                    : uint8_t(kModeInput);
     bool twice = false;
     for (size_t k = 0; k < count; k++) twice = twice || out[k].gpio == pin.gpio;
-    if (i >= kFpgaMaxPins || pin.gpio > 0xFF || twice || !allowed(uint8_t(pin.gpio), mode))
+    if (i >= kFpgaMaxPins || pin.gpio > 0xFF || twice || !allowed(uint8_t(pin.gpio), mode) ||
+        (enabled && !allowed(uint8_t(pin.gpio), uint8_t(kModeOutput))))
       return p.set(kProblemPinNotAllowed, i, pin.gpio);
     FpgaPin& o = out[count++];
     o.gpio = uint8_t(pin.gpio);
@@ -99,6 +102,8 @@ AckStatus plan_pins(const kvfpga* f, FpgaPinAllowed allowed, FpgaPin* out, size_
     o.port = pin.port;
     o.vector = port.vector;
     o.bit = pin.bit;
+    o.enabled = enabled ? uint8_t(port.direction) : uint8_t(0);
+    o.raw = port.direction == KVFPGA_DIR_INOUT;  // a line the design shares, not a button: no debounce
   }
   return kOk;
 }
@@ -117,8 +122,8 @@ AckStatus plan_block_pins(const kvfpga* f, FpgaPinAllowed allowed, FpgaPin* pins
       bool taken = false;
       for (size_t i = 0; i < pin_count; i++) {
         if (pins[i].gpio != param.value) continue;
-        taken = taken || input || pins[i].output();
-        pins[i].raw = !input && !pins[i].output();  // the design reads the pad its block drives
+        taken = taken || input || pins[i].writes();
+        pins[i].raw = !input && !pins[i].writes();  // the design reads the pad its block drives
       }
       for (size_t i = 0; i < count; i++) taken = taken || (out[i].gpio == param.value && out[i].block != b);
       if (count >= kFpgaMaxBlockPins || param.value < 0 || param.value > 0xFF || taken ||
@@ -130,7 +135,7 @@ AckStatus plan_block_pins(const kvfpga* f, FpgaPinAllowed allowed, FpgaPin* pins
   return kOk;
 }
 
-int32_t FpgaRunner::start(kvfpga* f, const FpgaPin* pins, size_t count, const FpgaRun& run, PinIo& io, uint32_t now_us,
+int32_t FpgaRunner::start(kvfpga* f, const FpgaPin* pins, size_t count, const FpgaRun& run, FpgaPinIo& io, uint32_t now_us,
                           uint32_t debounce_us, kvfpga_error* error) {
   if (kvfpga_reset(f, error) != KVFPGA_OK) return error->code;  // a new run starts from the design's power-up
   blocks_ = nullptr;
@@ -154,12 +159,11 @@ int32_t FpgaRunner::start(kvfpga* f, const FpgaPin* pins, size_t count, const Fp
   input_ports_ = output_ports_ = 0;
   for (size_t i = 0; i < count; i++) {
     out_level_[i] = 0xFF;  // not written yet: the first write_outputs writes every output
-    if (pins[i].output()) {
-      slot_[i] = slot_of(pins[i], outputs_, output_ports_);
-      continue;
-    }
+    driving_[i] = 0;       // a pin with an enable starts released (the input its plan set up)
+    if (pins[i].writes()) out_slot_[i] = slot_of(pins[i], true, outputs_, output_ports_);
+    if (!pins[i].reads()) continue;
     debounce_[i].reset(io.read(pins[i].gpio), now_us, pins[i].raw ? 0 : debounce_us);
-    slot_[i] = slot_of(pins[i], inputs_, input_ports_);
+    slot_[i] = slot_of(pins[i], false, inputs_, input_ports_);
   }
   if (run_.clocked()) {
     const uint32_t low = 0;
@@ -174,15 +178,18 @@ int32_t FpgaRunner::start(kvfpga* f, const FpgaPin* pins, size_t count, const Fp
   return KVFPGA_OK;
 }
 
-uint8_t FpgaRunner::slot_of(const FpgaPin& pin, PortWords* ports, size_t& used) {
+uint8_t FpgaRunner::slot_of(const FpgaPin& pin, bool driven, PortWords* ports, size_t& used) {
   size_t slot = 0;
   while (slot < used && ports[slot].port != pin.port) slot++;
   if (slot == used) {
     PortWords& p = ports[used++];
     kvfpga_signal_info info;
     kvfpga_port(f_, pin.port, &info);
+    kvfpga_driver_info driver = {info.vector, kNoEnable};
+    if (driven && pin.enabled != 0) kvfpga_driver(f_, pin.port, &driver);  // the core checked it when it opened the image
     p.port = pin.port;
-    p.vector = info.vector;
+    p.vector = driver.data;
+    p.enable = driver.enable;
     p.word_count = (info.width + 31) / 32 < kMaxPortWords ? (info.width + 31) / 32 : kMaxPortWords;
     kvfpga_read(f_, info.vector, p.words, p.word_count);  // an input's port starts as the design has it
   }
@@ -193,7 +200,8 @@ int32_t FpgaRunner::read_inputs(PinIo& io, uint32_t now_us, bool& changed, kvfpg
   uint64_t dirty = 0;  // a bit per input port (at most kFpgaMaxPins = 64)
   for (size_t i = 0; i < count_; i++) {
     const FpgaPin& pin = pins_[i];
-    if (pin.output()) continue;
+    // An inout the design drives reads its own level back: its outside value stays the one it had when released.
+    if (!pin.reads() || driving_[i]) continue;
     debounce_[i].feed(io.read(pin.gpio), now_us);
     const uint32_t word = pin.bit / 32, mask = 1u << (pin.bit % 32);
     PortWords& in = inputs_[slot_[i]];
@@ -216,22 +224,36 @@ int32_t FpgaRunner::read_inputs(PinIo& io, uint32_t now_us, bool& changed, kvfpg
   return KVFPGA_OK;
 }
 
-void FpgaRunner::write_outputs(PinIo& io, bool force) {
+void FpgaRunner::write_outputs(FpgaPinIo& io, bool force) {
   for (size_t s = 0; s < output_ports_; s++) kvfpga_read(f_, outputs_[s].vector, outputs_[s].words, outputs_[s].word_count);
+  uint32_t enable[kMaxPortWords];
   for (size_t i = 0; i < count_; i++) {
     const FpgaPin& pin = pins_[i];
-    if (!pin.output()) continue;
-    const PortWords& out = outputs_[slot_[i]];
-    const uint32_t word = pin.bit / 32;
-    const uint8_t level = uint8_t(((word < out.word_count ? out.words[word] : 0) >> (pin.bit % 32)) & 1u) ^ uint8_t(pin.active_low);
+    if (!pin.writes()) continue;
+    const PortWords& out = outputs_[out_slot_[i]];
+    const uint32_t word = pin.bit / 32, shift = pin.bit % 32;
+    const uint8_t level = uint8_t(((word < out.word_count ? out.words[word] : 0) >> shift) & 1u) ^ uint8_t(pin.active_low);
+    bool on = true;
+    if (pin.enabled != 0) {
+      kvfpga_read(f_, out.enable, enable, out.word_count);
+      on = word < out.word_count && ((enable[word] >> shift) & 1u) != 0;
+      if (!on && (force || driving_[i])) {  // released before its register takes a new level: no glitch
+        io.drive(pin.gpio, false);
+        driving_[i] = 0;
+      }
+    }
     if (force || level != out_level_[i]) {
       io.write(pin.gpio, level);
       out_level_[i] = level;
     }
+    if (on && pin.enabled != 0 && (force || !driving_[i])) {  // its level is in the register before its driver goes on
+      io.drive(pin.gpio, true);
+      driving_[i] = 1;
+    }
   }
 }
 
-int32_t FpgaRunner::edge(bool rising, PinIo& io, uint32_t now_us, kvfpga_error* error) {
+int32_t FpgaRunner::edge(bool rising, FpgaPinIo& io, uint32_t now_us, kvfpga_error* error) {
   bool changed = false;
   if (int32_t s = read_inputs(io, now_us, changed, error)) return s;
   const uint32_t level = rising ? 1u : 0u;
@@ -249,7 +271,7 @@ int32_t FpgaRunner::edge(bool rising, PinIo& io, uint32_t now_us, kvfpga_error* 
   return KVFPGA_OK;
 }
 
-int32_t FpgaRunner::poll(PinIo& io, uint32_t now_us, kvfpga_error* error) {
+int32_t FpgaRunner::poll(FpgaPinIo& io, uint32_t now_us, kvfpga_error* error) {
   bool changed = false;
   if (int32_t s = read_inputs(io, now_us, changed, error)) return s;
   if (!changed) return KVFPGA_OK;

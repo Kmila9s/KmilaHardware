@@ -12,6 +12,8 @@ public enum FirmwareFeature
     Blocks,
     /// <summary>Recording a run (revision 5, HW-E7): firmware 0.7.0.</summary>
     Recording,
+    /// <summary>Ports with an enable, tri-state outputs and inouts on the board's pins (.kbit format 4, HW-E10): firmware 0.8.0.</summary>
+    TriState,
 }
 
 /// <summary>The first firmware of each <see cref="FirmwareFeature"/>, in one table.</summary>
@@ -22,10 +24,11 @@ public static class FirmwareFeatures
     {
         FirmwareFeature.Blocks => Blocks,
         FirmwareFeature.Recording => Recording,
+        FirmwareFeature.TriState => TriState,
         _ => throw new ArgumentOutOfRangeException(nameof(feature), feature, "a firmware feature without its first version in FirmwareFeatures.Least"),
     };
 
-    private static readonly Version Blocks = new(0, 6, 0), Recording = new(0, 7, 0);
+    private static readonly Version Blocks = new(0, 6, 0), Recording = new(0, 7, 0), TriState = new(0, 8, 0);
 
     /// <summary>Whether the board that said <paramref name="hello"/> has <paramref name="feature"/>.</summary>
     public static bool Has(this BoardHello hello, FirmwareFeature feature) => hello.Firmware >= Least(feature);

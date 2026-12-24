@@ -249,7 +249,7 @@ public sealed class Bitstream
             body.AddRange([(uint)w.Vector, off, len]);
         }
         int format = Format;
-        bool extended = format >= BlocksFormatVersion;  // formats 2 and 3: the 72-byte header, blocks and parameters
+        bool extended = format >= BlocksFormatVersion;  // formats 2 and 4: the 72-byte header, blocks and parameters
         int headerBytes = extended ? BlocksHeaderBytes : HeaderBytes;
         var blockWords = new List<uint>();
         var paramWords = new List<uint>();

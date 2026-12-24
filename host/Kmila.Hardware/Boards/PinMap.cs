@@ -4,14 +4,18 @@ using Kmila.Hardware.Protocol;
 
 namespace Kmila.Hardware.Boards;
 
-/// <summary>Direction of a binding, seen from the design: <c>out</c> drives a board pin, <c>in</c> reads one.</summary>
+/// <summary>
+/// Direction of a binding, seen from the design: <c>out</c> drives a board pin, <c>in</c> reads one, and <c>inout</c>
+/// (an inout port on the board's FPGA, D-HW38) drives it while enabled and reads it always.
+/// </summary>
 public enum BindingDirection
 {
     [JsonStringEnumMemberName("out")] Out,
     [JsonStringEnumMemberName("in")] In,
+    [JsonStringEnumMemberName("inout")] Inout,
 }
 
-/// <summary>Pull resistor of an input pin.</summary>
+/// <summary>Pull resistor of an input pin, or of a pin the design releases (a tri-state output or an inout).</summary>
 public enum Pull
 {
     [JsonStringEnumMemberName("none")] None,
@@ -56,6 +60,15 @@ public sealed record PinBinding
 /// <param name="High">Highest index of a vector port (0 for a scalar).</param>
 public sealed record DesignPort(string Name, bool IsInput, bool IsOutput, int Width, int Low = 0, int High = 0)
 {
+    /// <summary>
+    /// The port can release its pins ('Z'): a tri-state output or an inout of the board's FPGA (D-HW38), as the .kbit
+    /// has it (an inout also as the netlist has it). The bridge's ports never have it.
+    /// </summary>
+    public bool HasEnable { get; init; }
+
+    /// <summary>An inout of the board's FPGA: its pins go both ways, so a map binds them with <c>"dir": "inout"</c>.</summary>
+    public bool IsFpgaInout => HasEnable && IsInput && IsOutput;
+
     /// <summary>The indices a binding may select, as written in messages.</summary>
     public string IndexRange => Width == 1 && Low == High ? "a single bit" : $"bits {Low}…{High}";
 }

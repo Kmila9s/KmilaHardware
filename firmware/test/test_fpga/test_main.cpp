@@ -3,13 +3,16 @@
 // (conformance/kvfpga/board/counter8-esp32.kbit: the bench's 8-bit counter, cout[0..3] on LED, GPIO4, GPIO16, GPIO17
 // and n_rst on BOOT), the runner on fake pins (only the .kbit's pins are touched, D-HW29), the watch and status bodies
 // against conformance/frames.txt, and the autorun record. With the board's blocks (HW-E6): uart_probe-esp32.kbit (its
-// UART with tx and rx on GPIO4) plans its pins, refuses free mode, and runs its echo through the runner.
+// UART with tx and rx on GPIO4) plans its pins, refuses free mode, and runs its echo through the runner. With ports
+// that have an enable (HW-E10, D-HW38): open_drain-esp32.kbit (sda, an inout on GPIO13 with its pull-up; pull_low on
+// BOOT; level on the LED) and tri_buffer-esp32.kbit (y = a when oe, else released, on GPIO13 with its pull-down).
 // Run: pio test -e native -f test_fpga (from firmware/).
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unity.h>
 
+#include <string>
 #include <vector>
 
 #include "../conformance.h"
@@ -67,7 +70,8 @@ bool not_gpio17(uint8_t gpio, uint8_t mode) { return gpio != 17 && any_pin(gpio,
 bool no_pull_up(uint8_t gpio, uint8_t mode) { return mode != kModeInputPullUp && any_pin(gpio, mode); }
 
 // Fake board pins: what the runner reads and every write it makes. A pad reads the level it drives, as on the ESP32.
-struct FakePins : PinIo {
+// The counter and the blocks' designs have no pin with an enable: `drives` stays 0.
+struct FakePins : FpgaPinIo {
   uint8_t level[40] = {};
   uint8_t written[40] = {};
   int writes[40] = {};
@@ -80,6 +84,8 @@ struct FakePins : PinIo {
     written[gpio] = level[gpio] = value;
     writes[gpio]++;
   }
+  int drives = 0;
+  void drive(uint8_t, bool) override { drives++; }
   // The counter's low nibble as the four output pins show it.
   unsigned nibble() const { return written[2] | written[4] << 1 | written[16] << 2 | written[17] << 3; }
 };
@@ -140,6 +146,54 @@ struct Loop {
   }
   static uint32_t status(void*, uint32_t) { return 0; }
 };
+
+// ---- Ports with an enable (HW-E10): open_drain-esp32.kbit and tri_buffer-esp32.kbit ----
+
+// A board .kbit of conformance/kvfpga/board, open in `arena` (its words in `words`).
+kvfpga* open_board_kbit(const char* name, std::vector<uint32_t>& words, std::vector<uint64_t>& arena) {
+  uint32_t bytes = 0;
+  read_kbit(name, words, bytes);
+  const uint8_t* image_bytes = reinterpret_cast<const uint8_t*>(words.data());
+  uint32_t need = 0;
+  kvfpga_error e = {};
+  snprintf(message, sizeof message, "kvfpga_measure of %s", name);
+  TEST_ASSERT_EQUAL_MESSAGE(KVFPGA_OK, kvfpga_measure(image_bytes, bytes, &need, &e), message);
+  arena.assign((need + 7) / 8, 0);
+  kvfpga* f = kvfpga_open(image_bytes, bytes, arena.data(), need, &e);
+  snprintf(message, sizeof message, "kvfpga_open of %s failed with code %d", name, int(e.code));
+  TEST_ASSERT_NOT_NULL_MESSAGE(f, message);
+  return f;
+}
+
+std::vector<uint32_t> enable_words;
+std::vector<uint64_t> enable_arena;
+
+// Pads with a driver that turns on and off (a pin with an enable, D-HW38): a pad reads its own level while its driver
+// is on, else what is outside (`outside`: its pull, a button, another device on the line). `log` has every write and
+// drive in order, as "w13=0 d13=1".
+struct BusPads : FpgaPinIo {
+  uint8_t outside[40] = {};
+  uint8_t level[40] = {};
+  bool on[40] = {};
+  std::string log;
+  uint8_t read(uint8_t gpio) override { return on[gpio] ? level[gpio] : outside[gpio]; }
+  void write(uint8_t gpio, uint8_t value) override {
+    level[gpio] = value;
+    log += "w" + std::to_string(gpio) + "=" + std::to_string(value) + " ";
+  }
+  void drive(uint8_t gpio, bool value) override {
+    on[gpio] = value;
+    log += "d" + std::to_string(gpio) + "=" + std::to_string(value ? 1 : 0) + " ";
+  }
+  // The log since the last call.
+  std::string take() {
+    std::string s = log;
+    log.clear();
+    return s;
+  }
+};
+
+bool not_gpio13_output(uint8_t gpio, uint8_t mode) { return !(gpio == 13 && mode == kModeOutput) && any_pin(gpio, mode); }
 
 bool not_gpio4_input(uint8_t gpio, uint8_t mode) { return !(gpio == 4 && mode == kModeInput) && any_pin(gpio, mode); }
 
@@ -607,6 +661,128 @@ void test_runner_debounces_inputs_when_asked() {
   TEST_ASSERT_EQUAL_MESSAGE(3, io.nibble(), message);
 }
 
+// ---- Pins with an enable (HW-E10) ----
+
+void test_pins_with_an_enable_are_planned_as_inputs_that_also_drive() {
+  kvfpga* f = open_board_kbit("open_drain-esp32.kbit", enable_words, enable_arena);
+  FpgaPin pins[kFpgaMaxPins];
+  size_t count = 0;
+  FpgaProblemRecord p;
+  TEST_ASSERT_EQUAL_MESSAGE(kOk, plan_pins(f, any_pin, pins, count, p), "open_drain's three pins are allowed");
+  kvfpga_signal_info info;
+  const uint32_t sda = find_port(f, "sda", info);
+  const FpgaPin* pin = nullptr;
+  for (size_t i = 0; i < count; i++)
+    if (pins[i].gpio == 13) pin = &pins[i];
+  TEST_ASSERT_NOT_NULL_MESSAGE(pin, "open_drain's sda is on GPIO13");
+  snprintf(message, sizeof message, "sda's pin: port %u mode %u enabled %u raw %d writes %d reads %d; expected port %u, "
+           "mode %u (an input with its pull-up while released), enabled %u (inout), raw (a line, no debounce), and it "
+           "both writes and reads", unsigned(pin->port), pin->mode, pin->enabled, pin->raw, pin->writes(), pin->reads(),
+           unsigned(sda), kModeInputPullUp, KVFPGA_DIR_INOUT);
+  TEST_ASSERT_TRUE_MESSAGE(pin->port == sda && pin->mode == kModeInputPullUp && pin->enabled == KVFPGA_DIR_INOUT && pin->raw &&
+                               pin->writes() && pin->reads() && !pin->output(), message);
+
+  const AckStatus s = plan_pins(f, not_gpio13_output, pins, count, p);
+  snprintf(message, sizeof message, "GPIO13 cannot drive: status %u problem %u got GPIO%u; expected %u, problem 10, GPIO13 "
+           "(an inout's pin drives too)", s, p.problem, unsigned(p.got), kPinNotAllowed);
+  TEST_ASSERT_TRUE_MESSAGE(s == kPinNotAllowed && p.problem == kProblemPinNotAllowed && p.got == 13, message);
+
+  kvfpga* t = open_board_kbit("tri_buffer-esp32.kbit", enable_words, enable_arena);
+  TEST_ASSERT_EQUAL_MESSAGE(kOk, plan_pins(t, any_pin, pins, count, p), "tri_buffer's three pins are allowed");
+  pin = nullptr;
+  for (size_t i = 0; i < count; i++)
+    if (pins[i].gpio == 13) pin = &pins[i];
+  TEST_ASSERT_NOT_NULL_MESSAGE(pin, "tri_buffer's y is on GPIO13");
+  snprintf(message, sizeof message, "y's pin: mode %u enabled %u writes %d reads %d; expected mode %u (its pull-down while "
+           "released), enabled %u (tri-state), writes and does not read", pin->mode, pin->enabled, pin->writes(),
+           pin->reads(), kModeInputPullDown, KVFPGA_DIR_TRISTATE);
+  TEST_ASSERT_TRUE_MESSAGE(pin->mode == kModeInputPullDown && pin->enabled == KVFPGA_DIR_TRISTATE && pin->writes() &&
+                               !pin->reads(), message);
+}
+
+void test_a_tri_state_pin_gets_its_level_before_its_driver_and_is_released_before_a_new_level() {
+  kvfpga* f = open_board_kbit("tri_buffer-esp32.kbit", enable_words, enable_arena);
+  FpgaPin pins[kFpgaMaxPins];
+  size_t count = 0;
+  FpgaProblemRecord p;
+  plan_pins(f, any_pin, pins, count, p);
+  BusPads io;  // a = GPIO4, oe = GPIO16, y = GPIO13; all low
+  FpgaRun run;
+  run.mode = kFpgaFree;
+  run.clock_port = kFpgaNoClock;
+  FpgaRunner r;
+  kvfpga_error e = {};
+  TEST_ASSERT_EQUAL_MESSAGE(KVFPGA_OK, r.start(f, pins, count, run, io, 0, 0, &e), "the free run starts");
+  std::string got = io.take();
+  snprintf(message, sizeof message, "start with oe = 0: '%s'; expected 'd13=0 w13=0 ' (released, then its register)", got.c_str());
+  TEST_ASSERT_TRUE_MESSAGE(got == "d13=0 w13=0 ", message);
+
+  io.outside[4] = io.outside[16] = 1;  // a = 1, oe = 1
+  r.poll(io, 10, &e);
+  got = io.take();
+  snprintf(message, sizeof message, "a = 1, oe = 1: '%s'; expected 'w13=1 d13=1 ' (the level, then the driver: no glitch)", got.c_str());
+  TEST_ASSERT_TRUE_MESSAGE(got == "w13=1 d13=1 " && io.read(13) == 1, message);
+
+  io.outside[4] = io.outside[16] = 0;  // a = 0 and oe = 0 at once
+  r.poll(io, 20, &e);
+  got = io.take();
+  snprintf(message, sizeof message, "a = 0 and oe = 0 at once: '%s'; expected 'd13=0 w13=0 ' (released before the new "
+           "level, which would show for an instant otherwise), and the pad reads its pull-down (0)", got.c_str());
+  TEST_ASSERT_TRUE_MESSAGE(got == "d13=0 w13=0 " && io.read(13) == 0, message);
+  TEST_ASSERT_EQUAL_MESSAGE(2, r.cycles(), "free mode: one cycle per change of the inputs");
+}
+
+void test_an_inout_reads_outside_while_released_and_its_own_data_while_driven() {
+  kvfpga* f = open_board_kbit("open_drain-esp32.kbit", enable_words, enable_arena);
+  FpgaPin pins[kFpgaMaxPins];
+  size_t count = 0;
+  FpgaProblemRecord p;
+  plan_pins(f, any_pin, pins, count, p);
+  kvfpga_signal_info info;
+  const uint32_t clk = find_port(f, "clk", info);
+  BusPads io;
+  io.outside[0] = 1;   // BOOT released (its pull-up): pull_low = 0
+  io.outside[13] = 1;  // sda's pull-up
+  FpgaRun run;
+  run.mode = kFpgaFastest;
+  run.clock_port = uint8_t(clk);
+  FpgaRunner r;
+  kvfpga_error e = {};
+  TEST_ASSERT_EQUAL_MESSAGE(KVFPGA_OK, r.start(f, pins, count, run, io, 0, 0, &e), "the run starts");
+  uint32_t t = 0;
+  auto cycle = [&](int n) {
+    for (int i = 0; i < n; i++) {
+      TEST_ASSERT_EQUAL_MESSAGE(KVFPGA_OK, r.edge(true, io, t += 10, &e), "a rising edge");
+      TEST_ASSERT_EQUAL_MESSAGE(KVFPGA_OK, r.edge(false, io, t += 10, &e), "a falling edge");
+    }
+  };
+  cycle(2);
+  snprintf(message, sizeof message, "released: sda's driver %d, level (LED) %u, held %u, sda's outside value %u; expected "
+           "off, 1 (the pull-up read back), 0, 1", io.on[13], io.level[2], read_port(f, "held"), read_port(f, "sda"));
+  TEST_ASSERT_TRUE_MESSAGE(!io.on[13] && io.level[2] == 1 && read_port(f, "held") == 0 && read_port(f, "sda") == 1, message);
+
+  io.outside[0] = 0;  // BOOT pressed: pull_low = 1, the design pulls sda low
+  io.take();
+  cycle(3);
+  std::string got = io.take();
+  snprintf(message, sizeof message, "pulled low: sda's driver %d and pad %u, level %u, held %u, sda's outside value %u, "
+           "writes '%s'; expected on and 0 (its register got 0 before the driver), 0, more than 0, still 1 (driven, the pad "
+           "is not read as outside)", io.on[13], io.read(13), io.level[2], read_port(f, "held"), read_port(f, "sda"), got.c_str());
+  TEST_ASSERT_TRUE_MESSAGE(io.on[13] && io.read(13) == 0 && io.level[2] == 0 && read_port(f, "held") > 0 &&
+                               read_port(f, "sda") == 1 && got.find("d13=1") != std::string::npos &&
+                               (got.find("w13=0") == std::string::npos || got.find("w13=0") < got.find("d13=1")), message);
+
+  io.outside[0] = 1;   // BOOT released: sda released again
+  io.outside[13] = 0;  // and another device on the line holds it low
+  cycle(1);
+  const uint32_t held = read_port(f, "held");
+  cycle(2);
+  snprintf(message, sizeof message, "released while another device pulls low: driver %d, outside value %u, level %u, held "
+           "%u → %u; expected off, 0 (read from the pad), 0, and held counting on (sda = 0)", io.on[13], read_port(f, "sda"),
+           io.level[2], unsigned(held), read_port(f, "held"));
+  TEST_ASSERT_TRUE_MESSAGE(!io.on[13] && read_port(f, "sda") == 0 && io.level[2] == 0 && read_port(f, "held") > held, message);
+}
+
 // ---- Watches and status ----
 
 void test_watch_reply_reads_the_signals() {
@@ -749,5 +925,8 @@ int main() {
   RUN_TEST(test_runner_records_a_run_with_blocks_that_replays_the_same);
   RUN_TEST(test_runner_records_pins_and_a_reset_between_edges);
   RUN_TEST(test_record_reply_bodies_are_the_vectors);
+  RUN_TEST(test_pins_with_an_enable_are_planned_as_inputs_that_also_drive);
+  RUN_TEST(test_a_tri_state_pin_gets_its_level_before_its_driver_and_is_released_before_a_new_level);
+  RUN_TEST(test_an_inout_reads_outside_while_released_and_its_own_data_while_driven);
   return UNITY_END();
 }

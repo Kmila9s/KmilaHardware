@@ -64,7 +64,8 @@ public sealed class PinMapDocument
         var bindings = new JsonArray();
         foreach (var p in ports.Where(p => !string.Equals(p.Name, clock, StringComparison.OrdinalIgnoreCase)))
             foreach (string port in p.Width == 1 ? [p.Name] : Enumerable.Range(p.Low, p.High - p.Low + 1).Select(i => $"{p.Name}[{i}]"))
-                bindings.Add(new JsonObject { ["port"] = port, ["pin"] = "", ["dir"] = Spelled(p.IsOutput && !p.IsInput ? BindingDirection.Out : BindingDirection.In) });
+                bindings.Add(new JsonObject { ["port"] = port, ["pin"] = "", ["dir"] = Spelled(
+                    p.IsFpgaInout ? BindingDirection.Inout : p.IsOutput && !p.IsInput ? BindingDirection.Out : BindingDirection.In) });
         var root = new JsonObject(Keys) { ["board"] = board, ["bindings"] = bindings };
         if (clock is not null)
             root["clock"] = new JsonObject { ["port"] = clock, ["source"] = Spelled(ClockKind.Timer), ["hz"] = hz ?? MapClock.DefaultHz };

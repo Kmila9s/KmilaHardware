@@ -32,8 +32,8 @@ public static class BoardLink
         foreach (var binding in resolved.Bindings)
         {
             var (name, bit) = PinMap.SplitPort(binding.Port);
-            b.Pins.Add(new FpgaPin(PortIndex(b, name), bit ?? 0, board.Pin(binding.Pin)!.Number, binding.ActiveLow,
-                binding.Dir == BindingDirection.In ? binding.Pull : Pull.None));
+            // The validator allowed a pull only where the pin is an input some of the time (in, inout, a tri-state output).
+            b.Pins.Add(new FpgaPin(PortIndex(b, name), bit ?? 0, board.Pin(binding.Pin)!.Number, binding.ActiveLow, binding.Pull));
         }
         if (resolved.Clock is { Source: ClockKind.Pin, Pin: { } clockPin } clock)
             b.Pins.Add(new FpgaPin(PortIndex(b, PinMap.SplitPort(clock.Port).Name), 0, board.Pin(clockPin)!.Number,
@@ -44,22 +44,30 @@ public static class BoardLink
     }
 
     /// <summary>
-    /// The design's ports a map binds, as the netlist has them (a bit counts from 0, the least significant). A block's
-    /// ports are the host's, never a pin's: its pins are chosen in the map's "blocks" (HW-E6).
+    /// The design's ports a map binds, as the netlist has them (a bit counts from 0, the least significant); a tri-state
+    /// output or an inout has an enable (D-HW38). A block's ports are the host's, never a pin's: its pins are chosen in
+    /// the map's "blocks" (HW-E6).
     /// </summary>
     public static IReadOnlyList<DesignPort> PortsOf(Bitstream b) =>
-        [.. b.Ports.Where(p => p.Direction is FpgaDirection.Input or FpgaDirection.Output)
-            .Select(p => new DesignPort(p.Name, p.Direction == FpgaDirection.Input, p.Direction == FpgaDirection.Output, b.Width(p.Vector), 0, b.Width(p.Vector) - 1))];
+        [.. b.Ports.Where(p => FpgaDirection.TakesValue(p.Direction) || FpgaDirection.DesignDrives(p.Direction))
+            .Select(p => new DesignPort(p.Name, FpgaDirection.TakesValue(p.Direction), FpgaDirection.DesignDrives(p.Direction), b.Width(p.Vector), 0, b.Width(p.Vector) - 1)
+            {
+                HasEnable = p.Direction is FpgaDirection.TriState or FpgaDirection.Inout,
+            })];
 
     /// <summary>The board's blocks the design instantiates.</summary>
     public static IReadOnlyList<DesignBlock> BlocksOf(Bitstream b) => [.. b.Blocks.Select(k => new DesignBlock(k.Name, k.Type))];
 
     /// <summary>
     /// The same ports and blocks read from the synthesized netlist, before it is compiled (a new pin map): its ports bit
-    /// by bit from 0, and its cells of a block type.
+    /// by bit from 0, an inout with its enable, and its cells of a block type. Which outputs a tri-state buffer releases
+    /// is the compiler's to say (<see cref="PortsOf"/>, as <c>fpga build --map</c> checks the map).
     /// </summary>
     public static (IReadOnlyList<DesignPort> Ports, IReadOnlyList<DesignBlock> Blocks) Of(Netlist n) =>
-        ([.. n.Ports.Select(p => new DesignPort(p.Name, p.Direction == PortDirection.Input, p.Direction == PortDirection.Output, p.Bits.Count, 0, p.Bits.Count - 1))],
+        ([.. n.Ports.Select(p => new DesignPort(p.Name, p.Direction != PortDirection.Output, p.Direction != PortDirection.Input, p.Bits.Count, 0, p.Bits.Count - 1)
+            {
+                HasEnable = p.Direction == PortDirection.Inout,
+            })],
          DesignBlock.Among(n.Cells.Select(c => (c.Name, c.Type))));
 
     /// <summary>
@@ -78,13 +86,13 @@ public static class BoardLink
     }
 
     /// <summary>
-    /// The design's input ports no pin feeds: they stay at their power-up value (0) on the board. The clock the board's
-    /// timer drives (<paramref name="map"/>'s) is not one of them: FPGA_RUN drives it.
+    /// The design's input ports (and inouts) no pin feeds: they stay at their power-up value (0) on the board. The clock
+    /// the board's timer drives (<paramref name="map"/>'s) is not one of them: FPGA_RUN drives it.
     /// </summary>
     public static IReadOnlyList<string> UnboundInputs(Bitstream b, PinMap? map = null) =>
     [
         .. b.Ports.Select((p, i) => (p, i))
-            .Where(x => x.p.Direction == FpgaDirection.Input && !b.Pins.Any(pin => pin.Port == x.i) &&
+            .Where(x => FpgaDirection.TakesValue(x.p.Direction) && !b.Pins.Any(pin => pin.Port == x.i) &&
                         !string.Equals(x.p.Name, map?.TimerClockPort, StringComparison.OrdinalIgnoreCase))
             .Select(x => x.p.Name),
     ];
