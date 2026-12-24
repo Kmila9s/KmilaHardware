@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Reflection;
 using System.Text;
 
 namespace Kmila.Hardware.Fpga;
@@ -13,6 +14,15 @@ namespace Kmila.Hardware.Fpga;
 public static class HardBlockSources
 {
     public const string VhdlFile = "kmila_hw.vhd", VerilogFile = "kmila_hw.v", ModelsFile = "kmila_hw_models.vhd";
+
+    /// <summary>
+    /// The KmilaHardware version these sources come from (X.Y.Z, its <c>vX.Y.Z</c>; Directory.Build.props), for a tool
+    /// that embeds them to say where a message about them comes from.
+    /// </summary>
+    public static string Version =>
+        typeof(HardBlockSources).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+            .Split('+')[0]
+        ?? typeof(HardBlockSources).Assembly.GetName().Version!.ToString(3);
 
     /// <summary>
     /// The blocks for a simulator (hdl/kmila_hw/kmila_hw_models.vhd, embedded in this assembly): an entity per block with

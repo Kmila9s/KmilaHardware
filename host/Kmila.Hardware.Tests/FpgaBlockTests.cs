@@ -267,4 +267,12 @@ public class FpgaBlockTests
         Says(e, "the virtual FPGA has no sumador cell", "only the board's blocks may be one (kmila_pwm, kmila_uart",
             "analyze sumador's entity with the design");
     }
+
+    [Fact]
+    public void The_sources_say_which_KmilaHardware_version_they_come_from()
+    {
+        string v = HardBlockSources.Version;
+        Assert.True(System.Text.RegularExpressions.Regex.IsMatch(v, @"^\d+\.\d+\.\d+$"),
+            $"HardBlockSources.Version should be X.Y.Z (Directory.Build.props <Version>), without the commit; it is '{v}'.");
+    }
 }
