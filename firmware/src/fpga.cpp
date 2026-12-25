@@ -39,10 +39,15 @@ constexpr uint32_t kRecordBuffer = KMILA_RECORD_BUFFER;
 constexpr uint32_t kRecordCheckEvery = 1024;
 
 // The pads as the runner drives them: gpio_set_level, not digitalWrite, because the runner writes an output's level
-// before pinMode turns its driver on (no glitch), and digitalWrite refuses a pin not yet set up as a GPIO.
-struct Pads : PinIo {
+// before pinMode turns its driver on (no glitch), and digitalWrite refuses a pin not yet set up as a GPIO. A pin with
+// an enable turns its driver on and off with gpio_set_direction, which keeps the pull its plan set up (pinMode would
+// reset it) and the pad readable.
+struct Pads : FpgaPinIo {
   uint8_t read(uint8_t gpio) override { return uint8_t(gpio_get_level(gpio_num_t(gpio))); }
   void write(uint8_t gpio, uint8_t level) override { gpio_set_level(gpio_num_t(gpio), level); }
+  void drive(uint8_t gpio, bool on) override {
+    gpio_set_direction(gpio_num_t(gpio), on ? GPIO_MODE_INPUT_OUTPUT : GPIO_MODE_INPUT);
+  }
 } pads;
 
 bool mounted = false;
@@ -354,7 +359,7 @@ AckStatus start_run(const FpgaRun& run, bool record, FpgaProblemRecord& p) {
       return p.set(kProblemBlockPinInUse, block_pins[i].block, block_pins[i].gpio);
   for (size_t i = 0; i < pin_count; i++) {
     owners.claim(pins[i].gpio, kOwnerFpga);
-    if (!pins[i].output()) set_input_mode(pins[i].gpio, pins[i].mode);
+    if (!pins[i].output()) set_input_mode(pins[i].gpio, pins[i].mode);  // a pin with an enable: released until the runner drives it
   }
   for (size_t i = 0; i < block_pin_count; i++) owners.claim(block_pins[i].gpio, kOwnerFpga);  // their drivers set them
   delayMicroseconds(50);  // let the pulls settle before the first read

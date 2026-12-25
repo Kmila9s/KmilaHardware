@@ -21,10 +21,11 @@ char message[400];
 // ---- A .kbit written by hand (docs/KVFPGA.md «Formato .kbit v1») ----
 
 struct Kbit {
-  std::vector<uint32_t> vectors, init, code, regs, mems, wps, meminit, ports, watches, blocks, params;
+  std::vector<uint32_t> vectors, init, code, regs, mems, wps, meminit, ports, watches, blocks, params, drivers;
   std::string names;
   uint32_t vector_count = 0, port_count = 0;
-  uint32_t version = KVFPGA_FORMAT_VERSION;  // KVFPGA_FORMAT_BLOCKS writes the extension and the blocks' sections
+  uint32_t version = KVFPGA_FORMAT_VERSION;  // KVFPGA_FORMAT_BLOCKS writes the extension and the blocks' sections;
+                                             // KVFPGA_FORMAT_TRISTATE, those and the drivers
 
   uint32_t name(const char* text) {
     uint32_t at = (uint32_t)names.size();
@@ -74,9 +75,11 @@ struct Kbit {
   void write_port(uint32_t memory_, uint32_t clock, uint32_t en, uint32_t addr, uint32_t data) {
     wps.insert(wps.end(), {memory_, clock, 0, 1, en, addr, data, 0});
   }
+  // Format 4: port `port`'s data and enable (vectors).
+  void driver(uint32_t port_, uint32_t data, uint32_t enable) { drivers.insert(drivers.end(), {port_, data, enable, 0}); }
 
   std::vector<uint8_t> image() const {
-    const bool v2 = version == KVFPGA_FORMAT_BLOCKS;
+    const bool v2 = version == KVFPGA_FORMAT_BLOCKS || version == KVFPGA_FORMAT_TRISTATE;
     std::vector<uint8_t> out(v2 ? KVFPGA_HEADER_V2_BYTES : KVFPGA_HEADER_BYTES, 0);
     auto put = [&](const std::vector<uint32_t>& words) {
       size_t at = out.size();
@@ -100,6 +103,7 @@ struct Kbit {
       uint32_t extension[2] = {(uint32_t)blocks.size() / 8, (uint32_t)params.size() / 4};
       memcpy(out.data() + 64, extension, 8);
     }
+    if (version == KVFPGA_FORMAT_TRISTATE) put(drivers);
     uint32_t header[16] = {0};
     memcpy(header, "KBIT", 4);
     header[1] = version;
@@ -114,6 +118,7 @@ struct Kbit {
     header[11] = port_count;
     header[12] = (uint32_t)watches.size() / 3;
     header[13] = (uint32_t)names.size();
+    header[15] = version == KVFPGA_FORMAT_TRISTATE ? (uint32_t)drivers.size() / 4 : 0;
     memcpy(out.data(), header, 64);
     seal(out);
     return out;
@@ -1119,6 +1124,143 @@ void test_a_replay_that_differs_says_what_and_where() {
   TEST_ASSERT_NOT_NULL_MESSAGE(strstr(junk.fpga.describe(), "not a Kmila recording"), junk.fpga.describe());
 }
 
+// ---- Tri-state outputs and inouts (format 4, D-HW38/D-HW39) ----
+
+// A bus as the compiler writes one: a 4-bit inout `bus` driven with `d` where `oe` is 1, and read back as its pad
+// (enable ? data : outside) by `seen` and by a register `q`, which a tri-state output `y` drives out with the same
+// enable. Ports: clk 0, oe 1, d 2, bus 3 (inout: its vector is the outside value), seen 4, q 5, y 6 (tri-state).
+struct Bus {
+  Kbit k;
+  uint32_t clk, oe, d, bus, seen, q, y;
+  uint32_t outside, pad, rq;
+  Bus() {
+    k.version = KVFPGA_FORMAT_TRISTATE;
+    clk = k.input(1, "clk");
+    oe = k.input(4, "oe");
+    d = k.input(4, "d");
+    outside = k.vec(4);
+    bus = k.port(outside, KVFPGA_DIR_INOUT, "bus");
+    uint32_t enable = k.ports[oe * 4], data = k.ports[d * 4];
+    uint32_t released = k.vec(4), driven = k.vec(4), kept = k.vec(4);
+    pad = k.vec(4);
+    k.op(NOT, released, enable);
+    k.op(AND, driven, data, enable);
+    k.op(AND, kept, outside, released);
+    k.op(OR, pad, driven, kept);
+    seen = k.port(pad, KVFPGA_DIR_OUTPUT, "seen");
+    rq = k.vec(4);
+    k.reg(k.ports[clk * 4], 0, pad, rq, RISING);
+    q = k.port(rq, KVFPGA_DIR_OUTPUT, "q");
+    y = k.port(rq, KVFPGA_DIR_TRISTATE, "y");
+    k.driver(bus, data, enable);
+    k.driver(y, rq, enable);
+  }
+};
+
+void test_a_port_with_an_enable_gives_its_data_and_enable_and_an_inout_reads_its_pad() {
+  Bus t;
+  Fpga f(t.k);
+  kvfpga_signal_info info;
+  TEST_ASSERT_EQUAL_INT32(KVFPGA_OK, kvfpga_port(f.f, t.bus, &info));
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(KVFPGA_DIR_INOUT, info.direction, "bus is an inout");
+  kvfpga_driver_info driver;
+  TEST_ASSERT_EQUAL_INT32_MESSAGE(KVFPGA_OK, kvfpga_driver(f.f, t.bus, &driver), "the inout has a driver");
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(t.k.ports[t.d * 4], driver.data, "the inout's data is d's vector");
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(t.k.ports[t.oe * 4], driver.enable, "the inout's enable is oe's vector");
+  TEST_ASSERT_EQUAL_INT32_MESSAGE(KVFPGA_OK, kvfpga_driver(f.f, t.y, &driver), "the tri-state output has a driver");
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(t.rq, driver.data, "a tri-state output's data is its own vector");
+  TEST_ASSERT_EQUAL_INT32_MESSAGE(KVFPGA_E_DIRECTION, kvfpga_driver(f.f, t.seen, &driver), "an output has no enable");
+  TEST_ASSERT_EQUAL_INT32_MESSAGE(KVFPGA_E_PORT, kvfpga_driver(f.f, 99, &driver), "port 99 does not exist");
+
+  f.set(t.oe, {0x3});
+  f.set(t.d, {0x5});
+  f.set(t.bus, {0xA});  // the outside value: what the pins show where the design lets go
+  f.settle();
+  // Bits 0-1 driven with d (01), bits 2-3 released, read from outside (10): 1001.
+  TEST_ASSERT_EQUAL_HEX32_MESSAGE(0x9, f.read32(t.seen), "the pad: enable ? data : outside, bit by bit");
+  f.set(t.clk, {1});
+  f.settle();
+  TEST_ASSERT_EQUAL_HEX32_MESSAGE(0x9, f.read32(t.q), "the register takes the pad");
+  f.set(t.oe, {0x0});
+  f.set(t.bus, {0x6});
+  f.settle();
+  TEST_ASSERT_EQUAL_HEX32_MESSAGE(0x6, f.read32(t.seen), "every bit released: the pad is the outside value");
+
+  int32_t s = kvfpga_set_input(f.f, t.y, nullptr, 0, &f.error);
+  TEST_ASSERT_EQUAL_INT32_MESSAGE(KVFPGA_E_DIRECTION, s, f.describe());
+  TEST_ASSERT_NOT_NULL_MESSAGE(strstr(f.describe(), "port 6 is a tri-state output"), f.describe());
+}
+
+void test_bad_drivers_are_refused_naming_the_driver_or_port() {
+  {
+    Bus t;
+    t.k.drivers.resize(4);  // y's entry missing
+    expect_refused(t.k.image(), KVFPGA_E_DRIVER, "port 6 has an enable (a tri-state output or an inout), and the drivers section has no entry for it",
+                   "a tri-state output without its entry");
+  }
+  {
+    Bus t;
+    t.k.drivers[5] = t.k.ports[t.d * 4];  // y's data, d's vector
+    expect_refused(t.k.image(), KVFPGA_E_DRIVER, "driver 1: a tri-state output's data is its port's vector",
+                   "a tri-state output's data elsewhere");
+  }
+  {
+    Bus t;
+    t.k.drivers[0] = t.d;  // an input's entry
+    expect_refused(t.k.image(), KVFPGA_E_DRIVER, "driver 0 names port 2, which has no enable", "an input's entry");
+  }
+  {
+    Bus t;
+    t.k.drivers[4] = t.bus;  // the inout's entry twice
+    expect_refused(t.k.image(), KVFPGA_E_DRIVER, "driver 1 names port 3, which has no enable, does not exist or comes before the first one it may name (4)",
+                   "an entry repeated");
+  }
+  {
+    Bus t;
+    t.k.drivers[2] = t.k.vec(1);  // the inout's enable, 1 bit
+    expect_refused(t.k.image(), KVFPGA_E_WIDTH, "driver 0: its enable has width 1; it must be 4", "an enable narrower than its port");
+  }
+  {
+    Bus t;
+    t.k.version = KVFPGA_FORMAT_BLOCKS;  // format 2 does not know direction 6
+    expect_refused(t.k.image(), KVFPGA_E_OPERAND, "port 3: its direction is number 6, but there are 5", "an inout in format 2");
+  }
+  {
+    Bus t;
+    t.k.version = KVFPGA_FORMAT_VERSION;
+    expect_refused(t.k.image(), KVFPGA_E_OPERAND, "port 3: its direction is number 6, but there are 2", "an inout in format 1");
+  }
+  char text[300];
+  kvfpga_error old = {KVFPGA_E_VERSION, KVFPGA_KIND_NONE, 0, KVFPGA_FIELD_NONE, 0, KVFPGA_FORMAT_BLOCKS, KVFPGA_FORMAT_TRISTATE};
+  kvfpga_describe(&old, text, sizeof text);  // a core of format 2 that met a format 4: what a firmware before 0.8.0 says
+  TEST_ASSERT_NOT_NULL_MESSAGE(strstr(text, "a tri-state output or an inout port"), text);
+  TEST_ASSERT_NOT_NULL_MESSAGE(strstr(text, "flash this Kmila's firmware"), text);
+}
+
+void test_an_inouts_outside_value_is_recorded_and_replays_to_the_same_state() {
+  Bus t;
+  Fpga run(t.k);
+  Recorded rec(run, 2048, 1);
+  rec.input(t.oe, {0xF});
+  rec.input(t.d, {0x3});
+  rec.power_up();
+  rec.cycle();
+  rec.input(t.oe, {0x0});  // released: the bus reads what is outside
+  rec.input(t.bus, {0xC});
+  rec.settle();
+  rec.cycle();
+  rec.input(t.bus, {0x5});
+  rec.settle();
+  rec.cycle();
+  rec.end();
+  TEST_ASSERT_EQUAL_HEX32_MESSAGE(0x5, run.read32(t.q), "the run: the register took the outside value");
+  Replayed again(t.k);
+  TEST_ASSERT_EQUAL_INT32_MESSAGE(KVFPGA_OK, again.run(rec.stream), again.fpga.describe());
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(KVFPGA_REPLAY_ENDED, again.report.end, "ended");
+  TEST_ASSERT_EQUAL_UINT64_MESSAGE(3, again.report.cycles, "three cycles");
+  same_ports(run, again.fpga, "bus with an inout");
+}
+
 }  // namespace
 
 void setUp() {}
@@ -1157,5 +1299,8 @@ int main(int, char**) {
   RUN_TEST(test_a_full_buffer_stops_the_recording_not_the_run);
   RUN_TEST(test_a_cut_recording_replays_up_to_its_last_whole_record);
   RUN_TEST(test_a_replay_that_differs_says_what_and_where);
+  RUN_TEST(test_a_port_with_an_enable_gives_its_data_and_enable_and_an_inout_reads_its_pad);
+  RUN_TEST(test_bad_drivers_are_refused_naming_the_driver_or_port);
+  RUN_TEST(test_an_inouts_outside_value_is_recorded_and_replays_to_the_same_state);
   return UNITY_END();
 }

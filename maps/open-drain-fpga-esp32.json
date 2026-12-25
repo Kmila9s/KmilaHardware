@@ -1,0 +1,9 @@
+{
+  "board": "esp32-devkitc",
+  "bindings": [
+    { "port": "sda",      "pin": "GPIO13", "dir": "inout", "pull": "up" },
+    { "port": "pull_low", "pin": "BOOT",   "dir": "in",    "pull": "up" },
+    { "port": "level",    "pin": "LED",    "dir": "out" }
+  ],
+  "clock": { "port": "clk", "source": "timer", "hz": 20 }
+}

@@ -16,7 +16,10 @@ public sealed record FpgaCompileResult(Bitstream Bitstream, IReadOnlyList<string
 /// only when both operands are); flip-flops, latches and memories become registers and memories; the combinational
 /// instructions are put in an order where each one runs after everything it reads (levelized), and a loop without a
 /// register is refused naming its signals. A cell of the board's library (<see cref="HardBlocks"/>, a VHDL component
-/// left as a black box) becomes a block: its ports become ports the host writes and reads at each edge (D-HW31).
+/// left as a black box) becomes a block: its ports become ports the host writes and reads at each edge (D-HW31). A
+/// <c>$tribuf</c> on a port, or a 'z' bit of a port, gives the port an enable (format 4, D-HW38/D-HW39): an output
+/// with an enable is <see cref="FpgaDirection.TriState"/>, and an inout is <see cref="FpgaDirection.Inout"/>, whose
+/// pad the design reads.
 /// </summary>
 public static class BitstreamCompiler
 {
@@ -29,7 +32,7 @@ public static class BitstreamCompiler
 
 internal sealed class Compilation(Netlist n, FpgaCompileOptions options)
 {
-    private enum Kind { Combinational, Register, Memory, Ignored }
+    private enum Kind { Combinational, Register, Memory, TriState, Ignored }
 
     private static readonly Dictionary<string, Kind> Cells = new(StringComparer.Ordinal)
     {
@@ -46,6 +49,7 @@ internal sealed class Compilation(Netlist n, FpgaCompileOptions options)
         ["$shift"] = Kind.Combinational, ["$shiftx"] = Kind.Combinational, ["$bmux"] = Kind.Combinational, ["$mux"] = Kind.Combinational,
         ["$dff"] = Kind.Register, ["$adff"] = Kind.Register, ["$aldff"] = Kind.Register, ["$dlatch"] = Kind.Register, ["$adlatch"] = Kind.Register,
         ["$mem_v2"] = Kind.Memory,
+        ["$tribuf"] = Kind.TriState,
         ["$scopeinfo"] = Kind.Ignored,
     };
 
@@ -63,11 +67,14 @@ internal sealed class Compilation(Netlist n, FpgaCompileOptions options)
     private readonly List<string> _origin = [];
     private readonly HashSet<int> _registerQ = [];
     private readonly HashSet<int> _undriven = [];
+    private readonly HashSet<string> _zRead = new(StringComparer.Ordinal);
     private readonly List<string> _warnings = [];
     private readonly List<FpgaInstruction> _comb = [];
     private readonly Dictionary<int, string> _netName = NetNames(n);
     private readonly Dictionary<string, string> _wholeName = WholeNames(n);
     private readonly HashSet<int> _fixed = [];  // vectors no instruction writes: they keep their initial words
+    private Dictionary<int, (NetBit Data, NetBit Enable, NetCell Cell)> _triState = [];  // each net a $tribuf drives
+    private readonly HashSet<int> _padNets = [];  // the nets an inout's pad drives: what the design reads of it
 
     public FpgaCompileResult Run()
     {
@@ -81,15 +88,26 @@ internal sealed class Compilation(Netlist n, FpgaCompileOptions options)
         }
         // Vectors are ordered whole: a bitwise cell that loops only at the word level is split bit by bit first.
         var cells = BitwiseLoops.Split(n.Cells, c => Cells.TryGetValue(c.Type, out var kind) && kind == Kind.Combinational);
+        _triState = TriStateBits(cells);
         var outputs = new Dictionary<NetCell, int[]>(ReferenceEqualityComparer.Instance);
         foreach (var c in cells)
             outputs[c] = Outputs(c);
+        var inouts = InoutPorts();
+        foreach (var (port, index, outside, pad) in inouts)
+            InoutPad(port, index, outside, pad);
+        var released = TriStateOutputs();
         foreach (var c in cells)
             Lower(c, outputs[c]);
         foreach (var p in n.Ports.Where(p => p.Direction == PortDirection.Output))
         {
             if (p.Bits.Count == 0) { _warnings.Add($"output {p.Name} has no bits: left out"); continue; }
-            _k.Ports.Add(new FpgaSignal(p.Name, Operand(p.Bits, $"output {p.Name}"), 1));
+            if (released.TryGetValue(p, out var driver))
+            {
+                _k.TriStates.Add(new FpgaTriState(_k.Ports.Count, driver.Data, driver.Enable));
+                _k.Ports.Add(new FpgaSignal(p.Name, driver.Data, FpgaDirection.TriState));
+                continue;
+            }
+            _k.Ports.Add(new FpgaSignal(p.Name, Operand(p.Bits, $"output {p.Name}"), FpgaDirection.Output));
         }
         if (options.Watches)
             foreach (var w in n.Names.Where(w => !w.Hidden && w.Bits.Count > 0 && w.Bits.Any(b => !b.IsConstant)))
@@ -211,6 +229,126 @@ internal sealed class Compilation(Netlist n, FpgaCompileOptions options)
             $"{n.Origin}: {c.Where}: its {HardBlock.Clock} is {_drivenBy[clk[0].Value]}, not one of the design's 1-bit inputs. {why}");
     }
 
+    // ---- Tri-state and inout ports (D-HW38) ----
+
+    /// <summary>
+    /// The nets $tribuf cells drive, with the buffer's data bit and enable. yosys's <c>tribuf -logic</c> leaves them
+    /// only on output and inout ports (an FPGA has tri-state buffers only on its pins), and <c>tribuf -merge</c> one per
+    /// net (docs/KVFPGA.md «Red de referencia»); a netlist made without them is refused with that cause.
+    /// </summary>
+    private Dictionary<int, (NetBit Data, NetBit Enable, NetCell Cell)> TriStateBits(IEnumerable<NetCell> cells)
+    {
+        var bits = new Dictionary<int, (NetBit, NetBit, NetCell)>();
+        var portNets = n.Ports.Where(p => p.Direction != PortDirection.Input).SelectMany(p => p.Bits).Where(b => !b.IsConstant)
+            .Select(b => b.Value).ToHashSet();
+        foreach (var c in cells.Where(c => c.Type == "$tribuf"))
+        {
+            var a = In(c, "A", "WIDTH");
+            var y = c.Pin("Y");
+            Expect(c, "Y", y, a.Count);
+            var en = c.Pin("EN");
+            Expect(c, "EN", en, 1);
+            for (int i = 0; i < y.Count; i++)
+            {
+                if (y[i].IsConstant) continue;
+                if (!portNets.Contains(y[i].Value))
+                    throw new FpgaCompileException($"{n.Origin}: {c.Where}: a tri-state buffer drives {Name(y[i].Value)}, which is not an output or " +
+                                                   "inout port. An FPGA has tri-state buffers only on its pins, and synthesis turns an inner one into " +
+                                                   "logic (yosys's tribuf -logic, docs/KVFPGA.md «Red de referencia»): this netlist was made without it.");
+                if (!bits.TryAdd(y[i].Value, (a[i], en[0], c)))
+                    throw new FpgaCompileException($"{n.Origin}: net {Name(y[i].Value)} is driven by two tri-state buffers, {bits[y[i].Value].Item3.Where} " +
+                                                   $"and {c.Where}; yosys's tribuf -merge makes them one (docs/KVFPGA.md «Red de referencia»): this netlist was made without it.");
+            }
+        }
+        return bits;
+    }
+
+    /// <summary>
+    /// Each inout port, after the inputs: an outside vector the host writes (the pin's level, the circuit's, or the
+    /// testbench's) and the pad the design reads, which drives every bit of the port that a tri-state buffer drives or
+    /// that nothing drives. A bit the design always drives keeps its driver.
+    /// </summary>
+    private List<(NetPort Port, int Index, int Outside, int Pad)> InoutPorts()
+    {
+        var inouts = new List<(NetPort, int, int, int)>();
+        foreach (var p in n.Ports.Where(p => p.Direction == PortDirection.Inout))
+        {
+            if (p.Bits.Count == 0) { _warnings.Add($"inout {p.Name} has no bits: left out"); continue; }
+            int outside = New(p.Bits.Count, $"inout {p.Name} (outside)");
+            int pad = New(p.Bits.Count, $"inout {p.Name} (pad)");
+            for (int i = 0; i < p.Bits.Count; i++)
+            {
+                var b = p.Bits[i];
+                if (b.IsConstant || (_driver.ContainsKey(b.Value) && !_triState.ContainsKey(b.Value))) continue;
+                Drive(b, pad, i, $"inout {p.Name}");
+                _padNets.Add(b.Value);
+            }
+            inouts.Add((p, _k.Ports.Count, outside, pad));
+            _k.Ports.Add(new FpgaSignal(p.Name, outside, FpgaDirection.Inout));
+        }
+        return inouts;
+    }
+
+    /// <summary>The pad of an inout, bit by bit enable ? data : outside, with AND, NOT and OR (D-HW39: no new operation).</summary>
+    private void InoutPad(NetPort p, int index, int outside, int pad)
+    {
+        var (data, enable) = DataAndEnable(p, $"inout {p.Name}");
+        int width = p.Bits.Count;
+        int released = New(width, $"inout {p.Name}: not enable");
+        int driven = New(width, $"inout {p.Name}: data and enable");
+        int from = New(width, $"inout {p.Name}: outside and not enable");
+        _comb.Add(new FpgaInstruction(FpgaOp.Not, FpgaOpFlags.None, released, enable));
+        _comb.Add(new FpgaInstruction(FpgaOp.And, FpgaOpFlags.None, driven, data, enable));
+        _comb.Add(new FpgaInstruction(FpgaOp.And, FpgaOpFlags.None, from, outside, released));
+        _comb.Add(new FpgaInstruction(FpgaOp.Or, FpgaOpFlags.None, pad, driven, from));
+        _k.TriStates.Add(new FpgaTriState(index, data, enable));
+    }
+
+    /// <summary>
+    /// The outputs with an enable: a bit a tri-state buffer drives, or a 'z' bit. A buffer's net is driven here by the
+    /// output's data, so the design reads what it drives (VHDL-2008 reads an out port); the ports are added at the end,
+    /// in their order.
+    /// </summary>
+    private Dictionary<NetPort, (int Data, int Enable)> TriStateOutputs()
+    {
+        var released = new Dictionary<NetPort, (int Data, int Enable)>(ReferenceEqualityComparer.Instance);
+        foreach (var p in n.Ports.Where(p => p.Direction == PortDirection.Output && p.Bits.Any(IsReleasable)))
+        {
+            var (data, enable) = DataAndEnable(p, $"output {p.Name}");
+            for (int i = 0; i < p.Bits.Count; i++)
+                if (!p.Bits[i].IsConstant && _triState.ContainsKey(p.Bits[i].Value) && !_driver.ContainsKey(p.Bits[i].Value))
+                    Drive(p.Bits[i], data, i, $"output {p.Name}");
+            released[p] = (data, enable);
+        }
+        return released;
+    }
+
+    /// <summary>A port bit with an enable: 'z', or a net a tri-state buffer drives that is not an inout's pad.</summary>
+    private bool IsReleasable(NetBit b) => b == NetBit.Z || (!b.IsConstant && _triState.ContainsKey(b.Value) && !_padNets.Contains(b.Value));
+
+    /// <summary>
+    /// A port's data and enable, bit by bit: a buffer's data and enable; 'z', or an inout bit nothing drives, 0 and 0
+    /// (released); an output bit that shows an inout's pad, and any other bit, itself and 1 (always driven).
+    /// </summary>
+    private (int Data, int Enable) DataAndEnable(NetPort p, string what)
+    {
+        var data = new NetBit[p.Bits.Count];
+        var enable = new NetBit[p.Bits.Count];
+        bool inout = p.Direction == PortDirection.Inout;
+        for (int i = 0; i < p.Bits.Count; i++)
+        {
+            var b = p.Bits[i];
+            bool pad = !b.IsConstant && _padNets.Contains(b.Value);  // NetBit.Z is constant
+            if (!b.IsConstant && (inout || !pad) && _triState.TryGetValue(b.Value, out var t))
+                (data[i], enable[i]) = (t.Data, t.Enable);
+            else if (b == NetBit.Z || (pad && inout))
+                (data[i], enable[i]) = (NetBit.Zero, NetBit.Zero);
+            else
+                (data[i], enable[i]) = (b, NetBit.One);
+        }
+        return (Operand(data, $"{what} data"), Operand(enable, $"{what} enable"));
+    }
+
     // ---- Vectors, drivers and operands ----
 
     private int New(int width, string origin)
@@ -233,11 +371,11 @@ internal sealed class Compilation(Netlist n, FpgaCompileOptions options)
             return BlockOutputs(c, block);
         if (!Cells.TryGetValue(c.Type, out var kind))
             throw new FpgaCompileException($"{n.Origin}: {c.Where}: the virtual FPGA has no {c.Type} cell. It runs the cells of docs/KVFPGA.md, " +
-                                           "the ones yosys leaves with the script there (tri-state, $pow and gate-level cells are not among them). " +
+                                           "the ones yosys leaves with the scripts there ($pow and gate-level cells are not among them). " +
                                            (c.Type.StartsWith('$') ? "" : $"A component whose entity was not analyzed stays a black box, and only the board's blocks may be one ({HardBlocks.Names}; docs/BLOQUES.md): analyze {c.Type}'s entity with the design."));
         switch (kind)
         {
-            case Kind.Ignored:
+            case Kind.Ignored or Kind.TriState:  // a $tribuf is its port's data and enable (TriStateBits)
                 return [];
             case Kind.Memory:
             {
@@ -281,7 +419,7 @@ internal sealed class Compilation(Netlist n, FpgaCompileOptions options)
         for (int i = 0; i < bits.Count;)
         {
             var b = bits[i];
-            if (b.IsConstant) { _k.SetInitialBit(t, i, b == NetBit.One); i++; continue; }
+            if (b.IsConstant) { _k.SetInitialBit(t, i, IsOne(b, what)); i++; continue; }
             if (!_driver.TryGetValue(b.Value, out var d)) { Undriven(b.Value, what); i++; continue; }
             int j = i + 1;
             while (j < bits.Count && !bits[j].IsConstant && _driver.TryGetValue(bits[j].Value, out var dj) && dj.Vector == d.Vector && dj.Bit == d.Bit + (j - i))
@@ -306,7 +444,7 @@ internal sealed class Compilation(Netlist n, FpgaCompileOptions options)
     /// <summary>One bit as (vector, bit): a clock, an enable or a reset.</summary>
     private (int Vector, int Bit) BitOf(NetBit b, string what)
     {
-        if (b.IsConstant) return (Constant(CellParam.FromBits(b == NetBit.One ? "1" : "0"), 1), 0);
+        if (b.IsConstant) return (Constant(CellParam.FromBits(IsOne(b, what) ? "1" : "0"), 1), 0);
         if (_driver.TryGetValue(b.Value, out var d)) return d;
         Undriven(b.Value, what);
         return (Constant(CellParam.FromBits("0"), 1), 0);
@@ -354,6 +492,15 @@ internal sealed class Compilation(Netlist n, FpgaCompileOptions options)
         _comb.Add(new FpgaInstruction(FpgaOp.Ext, FpgaOpFlags.None, y, t));
     }
 
+    /// <summary>A constant bit's value; a 'z' that is not on a port reads as 0, as an 'x' does (D-HW24), and says so (D-HW38).</summary>
+    private bool IsOne(NetBit b, string what)
+    {
+        if (b == NetBit.Z && _zRead.Add(what))
+            _warnings.Add($"{what} reads a 'z' that no tri-state buffer carries to a pin: it reads as 0 (D-HW38). yosys's tribuf makes a " +
+                          "buffer only of a branch that is 'Z' whole; a vector partly 'Z' stays a plain value");
+        return b == NetBit.One;
+    }
+
     private void Undriven(int net, string what)
     {
         if (_undriven.Add(net))
@@ -384,7 +531,7 @@ internal sealed class Compilation(Netlist n, FpgaCompileOptions options)
         }
         switch (Cells[c.Type])
         {
-            case Kind.Ignored:
+            case Kind.Ignored or Kind.TriState:
                 return;
             case Kind.Memory:
                 Memory(c, outputs);

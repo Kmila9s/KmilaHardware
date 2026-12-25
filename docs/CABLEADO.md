@@ -53,3 +53,17 @@ puede dar.** El común de cada dígito va por un transistor, y cada segmento lle
   - con un oscilador externo (un 555, un generador), la señal debe ser de 3,3 V. Un oscilador de 5 V necesita un
     divisor o un convertidor de nivel;
   - con un botón: `"edge": "falling", "pull": "up", "debounceMs": 20`.
+
+## Líneas compartidas: `inout` y drenaje abierto (HW-E10)
+Un puerto con enable (una salida de tri-estado o un `inout`) suelta su pin cuando el diseño pone `Z`: el pin queda
+como entrada con el pull del mapa. Solo corre en la FPGA de la placa (firmware 0.8.0); el puente aún no maneja `Z`.
+- **Drenaje abierto (I²C, un bus de un hilo):** el diseño solo maneja `'0'` y suelta con `'Z'`
+  (`sda <= '0' when bajar = '1' else 'Z'`). En el mapa, `"dir": "inout"` (o `"out"` si el diseño no lo lee) con
+  `"pull": "up"`. El pull-up interno (unos 45 kΩ) basta para probar a pocos kHz; un bus real lleva su resistencia
+  externa de 2,2–10 kΩ a 3,3 V, nunca a 5 V.
+- **Bus bidireccional con otro dispositivo:** dos salidas que manejan a la vez niveles distintos se pelean
+  (contención) y se dañan a la larga. Pon una resistencia en serie de 220–470 Ω en la línea: limita la corriente si
+  los dos manejan a la vez, y el pin sigue leyendo bien. La contención no la ve la FPGA virtual; la modela circuitos.
+- **Pines:** un `inout` pide un GPIO que sea entrada y salida; GPIO34–39 solo leen y se rechazan al compilar el mapa
+  y al cargar. Evita los pines de arranque (GPIO0, 2, 5, 12 y 15) en una línea que otro dispositivo pueda tener abajo
+  al encender.

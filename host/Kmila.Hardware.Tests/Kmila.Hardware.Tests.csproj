@@ -19,6 +19,7 @@
     <None Include="../../conformance/kvfpga/board/*" LinkBase="conformance/kvfpga/board" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../conformance/kvfpga/blocks/*.json.gz" LinkBase="conformance/kvfpga/blocks" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../conformance/kvfpga/blocks/*.trace.gz" LinkBase="conformance/kvfpga/blocks" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../conformance/kvfpga/tristate/*.json.gz;../../conformance/kvfpga/tristate/*.trace.gz" LinkBase="conformance/kvfpga/tristate" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../boards/*.json" LinkBase="boards" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../maps/*.json" LinkBase="maps" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../hdl/kmila_hw/*" LinkBase="hdl/kmila_hw" CopyToOutputDirectory="PreserveNewest" />

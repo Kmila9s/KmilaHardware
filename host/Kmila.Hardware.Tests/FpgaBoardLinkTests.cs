@@ -74,6 +74,84 @@ public class FpgaBoardLinkTests
     public void The_board_kbits_with_blocks_are_current(string top, string map) =>
         AssertBoardKbitCurrent($"{top}-esp32.kbit", $"blocks/{top}.json.gz", top, map);
 
+    // A design with ports that have an enable (conformance/kvfpga/tristate, HW-E10): the board's tests run its .kbit
+    // (firmware/test/test_fpga, Esp32FpgaHardwareTests.TriState).
+    [Theory]
+    [InlineData("open_drain", "open-drain-fpga-esp32.json")]
+    [InlineData("tri_buffer", "tri-buffer-fpga-esp32.json")]
+    public void The_board_kbits_with_an_enable_are_current(string top, string map) =>
+        AssertBoardKbitCurrent($"{top}-esp32.kbit", $"tristate/{top}.json.gz", top, map);
+
+    // conformance/kvfpga/tristate: open_drain (clk, pull_low : in; sda : inout; level : out; held : out 4 bits) and
+    // tri_buffer (y : a tri-state output, among others).
+    private static Bitstream TriStateCase(string top)
+    {
+        string path = Path.Combine(Dir("conformance"), "kvfpga", "tristate", top + ".json.gz");
+        return BitstreamCompiler.Compile(new YosysJsonSource(FpgaFiles.ReadText(path), path).Read(top)).Bitstream;
+    }
+
+    private static PinBinding Bind(string port, string pin, BindingDirection dir, Pull pull = Pull.None) =>
+        new() { Port = port, Pin = pin, Dir = dir, Pull = pull };
+
+    [Fact]
+    public void An_inout_is_bound_inout_with_its_pull_and_a_tri_state_output_may_take_a_pull()
+    {
+        var b = TriStateCase("open_drain");
+        var problems = BoardLink.Apply(b, Map(Bind("sda", "GPIO13", BindingDirection.Inout, Pull.Up), Out("level", "LED")), Esp32);
+        int sda = b.Ports.FindIndex(p => p.Name == "sda"), level = b.Ports.FindIndex(p => p.Name == "level");
+        FpgaPin[] expected = [new(sda, 0, 13, false, Pull.Up), new(level, 0, 2, false)];
+        Assert.True(problems.Count == 0 && b.Pins.SequenceEqual(expected),
+            $"problems: {string.Join(" | ", problems)}; pins {string.Join(", ", b.Pins)}; expected sda on GPIO13 with its pull-up " +
+            "(read while the design releases it) and level on the LED.");
+        using (NativeFpga.Open(b.ToBytes(), "open_drain with pins")) { }  // the core takes a pin on an inout
+
+        var tri = TriStateCase("tri_buffer");
+        problems = BoardLink.Apply(tri, Map(Bind("y", "GPIO13", BindingDirection.Out, Pull.Down)), Esp32);
+        int y = tri.Ports.FindIndex(p => p.Name == "y");
+        Assert.True(problems.Count == 0 && tri.Pins.SequenceEqual([new FpgaPin(y, 0, 13, false, Pull.Down)]),
+            $"a tri-state output's pin is an input while released, so it may take a pull; problems: {string.Join(" | ", problems)}; " +
+            $"pins {string.Join(", ", tri.Pins)}.");
+    }
+
+    [Fact]
+    public void An_inout_bound_one_way_on_a_pin_that_cannot_drive_or_with_a_pull_on_a_plain_output_is_refused_saying_why()
+    {
+        var problems = BoardLink.Apply(TriStateCase("open_drain"),
+            Map(Bind("sda", "GPIO13", BindingDirection.In), Bind("held[0]", "GPIO4", BindingDirection.Inout),
+                Bind("level", "LED", BindingDirection.Out, Pull.Up)), Esp32);
+        string all = string.Join(" | ", problems);
+        string[] expected =
+        [
+            "binding #1 (sda → GPIO13): 'sda' is an inout of the design: on the board's FPGA its pin is driven while the design enables it and read always (D-HW38); use \"dir\": \"inout\".",
+            "binding #2 (held[0] → GPIO4): 'inout' drives a board pin while the design enables it and reads it always, which only an inout port of the board's FPGA does (kmila-board fpga build --map); 'held' is an output of the design; use \"dir\": \"out\".",
+            "binding #3 (level → LED): \"pull\" applies to inputs, and to a pin the design releases (a tri-state output or an inout of the board's FPGA); 'level' always drives its pin.",
+        ];
+        Assert.True(problems.Count == expected.Length && expected.All(e => problems.Any(p => p.EndsWith(e, StringComparison.Ordinal))),
+            $"expected exactly these {expected.Length} problems: {string.Join(" | ", expected)}; got {problems.Count}: {all}");
+
+        problems = BoardLink.Apply(TriStateCase("open_drain"), Map(Bind("sda", "GPIO34", BindingDirection.Inout)), Esp32);
+        Assert.True(problems.Count == 1 && problems[0].Contains("pin GPIO34 of", StringComparison.Ordinal) &&
+                    problems[0].Contains("cannot be both an input and an output, as an inout needs", StringComparison.Ordinal),
+            $"GPIO34 only reads: an inout there must be refused saying so; got {problems.Count}: {string.Join(" | ", problems)}");
+    }
+
+    [Fact]
+    public void A_new_map_binds_an_inout_inout_and_the_bridge_refuses_it_saying_what_to_do()
+    {
+        string path = Path.Combine(Dir("conformance"), "kvfpga", "tristate", "open_drain.json.gz");
+        var (ports, blocks) = BoardLink.Of(new YosysJsonSource(FpgaFiles.ReadText(path), path).Read("open_drain"));
+        var map = PinMapDocument.New("esp32-devkitc", ports, blocks, "clk");
+        string dirs = string.Join(", ", map.Bindings.Select(b => $"{b.Port} {b.Dir}"));
+        Assert.True(dirs == "pull_low in, sda inout, level out, held[0] out, held[1] out, held[2] out, held[3] out",
+            $"a new map of open_drain must bind sda as inout and the rest by their direction; got {dirs}.");
+
+        // The bridge's ports (the RTL simulator's) have no enable: an inout there is not the board FPGA's.
+        DesignPort[] bridgePorts = [new("sda", true, true, 1)];
+        var problems = Map(Bind("sda", "GPIO13", BindingDirection.Inout)).Validate(Esp32, bridgePorts);
+        Assert.True(problems.Count == 1 && problems[0].Contains("an inout of a design the bridge runs, which does not handle 'Z' yet: bind it as \"in\" or \"out\", or run it on the board's FPGA", StringComparison.Ordinal),
+            $"the bridge must refuse an inout binding saying what to do; got {problems.Count}: {string.Join(" | ", problems)}");
+    }
+
     private static void AssertBoardKbitCurrent(string kbit, string netlistUnderKvfpga, string top, string map)
     {
         string committed = Path.Combine(Dir("conformance"), "kvfpga", "board", kbit);

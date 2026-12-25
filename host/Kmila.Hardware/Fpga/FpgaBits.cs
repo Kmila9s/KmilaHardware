@@ -3,16 +3,31 @@ namespace Kmila.Hardware.Fpga;
 /// <summary>A vector's value as the core holds it (bit 0 in bit 0 of the first word) and as text, most significant bit first.</summary>
 public static class FpgaBits
 {
+    /// <summary>Bit <paramref name="bit"/> of <paramref name="words"/>.</summary>
+    public static bool Bit(uint[] words, int bit) => (words[bit / 32] >> (bit % 32) & 1) != 0;
+
     /// <summary><paramref name="width"/> bits of <paramref name="words"/> as 0/1 text, most significant first.</summary>
-    public static string ToText(uint[] words, int width) =>
-        string.Create(width, words, (s, w) =>
+    public static string ToText(uint[] words, int width) => ToText(words, null, width);
+
+    /// <summary>
+    /// A port with an enable as text, most significant first: 'Z' where <paramref name="enable"/> releases the bit, its
+    /// <paramref name="data"/> bit where it drives it (D-HW38); without an enable, every bit is driven.
+    /// </summary>
+    public static string ToText(uint[] data, uint[]? enable, int width) =>
+        string.Create(width, (data, enable), (s, w) => Write(s, w.data, w.enable, s.Length, 'Z'));
+
+    /// <summary>
+    /// The text of <see cref="ToText(uint[], uint[], int)"/> into <paramref name="to"/> (its first
+    /// <paramref name="width"/> characters), with <paramref name="released"/> for a released bit: the VCD writes 'z'.
+    /// </summary>
+    public static void Write(Span<char> to, uint[] data, uint[]? enable, int width, char released)
+    {
+        for (int i = 0; i < width; i++)
         {
-            for (int i = 0; i < s.Length; i++)
-            {
-                int bit = s.Length - 1 - i;
-                s[i] = (w[bit / 32] >> (bit % 32) & 1) != 0 ? '1' : '0';
-            }
-        });
+            int bit = width - 1 - i;
+            to[i] = enable is not null && !Bit(enable, bit) ? released : Bit(data, bit) ? '1' : '0';
+        }
+    }
 
     /// <summary>Whether a value character reads as a known bit: 0, 1, L or H (the others are U, X, Z, W or -).</summary>
     public static bool IsBinary(char c) => c is '0' or '1' or 'L' or 'H' or 'l' or 'h';

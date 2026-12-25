@@ -20,6 +20,7 @@ public sealed class NativeFpga : IDisposable
     private IntPtr _image, _arena;
     private readonly IntPtr _handle;
     private readonly Dictionary<int, int> _widths = [];  // by vector, for the ports and watches
+    private readonly Dictionary<int, (FpgaSignal Data, FpgaSignal Enable)> _drivers = [];  // by port index, see DriverOf
 
     static NativeFpga() => NativeLibrary.SetDllImportResolver(typeof(NativeFpga).Assembly, Resolve);
 
@@ -31,6 +32,13 @@ public sealed class NativeFpga : IDisposable
         _handle = handle;
         Ports = Signals(Native.kvfpga_port_count(handle), Native.kvfpga_port);
         Watches = Signals(Native.kvfpga_watch_count(handle), Native.kvfpga_watch);
+        TriStates = ReadTriStates();
+        foreach (var t in TriStates)
+        {
+            string name = Ports[t.Port].Name;
+            _drivers[t.Port] = (new FpgaSignal($"{name} (data)", t.Data, FpgaDirection.Output),
+                                new FpgaSignal($"{name} (enable)", t.Enable, FpgaDirection.Output));
+        }
         var pins = new List<FpgaPin>();
         for (uint i = 0, n = Native.kvfpga_pin_count(handle); i < n; i++)
         {
@@ -49,11 +57,36 @@ public sealed class NativeFpga : IDisposable
     ~NativeFpga() => Free();
 
     /// <summary>
-    /// The ports, in the bitstream's order: inputs and outputs, and a board block's ports (<see cref="FpgaDirection"/>).
+    /// The ports, in the bitstream's order: inputs and outputs, a board block's ports, tri-state outputs and inouts
+    /// (<see cref="FpgaDirection"/>).
     /// </summary>
     public IReadOnlyList<FpgaSignal> Ports { get; }
 
     public IReadOnlyList<FpgaSignal> Watches { get; }
+
+    /// <summary>
+    /// The data and enable of each port with one, in port order (format 4, D-HW38): a tri-state output's and an inout's.
+    /// None in formats 1 and 2.
+    /// </summary>
+    public IReadOnlyList<FpgaTriState> TriStates { get; }
+
+    /// <summary>
+    /// The data and the enable of <paramref name="port"/>, each a vector of its width to <see cref="Read(FpgaSignal)"/>;
+    /// null for a port without an enable. A bit with enable 0 is released ('Z'); an inout's own vector is the outside
+    /// value (<see cref="Set"/>), and the design reads its pad, enable ? data : outside.
+    /// </summary>
+    public (FpgaSignal Data, FpgaSignal Enable)? DriverOf(FpgaSignal port) =>
+        _drivers.TryGetValue(IndexOf(port), out var d) ? d : null;
+
+    /// <summary>
+    /// <paramref name="port"/>'s value as text, most significant bit first: what the design drives, with 'Z' where a port
+    /// with an enable releases a bit (an inout's outside value is <see cref="Read(FpgaSignal)"/>).
+    /// </summary>
+    public string Text(FpgaSignal port)
+    {
+        int width = Width(port);
+        return DriverOf(port) is var (data, enable) ? FpgaBits.ToText(Read(data), Read(enable), width) : FpgaBits.ToText(Read(port), width);
+    }
 
     /// <summary>The board pins of the image (a .kbit built for a board with <c>fpga build --map</c>; none otherwise).</summary>
     public IReadOnlyList<FpgaPin> Pins { get; }
@@ -140,7 +173,10 @@ public sealed class NativeFpga : IDisposable
     public int Width(FpgaSignal signal) =>
         _widths.TryGetValue(signal.Vector, out int width) ? width : (int)Native.kvfpga_read(Live(), (uint)signal.Vector, null, 0);
 
-    /// <summary>Sets an input (bit 0 in bit 0 of <c>words[0]</c>); it takes effect at the next <see cref="Settle"/>.</summary>
+    /// <summary>
+    /// Sets an input, a block's output or an inout's outside value (bit 0 in bit 0 of <c>words[0]</c>); it takes effect at
+    /// the next <see cref="Settle"/>.
+    /// </summary>
     public void Set(FpgaSignal input, uint[] words)
     {
         int index = IndexOf(input);
@@ -213,6 +249,20 @@ public sealed class NativeFpga : IDisposable
         var bytes = new byte[length];
         if (length > 0) Marshal.Copy(at, bytes, 0, (int)length);
         return Encoding.UTF8.GetString(bytes);
+    }
+
+    private List<FpgaTriState> ReadTriStates()
+    {
+        var list = new List<FpgaTriState>();
+        for (int i = 0; i < Ports.Count; i++)
+        {
+            if (Native.kvfpga_driver(_handle, (uint)i, out var d) != 0) continue;  // a port without an enable (E_DIRECTION)
+            list.Add(new FpgaTriState(i, (int)d.Data, (int)d.Enable));
+            int width = _widths[Ports[i].Vector];  // data and enable have the port's width (checked at open)
+            _widths[(int)d.Data] = width;
+            _widths[(int)d.Enable] = width;
+        }
+        return list;
     }
 
     private static List<FpgaBlock> ReadBlocks(IntPtr handle)
@@ -355,6 +405,12 @@ public sealed class NativeFpga : IDisposable
             public IntPtr Name;
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        public struct DriverInfo
+        {
+            public uint Data, Enable;
+        }
+
         [DllImport(Library)] public static extern int kvfpga_measure(IntPtr image, uint length, out uint arenaBytes, ref Error error);
         [DllImport(Library)] public static extern IntPtr kvfpga_open(IntPtr image, uint length, IntPtr arena, uint arenaBytes, ref Error error);
         [DllImport(Library)] public static extern int kvfpga_reset(IntPtr f, ref Error error);
@@ -373,6 +429,7 @@ public sealed class NativeFpga : IDisposable
         [DllImport(Library)] public static extern uint kvfpga_block_count(IntPtr f);
         [DllImport(Library)] public static extern int kvfpga_block(IntPtr f, uint index, out BlockInfo info);
         [DllImport(Library)] public static extern int kvfpga_param(IntPtr f, uint index, out ParamInfo info);
+        [DllImport(Library)] public static extern int kvfpga_driver(IntPtr f, uint port, out DriverInfo info);
         [DllImport(Library)] public static extern int kvfpga_set_input(IntPtr f, uint port, uint[] words, uint wordCount, ref Error error);
         [DllImport(Library)] public static extern int kvfpga_settle(IntPtr f, ref Error error);
         [DllImport(Library)] public static extern int kvfpga_power_up(IntPtr f, ref Error error);

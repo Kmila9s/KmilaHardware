@@ -2,16 +2,20 @@ using System.Globalization;
 
 namespace Kmila.Hardware.Fpga;
 
-/// <summary>One bit of a connection: a net (<see cref="Value"/> ≥ 0) or the constant 0 or 1.</summary>
+/// <summary>
+/// One bit of a connection: a net (<see cref="Value"/> ≥ 0), the constant 0 or 1, or <see cref="Z"/>: a bit yosys left as
+/// 'z' (on a port, one nobody drives; D-HW38).
+/// </summary>
 public readonly record struct NetBit
 {
     private NetBit(int value) => Value = value;
 
-    /// <summary>The net number, or -1 for the constant 0 and -2 for the constant 1.</summary>
+    /// <summary>The net number, or -1 for the constant 0, -2 for the constant 1 and -3 for 'z'.</summary>
     public int Value { get; }
 
     public static NetBit Zero { get; } = new(-1);
     public static NetBit One { get; } = new(-2);
+    public static NetBit Z { get; } = new(-3);
 
     public static NetBit Net(int net) =>
         net >= 0 ? new NetBit(net) : throw new ArgumentOutOfRangeException(nameof(net), net, "a net number is 0 or more");
@@ -24,6 +28,7 @@ public readonly record struct NetBit
     {
         -1 => "0",
         -2 => "1",
+        -3 => "z",
         _ => "n" + Value.ToString(CultureInfo.InvariantCulture),
     };
 }
@@ -64,7 +69,8 @@ public sealed record CellParam(string? Text, int Width, uint[] Words)
     public override string ToString() => Text is not null ? '"' + Text + '"' : FpgaBits.ToText(Words, Width);
 }
 
-public enum PortDirection { Input, Output }
+/// <summary>A port's direction; an <see cref="Inout"/> port is read and, through a tri-state buffer, driven (D-HW38).</summary>
+public enum PortDirection { Input, Output, Inout }
 
 public sealed record NetPort(string Name, PortDirection Direction, IReadOnlyList<NetBit> Bits);
 

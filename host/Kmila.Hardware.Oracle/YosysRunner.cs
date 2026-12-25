@@ -1,26 +1,18 @@
 using System.ComponentModel;
 using System.Text.RegularExpressions;
 using Kmila.Hardware.Fpga;
+using Kmila.Hardware.Fpga.Yosys;
 
 namespace Kmila.Hardware.Oracle;
 
 /// <summary>
-/// yosys over GHDL's Verilog, with the virtual FPGA's fixed script (docs/KVFPGA.md «Red de referencia»): word-level
-/// cells, hierarchy flattened, memories kept as <c>$mem_v2</c> with asynchronous read ports (their registers stay
-/// <c>$dff</c> cells: <c>-nordff</c>), <c>$pmux</c> turned into <c>$mux</c> trees, enables and synchronous resets of
-/// flip-flops as plain logic (<c>dffunmap</c>) and every undefined bit set to 0 (D-HW24). The board's blocks
-/// (<see cref="HardBlockSources.Verilog"/>) are read first as black boxes when the design uses one, so a block stays one
-/// cell (HW-E6). Development
-/// and CI only (D-HW6).
+/// yosys over GHDL's Verilog, with the virtual FPGA's script (<see cref="YosysScript.For"/>, docs/KVFPGA.md «Red de
+/// referencia»). The board's blocks (<see cref="HardBlockSources.Verilog"/>) are read first as black boxes when the
+/// design uses one, so a block stays one cell (HW-E6). Development and CI only (D-HW6).
 /// </summary>
 public sealed class YosysRunner
 {
-    /// <summary>The script, before <c>write_json</c>; <c>{top}</c> is the design's module.</summary>
     private const string Tool = "yosys";
-
-    public const string Script =
-        "hierarchy -check -purge_lib -top {top}; proc; flatten; opt; memory -nomap -nordff; opt -full; wreduce; pmuxtree; dffunmap; " +
-        "setundef -undriven -zero; opt_clean -purge; check";
 
     /// <summary>yosys's version line, or why it cannot run.</summary>
     public async Task<(bool Installed, string Version)> VersionAsync()
@@ -46,7 +38,7 @@ public sealed class YosysRunner
         // and with it the order of some cells, which would change the bench's reference netlists (D-HW26).
         bool blocks = HardBlocks.All.Any(b => Regex.IsMatch(verilog, $@"\b{b.Type}\b"));
         string script = (blocks ? $"read_verilog -lib {HardBlockSources.VerilogFile}; " : "") + "read_verilog design.v; " +
-                        $"{Script.Replace("{top}", top, StringComparison.Ordinal)}; write_json design.json";
+                        $"{YosysScript.For(verilog).Replace("{top}", top, StringComparison.Ordinal)}; write_json design.json";
         var files = new Dictionary<string, string> { ["design.v"] = verilog };
         if (blocks) files[HardBlockSources.VerilogFile] = HardBlockSources.Verilog;
         var (rc, log, outputs) = await ScriptAsync(files, script, ["design.json"], timeout);

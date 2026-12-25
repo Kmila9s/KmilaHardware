@@ -100,9 +100,15 @@ internal sealed class PinMapValidator(PinMap map, BoardModel board, IReadOnlyLis
                     _problems.Add($"{at}: 'out' drives a board pin from the design, but '{port.Name}' is an input of the design; use \"dir\": \"in\".");
                 if (b.Dir == BindingDirection.In && !port.IsInput)
                     _problems.Add($"{at}: 'in' feeds the design from a board pin, but '{port.Name}' is an output of the design; use \"dir\": \"out\".");
-                if (b.Dir == BindingDirection.In && drivenPorts.TryGetValue(b.Port, out int first))
+                if (b.Dir == BindingDirection.Inout && !port.IsFpgaInout)
+                    _problems.Add($"{at}: 'inout' drives a board pin while the design enables it and reads it always, which only an inout port of " +
+                                  $"the board's FPGA does (kmila-board fpga build --map); '{port.Name}' is {NotAnFpgaInout(port)}.");
+                if (b.Dir != BindingDirection.Inout && port.IsFpgaInout)
+                    _problems.Add($"{at}: '{port.Name}' is an inout of the design: on the board's FPGA its pin is driven while the design enables it and " +
+                                  "read always (D-HW38); use \"dir\": \"inout\".");
+                if (b.Dir != BindingDirection.Out && drivenPorts.TryGetValue(b.Port, out int first))
                     _problems.Add($"{at}: '{b.Port}' is already fed by binding #{first}; one input bit has one source.");
-                else if (b.Dir == BindingDirection.In)
+                else if (b.Dir != BindingDirection.Out)
                     drivenPorts[b.Port] = i + 1;
             }
 
@@ -118,15 +124,18 @@ internal sealed class PinMapValidator(PinMap map, BoardModel board, IReadOnlyLis
                 _problems.Add($"{at}: pin {pin.Name} of {board.Name} cannot be an output ({DescribeCaps(pin)}).");
             else if (b.Dir == BindingDirection.In && !pin.Can(PinCapability.In))
                 _problems.Add($"{at}: pin {pin.Name} of {board.Name} cannot be an input ({DescribeCaps(pin)}).");
-            if (b.Dir == BindingDirection.In)
+            else if (b.Dir == BindingDirection.Inout && !(pin.Can(PinCapability.In) && pin.Can(PinCapability.Out)))
+                _problems.Add($"{at}: pin {pin.Name} of {board.Name} cannot be both an input and an output, as an inout needs ({DescribeCaps(pin)}).");
+            // A pin the design releases (a tri-state output's) is an input meanwhile, with its pull.
+            if (b.Dir != BindingDirection.Out || port is { HasEnable: true })
                 CheckPull(at, pin, b.Pull);
-            if (b.Dir == BindingDirection.Out && b.Pull != Pull.None)
-                _problems.Add($"{at}: \"pull\" applies to inputs only.");
+            else if (b.Pull != Pull.None)
+                _problems.Add($"{at}: \"pull\" applies to inputs, and to a pin the design releases (a tri-state output or an inout of the board's FPGA); '{b.Port}' always drives its pin.");
             if (_owner.TryGetValue(pin.Name, out string? other))
                 _problems.Add($"{at}: pin {pin.Name} is already used by {other}; one pin, one binding.");
             else
                 _owner[pin.Name] = $"binding #{i + 1}";
-            if (b.Dir == BindingDirection.In)
+            if (b.Dir != BindingDirection.Out)
                 _inputBindingPins.Add(pin.Name);
         }
     }
@@ -280,6 +289,12 @@ internal sealed class PinMapValidator(PinMap map, BoardModel board, IReadOnlyLis
             _problems.Add($"{at}: {who} uses pin {pin.Name} of {board.Name}, which cannot be an output ({DescribeCaps(pin)}).");
         Claim(at, pin, who);
     }
+
+    // What a port bound "inout" is when it is not an inout of the board's FPGA, and what to do.
+    private static string NotAnFpgaInout(DesignPort port) =>
+        port.IsInput && port.IsOutput
+            ? "an inout of a design the bridge runs, which does not handle 'Z' yet: bind it as \"in\" or \"out\", or run it on the board's FPGA"
+            : port.IsInput ? "an input of the design; use \"dir\": \"in\"" : "an output of the design; use \"dir\": \"out\"";
 
     private void CheckPull(string at, BoardPin pin, Pull pull)
     {

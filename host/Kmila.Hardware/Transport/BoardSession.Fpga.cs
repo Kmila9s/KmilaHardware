@@ -15,6 +15,9 @@ public sealed partial class BoardSession
     /// <summary>The first firmware that records a run (<see cref="FirmwareFeature.Recording"/>).</summary>
     public static Version RecordingFirmware => FirmwareFeatures.Least(FirmwareFeature.Recording);
 
+    /// <summary>The first firmware that drives ports with an enable (<see cref="FirmwareFeature.TriState"/>).</summary>
+    public static Version TriStateFirmware => FirmwareFeatures.Least(FirmwareFeature.TriState);
+
     /// <summary>
     /// Sends <paramref name="image"/> in chunks of <see cref="Messages.FpgaMaxChunk"/> bytes, one ACK each, and waits for
     /// the board to check and store it. <paramref name="progress"/> gets the bytes sent so far.
@@ -22,8 +25,13 @@ public sealed partial class BoardSession
     public async Task FpgaLoadAsync(byte[] image, IProgress<int>? progress, TimeSpan timeout, CancellationToken ct = default)
     {
         var hello = RequireFpga();
-        // Only a .kbit's header says it; other bytes go to the board, whose core says what they are.
-        if (Bitstream.FormatOf(image) is int format && format >= Bitstream.BlocksFormatVersion)
+        // Only a .kbit's header says it; other bytes go to the board, whose core says what they are. Format 4 may have
+        // blocks too: its firmware runs them.
+        int? format = Bitstream.FormatOf(image);
+        if (format >= Bitstream.TriStateFormatVersion)
+            RequireFirmware(hello, FirmwareFeature.TriState, $"the bitstream has ports with an enable, which release their pins ('Z', .kbit format {format}, docs/KVFPGA.md), and",
+                "does not drive them", ", then load it again");
+        else if (format >= Bitstream.BlocksFormatVersion)
             RequireFirmware(hello, FirmwareFeature.Blocks, $"the bitstream uses the board's blocks (.kbit format {format}, docs/BLOQUES.md), and",
                 "does not run them", ", then load it again");
         uint crc = Crc32.Compute(image);

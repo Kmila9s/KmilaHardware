@@ -34,7 +34,8 @@ kmila-board fpga sim --kbit uart_probe-esp32.kbit --cycles 20000 --block u_uart=
 Lo mínimo que hace la corrida repetible. Con el mismo núcleo, las mismas entradas en los mismos pasos dan el mismo
 estado, y todo lo que entra al diseño pasa por dos puntos:
 - **Los pines:** los puertos de entrada que cambiaron, ya filtrados (el antirrebote no se graba; cuenta el valor que
-  entró al diseño), en el paso en que cambiaron. Entre flancos también: un reset asíncrono actúa ahí.
+  entró al diseño), en el paso en que cambiaron. Entre flancos también: un reset asíncrono actúa ahí. El valor de
+  afuera de un `inout` (HW-E10) se graba igual, como un registro Input de su puerto.
 - **Los bloques:** cada respuesta de su transporte (`kvfpga_block_io`) en el flanco en que llegó:
   - si un envío se aceptó, con el CRC32 del paquete la primera vez que se ofrece;
   - el paquete recibido, con su origen;
@@ -44,7 +45,8 @@ Para comprobar se graban además:
 - el CRC32 de cada paquete que el diseño envía;
 - cada `check_every` ciclos (1024 en la placa), el **CRC de las salidas**: el CRC32 acumulado de cada cambio de un
   puerto de salida (o que va a un bloque) después de cada paso, con el ciclo, el paso y el puerto. La reproducción
-  calcula el mismo y lo compara.
+  calcula el mismo y lo compara. Un puerto con enable (formato 4) cuenta su dato y su enable; las grabaciones de los
+  formatos 1 y 2 quedan iguales.
 
 El primer registro dice con qué se grabó:
 - el CRC32 del `.kbit` (la PC rechaza reproducir con otro y dice cuál esperaba);

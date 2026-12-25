@@ -6,15 +6,17 @@ namespace Kmila.Hardware.Fpga;
 /// <summary>
 /// The ports of a <see cref="NativeFpga"/> as a VCD (IEEE 1364 §18), for Surfer or Kmila's waveform: the values after each
 /// step, only those that changed. Times are integers in <c>timescale</c> units; a step at the time of the one before
-/// adds its changes to that instant.
+/// adds its changes to that instant. A port with an enable shows what the design drives, 'z' where it releases a bit;
+/// an inout also has <c>&lt;name&gt;_outside</c>, the value from outside that it reads where released (D-HW38).
 /// </summary>
 public sealed class VcdWriter : IDisposable
 {
     private readonly TextWriter _out;
     private readonly NativeFpga _fpga;
     private readonly FpgaSignal[] _signals;
-    private readonly string[] _ids;
-    private readonly uint[][] _words, _last;
+    private readonly FpgaSignal?[] _enables;  // per signal, the enable of a port with one
+    private readonly string[] _names, _ids;
+    private readonly uint[][] _words, _last, _enableWords, _lastEnable;
     private readonly int[] _widths;
     private readonly char[] _bits;  // a vector's text, reused
     private readonly bool[] _known;
@@ -29,12 +31,23 @@ public sealed class VcdWriter : IDisposable
     {
         _out = output;
         _fpga = fpga;
-        _signals = [.. fpga.Ports];
+        var columns = new List<(string Name, FpgaSignal Signal, FpgaSignal? Enable)>();
+        foreach (var port in fpga.Ports)
+        {
+            if (fpga.DriverOf(port) is not var (data, enable)) { columns.Add((port.Name, port, null)); continue; }
+            columns.Add((port.Name, data, enable));
+            if (port.Direction == FpgaDirection.Inout) columns.Add(($"{port.Name}_outside", port, null));
+        }
+        _names = [.. columns.Select(c => c.Name)];
+        _signals = [.. columns.Select(c => c.Signal)];
+        _enables = [.. columns.Select(c => c.Enable)];
         _ids = [.. _signals.Select((_, i) => Id(i))];
         _widths = [.. _signals.Select(fpga.Width)];
         _bits = new char[Math.Max(1, _widths.DefaultIfEmpty(1).Max())];
         _words = [.. _widths.Select(w => new uint[Bitstream.WordsOf(w)])];
         _last = [.. _words.Select(w => new uint[w.Length])];
+        _enableWords = [.. _enables.Select((e, i) => e is null ? [] : new uint[_words[i].Length])];
+        _lastEnable = [.. _enableWords.Select(w => new uint[w.Length])];
         _known = new bool[_signals.Length];
         _out.WriteLine("$date " + DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture) + " $end");
         _out.WriteLine("$version Kmila (kmila-board fpga replay) $end");
@@ -42,7 +55,7 @@ public sealed class VcdWriter : IDisposable
         _out.WriteLine($"$timescale {timescale} $end");
         _out.WriteLine($"$scope module {Name(scope)} $end");
         for (int i = 0; i < _signals.Length; i++)
-            _out.WriteLine($"$var wire {_widths[i]} {_ids[i]} {Name(_signals[i].Name)} $end");
+            _out.WriteLine($"$var wire {_widths[i]} {_ids[i]} {Name(_names[i])} $end");
         _out.WriteLine("$upscope $end");
         _out.WriteLine("$enddefinitions $end");
     }
@@ -56,7 +69,8 @@ public sealed class VcdWriter : IDisposable
         for (int i = 0; i < _signals.Length; i++)
         {
             _fpga.Read(_signals[i], _words[i]);
-            if (_known[i] && _words[i].AsSpan().SequenceEqual(_last[i])) continue;
+            if (_enables[i] is { } enable) _fpga.Read(enable, _enableWords[i]);
+            if (_known[i] && _words[i].AsSpan().SequenceEqual(_last[i]) && _enableWords[i].AsSpan().SequenceEqual(_lastEnable[i])) continue;
             if (!stamped)
             {
                 _out.WriteLine("#" + time.ToString(CultureInfo.InvariantCulture));
@@ -64,8 +78,10 @@ public sealed class VcdWriter : IDisposable
                 _time = time;
             }
             _words[i].CopyTo(_last[i], 0);
+            _enableWords[i].CopyTo(_lastEnable[i], 0);
             _known[i] = true;
-            WriteValue(_words[i], _widths[i]);
+            if (_enables[i] is null) WriteValue(_words[i], _widths[i]);
+            else WriteValue(_words[i], _enableWords[i], _widths[i]);
             _out.WriteLine(_ids[i]);
         }
     }
@@ -82,12 +98,26 @@ public sealed class VcdWriter : IDisposable
         int n = 0;
         for (int bit = width - 1; bit >= 0; bit--)
         {
-            bool one = (words[bit / 32] >> (bit % 32) & 1) != 0;
+            bool one = FpgaBits.Bit(words, bit);
             if (one || n > 0) _bits[n++] = one ? '1' : '0';
         }
         _out.Write('b');
         if (n == 0) _out.Write('0');
         else _out.Write(_bits, 0, n);
+        _out.Write(' ');
+    }
+
+    // A port with an enable: every bit, 'z' where released (no leading zeros dropped: VCD would extend a 'z' to the left).
+    private void WriteValue(uint[] words, uint[] enable, int width)
+    {
+        FpgaBits.Write(_bits, words, enable, width, 'z');
+        if (width == 1)
+        {
+            _out.Write(_bits[0]);
+            return;
+        }
+        _out.Write('b');
+        _out.Write(_bits, 0, width);
         _out.Write(' ');
     }
 

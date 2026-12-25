@@ -101,7 +101,9 @@ class FpgaLoader {
 };
 
 // One board pin of the open design: its GPIO, its PinMode (the port's direction; an input with the .kbit's pull), its
-// polarity, and the port and bit it carries.
+// polarity, and the port and bit it carries. A port with an enable (format 4, D-HW38) drives its pin while the bit's
+// enable is 1 and releases it otherwise: its mode is the input's it is meanwhile, with the .kbit's pull. A tri-state
+// output's pin is not read; an inout's is, as its outside value, while the design releases it.
 struct FpgaPin {
   uint8_t gpio;
   uint8_t mode;  // PinMode: kModeInput, kModeInputPullUp, kModeInputPullDown or kModeOutput
@@ -109,8 +111,14 @@ struct FpgaPin {
   uint32_t port;
   uint32_t vector;
   uint32_t bit;
-  bool raw = false;  // an input on a pad the design's block drives (plan_block_pins): read as it is, no debounce
+  bool raw = false;  // an input on a pad the design's block drives (plan_block_pins), or an inout's: read as it is, no debounce
+  uint8_t enabled = 0;  // KVFPGA_DIR_TRISTATE or KVFPGA_DIR_INOUT for a port with an enable; 0 for an input or an output
+  // Always driven: an output's pin.
   bool output() const { return mode == kModeOutput; }
+  // The runner writes it: an output's pin, or one with an enable.
+  bool writes() const { return output() || enabled != 0; }
+  // The runner reads it into its port: an input's pin, or an inout's.
+  bool reads() const { return !output() && enabled != KVFPGA_DIR_TRISTATE; }
 };
 constexpr size_t kFpgaMaxPins = 64;
 
@@ -137,9 +145,21 @@ constexpr size_t kFpgaMaxBlockPins = 16;
 AckStatus plan_block_pins(const kvfpga* f, FpgaPinAllowed allowed, FpgaPin* pins, size_t pin_count,
                           FpgaBlockPin* out, size_t& count, FpgaProblemRecord& p);
 
+// The pads as the FPGA on the board drives them: what PinIo reads and writes, and a pad's driver on or off (a pin with
+// an enable, D-HW38: off, it is the input its plan set up, with its pull).
+class FpgaPinIo : public PinIo {
+ public:
+  virtual void drive(uint8_t pin, bool on) = 0;
+
+ protected:
+  ~FpgaPinIo() = default;
+};
+
 // Runs an open design on the board's pins: each input pin feeds its bit (debounced when debounce_us > 0, as the
-// bridge's debug variant does), each output pin follows its bit and is written only when it changes. Only the pins of
-// the plan are touched. In the clocked modes the clock port is the runner's: one edge at a time (edge()), and poll()
+// bridge's debug variant does), each output pin follows its bit and is written only when it changes. A pin with an
+// enable gets its level before its driver goes on, and its driver goes off before a new level (no glitch either way);
+// an inout's pin feeds its outside value only while the design releases it (driven, the design reads its own data).
+// Only the pins of the plan are touched. In the clocked modes the clock port is the runner's: one edge at a time (edge()), and poll()
 // between edges lets an asynchronous input (a reset) act at once; in the free mode there is no generated clock, only
 // poll().
 class FpgaRunner {
@@ -148,14 +168,14 @@ class FpgaRunner {
   static constexpr uint32_t kMaxPortWords = 8;
 
   // The input pins read, the design powered up with them (the clock low), the outputs written. A core error stops it.
-  int32_t start(kvfpga* f, const FpgaPin* pins, size_t count, const FpgaRun& run, PinIo& io, uint32_t now_us,
+  int32_t start(kvfpga* f, const FpgaPin* pins, size_t count, const FpgaRun& run, FpgaPinIo& io, uint32_t now_us,
                 uint32_t debounce_us, kvfpga_error* error);
   // Clocked modes: the inputs read, the clock port to `rising`, the design settled, the outputs written. A rising edge
   // is a new cycle.
-  int32_t edge(bool rising, PinIo& io, uint32_t now_us, kvfpga_error* error);
+  int32_t edge(bool rising, FpgaPinIo& io, uint32_t now_us, kvfpga_error* error);
   // The inputs read; when one changed, the design settled and the outputs written. In the free mode each change counts
   // as a cycle (FPGA_STATUS_REPLY's cycles).
-  int32_t poll(PinIo& io, uint32_t now_us, kvfpga_error* error);
+  int32_t poll(FpgaPinIo& io, uint32_t now_us, kvfpga_error* error);
   // The design's board blocks (HW-E6, kvfpga_blocks.h), run at each rising edge with `io` by kvfpga_blocks_edge
   // (D-HW31). start() opens them in `arena` (kvfpga_blocks_measure bytes)
   // after the design's reset, so every run starts with them at power-up. A null arena: none. Set before start();
@@ -190,18 +210,21 @@ class FpgaRunner {
   bool done() const { return run_.cycles != 0 && cycles_ >= run_.cycles && !clock_high_; }
 
  private:
-  // The words of one port with pins: an input's as the pins set them, an output's as last read (once an edge).
+  // The words of one port with pins: an input's as the pins set them (an inout's outside value), an output's as last
+  // read (once an edge; a port with an enable: its data, and the vector of its enable).
   struct PortWords {
     uint32_t port;
     uint32_t vector;
     uint32_t words[kMaxPortWords];
     uint32_t word_count;
+    uint32_t enable;  // the enable's vector (kvfpga_driver) of an output slot whose pins have one; read only for those
   };
   // `changed`: an input pin's bit is not what the design had; only the ports that changed go to the core.
   int32_t read_inputs(PinIo& io, uint32_t now_us, bool& changed, kvfpga_error* error);
-  void write_outputs(PinIo& io, bool force);
-  // The slot of `pin`'s port in ports[] (added, with its width from the core, the first time).
-  uint8_t slot_of(const FpgaPin& pin, PortWords* ports, size_t& used);
+  void write_outputs(FpgaPinIo& io, bool force);
+  // The slot of `pin`'s port in ports[] (added, with its width from the core, the first time): its input's words, or
+  // with `driven` the words the design drives on it (a port with an enable: its data, and its enable).
+  uint8_t slot_of(const FpgaPin& pin, bool driven, PortWords* ports, size_t& used);
 
   kvfpga* f_ = nullptr;
   void* block_arena_ = nullptr;
@@ -220,7 +243,9 @@ class FpgaRunner {
   bool clock_high_ = false;
   Debouncer debounce_[kFpgaMaxPins];
   uint8_t out_level_[kFpgaMaxPins];
-  uint8_t slot_[kFpgaMaxPins];  // the PortWords of each pin: in inputs_ for an input, in outputs_ for an output
+  uint8_t driving_[kFpgaMaxPins];  // a pin with an enable: 1 while its driver is on
+  uint8_t slot_[kFpgaMaxPins];      // the PortWords of each pin that reads, in inputs_
+  uint8_t out_slot_[kFpgaMaxPins];  // the PortWords of each pin that writes, in outputs_
   PortWords inputs_[kFpgaMaxPins];
   size_t input_ports_ = 0;
   PortWords outputs_[kFpgaMaxPins];

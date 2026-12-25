@@ -181,7 +181,6 @@ public class FpgaTests
     }
 
     [Theory]
-    [InlineData("$tribuf", "the virtual FPGA has no $tribuf cell")]
     [InlineData("$pow", "the virtual FPGA has no $pow cell")]
     public void A_cell_it_does_not_run_is_refused_naming_the_cell_and_its_source(string type, string cause)
     {
@@ -196,16 +195,6 @@ public class FpgaTests
         var e = Assert.Throws<FpgaCompileException>(() => BitstreamCompiler.Compile(new YosysJsonSource(json, "t.json").Read("t")));
         Assert.True(e.Message.Contains($"{type} c1 (t.vhdl:5.3-5.20)", StringComparison.Ordinal) && e.Message.Contains(cause, StringComparison.Ordinal),
             $"expected the cell, its source and \"{cause}\": {e.Message}");
-    }
-
-    [Fact]
-    public void A_tri_state_constant_is_refused_by_the_source_with_what_to_do()
-    {
-        const string json = """
-            {"modules": {"t": {"ports": {"y": {"direction": "output", "bits": ["z"]}}, "cells": {}, "netnames": {}}}}
-            """;
-        var e = Assert.Throws<FormatException>(() => new YosysJsonSource(json, "t.json").Read("t"));
-        Assert.True(e.Message.StartsWith("t.json: modules.t.ports.y.bits[0]: a 'z' (tri-state)", StringComparison.Ordinal), $"where and why: {e.Message}");
     }
 
     [Fact]

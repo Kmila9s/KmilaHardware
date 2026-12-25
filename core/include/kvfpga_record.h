@@ -4,7 +4,8 @@
  * Written once for the board and the PC; no dynamic memory: the caller gives the arenas.
  *
  * A host that records calls, around each core call it makes:
- *   - kvfpga_recorder_input() after it sets an input port (not the clock: the replay drives it);
+ *   - kvfpga_recorder_input() after it sets an input port (not the clock: the replay drives it) or an inout's outside
+ *     value (format 4);
  *   - kvfpga_recorder_step() before it powers up, takes a clock edge or settles an input change, and
  *     kvfpga_recorder_settled() after it;
  *   - kvfpga_blocks_edge() with kvfpga_recorder_io() in place of its own io;
@@ -13,8 +14,9 @@
  * the blocks opened, the clock (if any) set to 0, then each record in order; a rising edge with blocks is
  * kvfpga_blocks_edge, any other edge sets the clock and settles.
  *
- * To check that the replay is the run: after each step both sides fold the changes of the design's output ports and of
- * the ports it drives into blocks into a CRC32, with the cycle; the recording carries that CRC every `check_every`
+ * To check that the replay is the run: after each step both sides fold the changes of the design's output ports, of
+ * the ports it drives into blocks and of the data and the enable of each port with one (format 4) into a CRC32, with
+ * the cycle; the recording carries that CRC every `check_every`
  * cycles and at its end, and the replay compares. Each packet the design sends is compared by its CRC32 too. */
 #ifndef KVFPGA_RECORD_H
 #define KVFPGA_RECORD_H

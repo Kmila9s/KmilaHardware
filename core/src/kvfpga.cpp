@@ -21,7 +21,7 @@ struct Header {
   uint16_t version;
   uint16_t flags;
   uint32_t length, crc, words, vectors, instructions, registers, memories, write_ports, memory_words, ports, watches,
-      name_bytes, pins, reserved;
+      name_bytes, pins, drivers;  // drivers: format 4's section; reserved (0, not read) in formats 1 and 2
 };
 struct Vector {
   uint32_t word, width;
@@ -61,16 +61,23 @@ struct Param {
   uint16_t name_len, kind;
   uint32_t a, b;  // NUMBER: low and high words; TEXT: offset and length in the names; PIN: GPIO and flags
 };
+// Format 4: a port with an enable, after the parameters.
+struct Driver {
+  uint32_t port, data, enable, reserved;
+};
 
 static_assert(sizeof(Header) == KVFPGA_HEADER_BYTES, "header layout");
 static_assert(sizeof(Vector) == 8 && sizeof(Instr) == 32 && sizeof(Register) == 32 && sizeof(Memory) == 16 &&
                   sizeof(WritePort) == 32 && sizeof(Port) == 16 && sizeof(Watch) == 12 && sizeof(Pin) == 16 &&
                   sizeof(Extension) == KVFPGA_HEADER_V2_BYTES - KVFPGA_HEADER_BYTES && sizeof(Block) == 32 &&
-                  sizeof(Param) == 16,
+                  sizeof(Param) == 16 && sizeof(Driver) == 16,
               "entry layout");
 
-// A port the host writes: an input, or what a block drives into the design.
-inline bool host_writes(uint32_t direction) { return direction == KVFPGA_DIR_INPUT || direction == KVFPGA_DIR_FROM_BLOCK; }
+// A port the host writes: an input, what a block drives into the design, or an inout's outside value.
+inline bool host_writes(uint32_t direction) {
+  return direction == KVFPGA_DIR_INPUT || direction == KVFPGA_DIR_FROM_BLOCK || direction == KVFPGA_DIR_INOUT;
+}
+inline bool has_enable(uint32_t direction) { return direction == KVFPGA_DIR_TRISTATE || direction == KVFPGA_DIR_INOUT; }
 inline bool block_port(uint32_t direction) { return direction == KVFPGA_DIR_FROM_BLOCK || direction == KVFPGA_DIR_TO_BLOCK; }
 
 // Register flags: bit 0 rising edge (a latch: enabled at 1); bit 1 asynchronous reset; bit 2 reset active at 1;
@@ -277,7 +284,8 @@ struct Layout {
   const Pin* pins;
   const Block* blocks;  // format 2; none in format 1
   const Param* params;
-  uint32_t block_count, param_count;
+  const Driver* drivers;  // format 4; none before
+  uint32_t block_count, param_count, driver_count;
   uint32_t capture_words, scratch_words;
   uint64_t arena_bytes;
 };
@@ -434,6 +442,7 @@ int32_t check_write_port(const Layout& l, uint32_t i, kvfpga_error* e) {
 }
 
 int32_t check_blocks(const Layout& l, kvfpga_error* e);
+int32_t check_drivers(const Layout& l, kvfpga_error* e);
 
 int32_t parse(const uint8_t* image, uint32_t length, Layout* l, kvfpga_error* e) {
   if (!image || length < KVFPGA_HEADER_BYTES)
@@ -441,9 +450,10 @@ int32_t parse(const uint8_t* image, uint32_t length, Layout* l, kvfpga_error* e)
   if (((uintptr_t)image & 3u) != 0) return fail(e, KVFPGA_E_ALIGN, KVFPGA_KIND_NONE, 0, KVFPGA_FIELD_IMAGE, 4, 0);
   const Header* h = (const Header*)image;
   if (memcmp(h->magic, "KBIT", 4) != 0) return fail(e, KVFPGA_E_MAGIC, KVFPGA_KIND_NONE, 0, KVFPGA_FIELD_NONE, 0, 0);
-  if (h->version < KVFPGA_FORMAT_VERSION || h->version > KVFPGA_FORMAT_BLOCKS)
-    return fail(e, KVFPGA_E_VERSION, KVFPGA_KIND_NONE, 0, KVFPGA_FIELD_NONE, KVFPGA_FORMAT_BLOCKS, h->version);
-  const bool with_blocks = h->version == KVFPGA_FORMAT_BLOCKS;
+  if (h->version != KVFPGA_FORMAT_VERSION && h->version != KVFPGA_FORMAT_BLOCKS && h->version != KVFPGA_FORMAT_TRISTATE)
+    return fail(e, KVFPGA_E_VERSION, KVFPGA_KIND_NONE, 0, KVFPGA_FIELD_NONE, KVFPGA_FORMAT_TRISTATE, h->version);
+  const bool with_blocks = h->version != KVFPGA_FORMAT_VERSION;  // formats 2 and 4: the extension, blocks, parameters
+  const bool with_drivers = h->version == KVFPGA_FORMAT_TRISTATE;
   const uint32_t header_bytes = with_blocks ? KVFPGA_HEADER_V2_BYTES : KVFPGA_HEADER_BYTES;
   if (length < header_bytes) return fail(e, KVFPGA_E_SHORT, KVFPGA_KIND_NONE, 0, KVFPGA_FIELD_NONE, header_bytes, length);
   if (h->length < header_bytes)
@@ -476,6 +486,8 @@ int32_t parse(const uint8_t* image, uint32_t length, Layout* l, kvfpga_error* e)
   l->param_count = x ? x->params : 0;
   l->blocks = (const Block*)take((uint64_t)l->block_count * 32);
   l->params = (const Param*)take((uint64_t)l->param_count * 16);
+  l->driver_count = with_drivers ? h->drivers : 0;
+  l->drivers = (const Driver*)take((uint64_t)l->driver_count * 16);
   if (at != h->length) return fail(e, KVFPGA_E_LAYOUT, KVFPGA_KIND_NONE, 0, KVFPGA_FIELD_NONE, h->length, clamp32(at));
 
   uint32_t widest = 1;
@@ -507,7 +519,8 @@ int32_t parse(const uint8_t* image, uint32_t length, Layout* l, kvfpga_error* e)
     const Port& p = l->ports[i];
     Checker c = {*l, e, KVFPGA_KIND_PORT, i, 0};
     KV_TRY(c.vector(KVFPGA_FIELD_VECTOR, p.vector));
-    const uint32_t directions = with_blocks ? KVFPGA_DIR_TO_BLOCK + 1 : KVFPGA_DIR_OUTPUT + 1;
+    const uint32_t directions =
+        with_drivers ? KVFPGA_DIR_INOUT + 1 : with_blocks ? KVFPGA_DIR_TO_BLOCK + 1 : KVFPGA_DIR_OUTPUT + 1;
     if (p.direction >= directions || p.direction == KVFPGA_DIR_WATCH)
       return fail(e, KVFPGA_E_OPERAND, KVFPGA_KIND_PORT, i, KVFPGA_FIELD_DIRECTION, directions, p.direction);
     KV_TRY(c.name(p.name_off, p.name_len));
@@ -526,6 +539,7 @@ int32_t parse(const uint8_t* image, uint32_t length, Layout* l, kvfpga_error* e)
     KV_TRY(c.bit(KVFPGA_FIELD_BIT, l->ports[p.port].vector, p.bit));
   }
   KV_TRY(check_blocks(*l, e));
+  KV_TRY(check_drivers(*l, e));
 
   l->capture_words = clamp32(capture);
   l->scratch_words = words_of(widest);
@@ -572,6 +586,31 @@ int32_t check_blocks(const Layout& l, kvfpga_error* e) {
     const uint64_t text_end = (uint64_t)p.a + p.b;
     if (p.kind == KVFPGA_PARAM_TEXT && text_end > l.h->name_bytes)
       return fail(e, KVFPGA_E_NAME, KVFPGA_KIND_PARAM, i, KVFPGA_FIELD_TEXT, l.h->name_bytes, clamp32(text_end));
+  }
+  return KVFPGA_OK;
+}
+
+// Format 4's drivers: one for each port with an enable, in port order; its data and enable are vectors of the port's
+// width, and a tri-state output's data is the port's own vector.
+int32_t check_drivers(const Layout& l, kvfpga_error* e) {
+  uint32_t next = 0;  // the first port the next entry may name
+  for (uint32_t i = 0; i < l.driver_count; i++) {
+    const Driver& d = l.drivers[i];
+    if (d.port < next || d.port >= l.h->ports || !has_enable(l.ports[d.port].direction))
+      return fail(e, KVFPGA_E_DRIVER, KVFPGA_KIND_DRIVER, i, KVFPGA_FIELD_PORT, next, d.port);
+    const Port& p = l.ports[d.port];
+    Checker c = {l, e, KVFPGA_KIND_DRIVER, i, 0};
+    KV_TRY(c.vector_width(KVFPGA_FIELD_DATA, d.data, c.width(p.vector)));
+    KV_TRY(c.vector_width(KVFPGA_FIELD_EN, d.enable, c.width(p.vector)));
+    if (p.direction == KVFPGA_DIR_TRISTATE && d.data != p.vector)
+      return fail(e, KVFPGA_E_DRIVER, KVFPGA_KIND_DRIVER, i, KVFPGA_FIELD_DATA, p.vector, d.data);
+    next = d.port + 1;
+  }
+  for (uint32_t p = 0, k = 0; p < l.h->ports; p++) {  // every port with an enable has its entry
+    if (!has_enable(l.ports[p].direction)) continue;
+    if (k >= l.driver_count || l.drivers[k].port != p)
+      return fail(e, KVFPGA_E_DRIVER, KVFPGA_KIND_PORT, p, KVFPGA_FIELD_NONE, 0, 0);
+    k++;
   }
   return KVFPGA_OK;
 }
@@ -995,6 +1034,19 @@ int32_t kvfpga_pin(const kvfpga* f, uint32_t index, kvfpga_pin_info* info) {
   return KVFPGA_OK;
 }
 
+int32_t kvfpga_driver(const kvfpga* f, uint32_t port, kvfpga_driver_info* info) {
+  if (port >= f->l.h->ports) return KVFPGA_E_PORT;
+  for (uint32_t i = 0; i < f->l.driver_count; i++)  // in port order, checked at open
+    if (f->l.drivers[i].port == port) {
+      if (info) {
+        info->data = f->l.drivers[i].data;
+        info->enable = f->l.drivers[i].enable;
+      }
+      return KVFPGA_OK;
+    }
+  return KVFPGA_E_DIRECTION;
+}
+
 int32_t kvfpga_set_input(kvfpga* f, uint32_t port, const uint32_t* words, uint32_t word_count, kvfpga_error* error) {
   if (port >= f->l.h->ports)
     return fail(error, KVFPGA_E_PORT, KVFPGA_KIND_PORT, port, KVFPGA_FIELD_NONE, f->l.h->ports, port);
@@ -1030,7 +1082,7 @@ uint64_t kvfpga_edges(const kvfpga* f) { return f->edges; }
 uint32_t kvfpga_describe(const kvfpga_error* e, char* text, uint32_t size) {
   static const char* const kinds[] = {"",        "vector",     "instruction", "register", "memory",
                                       "write port", "port",    "watch",       "pin",      "block",
-                                      "block parameter"};
+                                      "block parameter", "driver"};
   static const char* const fields[] = {"",      "y",        "a",     "b",           "c",     "d",    "q",
                                        "clock/enable", "asynchronous reset", "reset value", "memory", "clock",
                                        "enable", "address", "data",  "vector",      "port",  "bit",  "image",
@@ -1050,12 +1102,17 @@ uint32_t kvfpga_describe(const kvfpga_error* e, char* text, uint32_t size) {
       n = snprintf(text, size, "the bitstream has %lu bytes; it needs %lu (cut short in transit or on disk: send it again)", g, x);
       break;
     case KVFPGA_E_MAGIC: n = snprintf(text, size, "not a Kmila bitstream (.kbit): it does not start with KBIT"); break;
-    case KVFPGA_E_VERSION:
-      n = g == KVFPGA_FORMAT_BLOCKS && x < g
-              ? snprintf(text, size, "the bitstream is format %lu: its design uses the board's blocks (docs/BLOQUES.md), which this firmware does not run; flash this Kmila's firmware (firmware/: pio run -e esp32dev_debug -t upload)", g)
-              : snprintf(text, size, "the bitstream is format %lu; this core runs format %lu%s: rebuild it with this Kmila (kmila-board fpga build)", g, x,
-                         x == KVFPGA_FORMAT_BLOCKS ? " and older" : "");
+    case KVFPGA_E_VERSION: {
+      // What a newer format brings that an older core (a board's firmware) lacks; and what this core runs.
+      const char* uses = g == KVFPGA_FORMAT_BLOCKS ? "the board's blocks (docs/BLOQUES.md)"
+                         : g == KVFPGA_FORMAT_TRISTATE ? "a tri-state output or an inout port (docs/KVFPGA.md «Z e inout»)"
+                                                       : nullptr;
+      const char* runs = x == KVFPGA_FORMAT_TRISTATE ? "formats 1, 2 and 4" : x == KVFPGA_FORMAT_BLOCKS ? "format 2 and older" : "format 1";
+      n = uses && x < g
+              ? snprintf(text, size, "the bitstream is format %lu: its design uses %s, which this firmware does not run; flash this Kmila's firmware (firmware/: pio run -e esp32dev_debug -t upload)", g, uses)
+              : snprintf(text, size, "the bitstream is format %lu; this core runs %s: rebuild it with this Kmila (kmila-board fpga build)", g, runs);
       break;
+    }
     case KVFPGA_E_CRC:
       n = snprintf(text, size, "the bitstream is damaged: its CRC32 is 0x%08lx, the header says 0x%08lx; rebuild it or send it again", g, x);
       break;
@@ -1099,7 +1156,16 @@ uint32_t kvfpga_describe(const kvfpga_error* e, char* text, uint32_t size) {
     case KVFPGA_E_DIRECTION:
       n = g == KVFPGA_DIR_TO_BLOCK
               ? snprintf(text, size, "port %lu is what the design drives into a block: only inputs and a block's outputs take values", (unsigned long)e->index)
+          : g == KVFPGA_DIR_TRISTATE
+              ? snprintf(text, size, "port %lu is a tri-state output: only inputs, a block's outputs and an inout's outside value take values", (unsigned long)e->index)
               : snprintf(text, size, "port %lu is an output: only inputs take values", (unsigned long)e->index);
+      break;
+    case KVFPGA_E_DRIVER:
+      n = e->kind == KVFPGA_KIND_PORT
+              ? snprintf(text, size, "%s has an enable (a tri-state output or an inout), and the drivers section has no entry for it: rebuild the .kbit with this Kmila (kmila-board fpga build)", where)
+          : e->field == KVFPGA_FIELD_DATA
+              ? snprintf(text, size, "%s: a tri-state output's data is its port's vector (%lu); it gives vector %lu: rebuild the .kbit with this Kmila (kmila-board fpga build)", where, x, g)
+              : snprintf(text, size, "%s names port %lu, which has no enable, does not exist or comes before the first one it may name (%lu): rebuild the .kbit with this Kmila (kmila-board fpga build)", where, g, x);
       break;
     case KVFPGA_E_BLOCK_PORT:
       n = e->kind == KVFPGA_KIND_PIN

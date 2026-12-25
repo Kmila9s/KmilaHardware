@@ -44,6 +44,9 @@ public sealed record BoardConnectionInfo(BoardHello Hello, LinkInfo Link)
     /// <summary>Whether the board's firmware records a run (docs/GRABACION.md).</summary>
     public bool Records => Hello.Has(FirmwareFeature.Recording);
 
+    /// <summary>Whether the board's firmware runs ports with an enable, tri-state outputs and inouts (.kbit format 4).</summary>
+    public bool RunsTriState => Hello.Has(FirmwareFeature.TriState);
+
     /// <summary>Why the connection stopped working (the cable, a restart, the network); null while it works.</summary>
     public string? Lost { get; init; }
 }
