@@ -258,7 +258,7 @@ public partial class Esp32FpgaHardwareTests
     {
         // The PC reading the recording as fast as the board answers, at the negotiated 921 600 baud, while the PWM records
         // about 9 bytes a cycle at 1 kHz, about 9 KB/s (measured in HW-E10.1; at 1 kHz the samples fall on one phase of the
-        // PWM, so its pad is either always or never high, which this test does not look at). At that rate the DevKit's USB
+        // PWM, so its pad is almost always or almost never high, which this test does not look at). At that rate the DevKit's USB
         // bridge (CP2102) at times holds frames for seconds or
         // drops bytes (NOTAS, «enlace a 921 600»): each read asks from the last byte received, so the recording must still
         // come whole and replay the same. The pauses and the reads asked again are reported.

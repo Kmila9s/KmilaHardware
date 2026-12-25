@@ -119,6 +119,10 @@ KMILA_HW_PORT=/dev/ttyUSB0 KMILA_HW_WIFI=kmila-945b14 KMILA_HW_AP_IFACE=wlan0 \
   - un drenaje abierto (HW-E10, firmware 0.8.0, `TriState1`): `open_drain-esp32.kbit` con `sda` como `inout` en GPIO13
     con su pull-up y `pull_low` en BOOT. Suelto, el pad de GPIO13 lee 1 y el diseño lo copia al LED; con BOOT por
     DTR el diseño lo baja, el pad lee 0 y `held` cuenta; al soltarlo, vuelve a 1 y `held` se detiene.
+- **Un PWM leído con el reloj de la placa** (las pruebas `Record` y `Blocks2`) se muestrea a una frecuencia que no
+  forma una fracción sencilla con la del PWM: 397 Hz y 3001 Hz para su 1 kHz.
+  - **Por qué:** a 400 Hz las muestras caían en dos fases fijas, y cuáles eran lo decidía el arranque. Cuando ninguna
+    caía en el 25 % alto, `Record1` fallaba con `rises` en 0 (HW-E10.1, `docs/mediciones/2026-12-25-record1-pwm.md`).
 - Cada prueba borra la FPGA al empezar y al terminar, para que las del puente encuentren la placa libre. Si una
   corrida se interrumpe a la mitad, `kmila-board fpga erase --port /dev/ttyUSB0` la deja libre.
 - La velocidad en la placa se mide aparte (`tools/fpga-board-bench.sh`, `docs/MEDICIONES.md`).

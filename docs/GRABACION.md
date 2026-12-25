@@ -70,7 +70,8 @@ No se graba el tiempo real.
 
 **Cuánto cabe.** Depende del diseño (`MEDICIONES.md`, «Grabación»):
 - un contador sin bloques graba unos pocos bytes cada 1024 ciclos;
-- el PWM, cuyo pad cambia cada pocos ciclos, unos 18 bytes por ciclo.
+- el PWM con el reloj de la placa (397 a 1000 Hz), unos 9 a 10 bytes por ciclo (medido en HW-E10.1,
+  `docs/mediciones/2026-12-25-record1-pwm.md`); lo más rápido, menos de 1 (`MEDICIONES.md`).
 
 Por USB la PC baja unos 10 KB/s a 115 200 baudios, y más a 921 600 (lo que `kmila-board` negocia). Un diseño que graba
 más rápido que eso llena el búfer: con su temporizador a una frecuencia menor, cabe entero.
