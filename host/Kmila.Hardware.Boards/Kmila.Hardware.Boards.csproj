@@ -10,4 +10,8 @@
     <InternalsVisibleTo Include="Kmila.Hardware" />
     <InternalsVisibleTo Include="Kmila.Hardware.Tests" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- The repo's catalog, built in for BoardCatalog.BuiltIn (one source: boards/; kmila-board still reads the folder it is given). -->
+    <EmbeddedResource Include="../../boards/*.json" Exclude="../../boards/schema.json" LogicalName="boards/%(Filename)%(Extension)" />
+  </ItemGroup>
 </Project>
