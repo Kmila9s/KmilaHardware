@@ -95,6 +95,14 @@ Todos tienen además `clk : in std_logic`. Los anchos son los de la tabla; `duty
 - **`kmila_pwm`:** el pin `out` vale 1 durante `duty / 2^RES_BITS` de cada periodo de `1/FREQ_HZ` segundos (LEDC).
   - `enable = '0'` deja el pin en 0.
   - El ciclo útil nuevo entra al empezar el periodo siguiente.
+  - **Leer su pad con el reloj de la placa hace aliasing**, igual que en una FPGA real. El reloj del timer y el PWM
+    salen del mismo cristal: si las dos frecuencias forman una fracción sencilla, las muestras caen siempre en las
+    mismas fases del periodo del PWM, y cuáles son lo decide el arranque de la corrida.
+    - **Ejemplo (HW-E10.1):** un PWM de 1 kHz al 25 % leído a 400 Hz (2.5 periodos por muestra) solo ve dos fases. En
+      la mitad de los arranques ninguna cae en el 25 % alto, y el diseño nunca ve el pad en 1.
+    - **Qué hacer:** una frecuencia que recorra todas las fases. Por ejemplo, 397 Hz avanza 0.518 de periodo por muestra
+      y ve el pad alto en ~25 % de las muestras; la prueba de duty de la placa usa 3001 Hz.
+    - **Otra opción:** el modo `Fastest`, que no queda en fase con el PWM.
 - **`kmila_uart`:** 8 bits, sin paridad y 1 bit de parada, en una UART del hardware (UART1 o UART2), nunca en la
   UART0.
 - **`kmila_udp`:**
