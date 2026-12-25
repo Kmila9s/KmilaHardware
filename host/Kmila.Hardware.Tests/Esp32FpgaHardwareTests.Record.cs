@@ -74,16 +74,21 @@ public partial class Esp32FpgaHardwareTests
     public async Task Record1_a_block_recorded_on_the_board_replays_the_same_on_the_PC(string top, string counted)
     {
         await using var rig = await OpenForRecordingAsync();
-        // The PWM (about 18 bytes a cycle: its pad changes) sampled by the board's timer at 400 Hz and ESP-NOW (about 7) at
-        // 1 kHz: about 7 KB/s each, within the link's 10 (as fast as the board goes they record more: Record5). The UART as
-        // fast as it goes, 20 000 cycles.
+        // The PWM (about 9.5 bytes a cycle, measured) sampled by the board's timer at 397 Hz and ESP-NOW (about 7) at 1 kHz:
+        // under 10 KB/s each, the link's rate at 115 200 (as fast as the board goes they record more: Record5). The UART as
+        // fast as it goes, 20 000 cycles. 397 Hz, not 400: the timer and the PWM's 1 kHz share the board's crystal, so at
+        // 400 Hz (2.5 periods a sample) every sample falls on one of two fixed phases of the PWM, which the run's start
+        // picks; in half of the starts neither is in its 25 % high and the pad is never seen high (HW-E10.1, docs/BLOQUES.md).
+        // At 397 Hz each sample moves 0.518 of a period, so the samples sweep every phase (as the 3001 Hz of Blocks2).
         var (mode, milliHz, cycles) = top switch
         {
-            "pwm_probe" => (FpgaRunMode.Timer, 400_000u, 2_400u),
+            "pwm_probe" => (FpgaRunMode.Timer, 397_000u, 2_400u),
             "espnow_probe" => (FpgaRunMode.Timer, 1_000_000u, 4_000u),
             _ => (FpgaRunMode.Fastest, 0u, 20_000u),
         };
-        var (design, crc) = await LoadAndRecordAsync(rig, top, mode, milliHz, cycles, counted);
+        // The PWM's samples and high beside its rises, so that a 0 says whether the pad was ever high in the samples.
+        string[] outputs = top == "pwm_probe" ? [counted, "samples", "high"] : [counted];
+        var (design, crc) = await LoadAndRecordAsync(rig, top, mode, milliHz, cycles, outputs);
         var taken = await DrainAsync(rig.Session, null, TimeSpan.FromSeconds(30));
         var board = await ReadAsync(rig.Session, design);
         var (report, values) = ReplayOnThePc(design, crc, taken.Stream, counted);
@@ -92,7 +97,7 @@ public partial class Esp32FpgaHardwareTests
             $"replay whole and the same on the PC: {report.Describe()}.{rig.Context()}");
         Assert.True(values[0] == board[0] && values[0] > 0,
             $"{top}: the design's {counted} on the PC after the replay must be the board's at the end of the run, and not 0: " +
-            $"PC {values[0]}, board {board[0]}.{rig.Context()}");
+            $"PC {values[0]}, board {board[0]} (on the board: {Show(design, board)}).{rig.Context()}");
     }
 
     [Esp32HardwareFact]
@@ -252,7 +257,9 @@ public partial class Esp32FpgaHardwareTests
     public async Task Record8_read_without_a_pause_at_921600_baud_the_recording_comes_whole()
     {
         // The PC reading the recording as fast as the board answers, at the negotiated 921 600 baud, while the PWM records
-        // ~18 bytes a cycle at 1 kHz. At that rate the DevKit's USB bridge (CP2102) at times holds frames for seconds or
+        // about 9 bytes a cycle at 1 kHz, about 9 KB/s (measured in HW-E10.1; at 1 kHz the samples fall on one phase of the
+        // PWM, so its pad is either always or never high, which this test does not look at). At that rate the DevKit's USB
+        // bridge (CP2102) at times holds frames for seconds or
         // drops bytes (NOTAS, «enlace a 921 600»): each read asks from the last byte received, so the recording must still
         // come whole and replay the same. The pauses and the reads asked again are reported.
         await using var rig = await OpenForRecordingAsync(negotiate: true);
