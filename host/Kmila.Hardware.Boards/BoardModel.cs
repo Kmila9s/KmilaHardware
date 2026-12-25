@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -227,7 +228,7 @@ public sealed class BoardCatalog
         return Of(names.Select(n => ($"{n} (built into {assembly.GetName().Name})", Read(assembly, n))), $"the catalog built into {assembly.GetName().Name}");
     }
 
-    private static string Read(System.Reflection.Assembly assembly, string name)
+    private static string Read(Assembly assembly, string name)
     {
         using var reader = new StreamReader(assembly.GetManifestResourceStream(name)!);
         return reader.ReadToEnd();

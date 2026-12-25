@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Kmila.Hardware.Boards;
 using Xunit;
 
@@ -64,12 +65,11 @@ public class BoardCatalogTextTests
     [Fact]
     public void An_inconsistent_board_text_names_its_origin_and_what_is_wrong()
     {
-        var esp32 = JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(Path.Combine(Folder, "esp32-devkitc.json")));
-        // The same board with its first pin twice: the name and the number appear twice.
-        var pins = esp32.GetProperty("pins").EnumerateArray().ToList();
-        var node = System.Text.Json.Nodes.JsonNode.Parse(esp32.GetRawText())!;
-        node["pins"]!.AsArray().Add(System.Text.Json.Nodes.JsonNode.Parse(pins[0].GetRawText()));
-        string pin = pins[0].GetProperty("name").GetString()!;
+        // The ESP32's file with its first pin twice: the name and the number appear twice.
+        var node = JsonNode.Parse(File.ReadAllText(Path.Combine(Folder, "esp32-devkitc.json")))!;
+        var first = node["pins"]![0]!;
+        node["pins"]!.AsArray().Add(first.DeepClone());
+        string pin = first["name"]!.GetValue<string>();
 
         var ex = Assert.Throws<InvalidDataException>(() => BoardModel.Parse(node.ToJsonString(), "the App's copy"));
         Assert.True(ex.Message.StartsWith("the App's copy: board 'esp32-devkitc' is inconsistent", StringComparison.Ordinal) &&
