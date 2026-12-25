@@ -100,6 +100,21 @@ temporizadores, PWM y ADC. Lo que Kmila use se declara aquí y, si es un pin, en
 
 La variante se compila con `-DKMILA_VARIANT_DEBUG=1` o `-DKMILA_VARIANT_DEBUG=0` y la placa la anuncia en su saludo.
 
+## El catálogo de placas en su ensamblado (HW-E11)
+- **`Kmila.Hardware.Boards`:** tiene `BoardModel`, `BoardCatalog` y los datos eléctricos (`BoardElectrical`), con el
+  namespace `Kmila.Hardware.Boards` de siempre. Solo usa la BCL: ni paquetes, ni `System.IO.Ports`, ni el núcleo nativo.
+  - Así puede ir donde `Kmila.Hardware` no va: la App en Wasm y el adaptador `Kmila.Circuits.Boards` de KmilaCircuits.
+  - `Kmila.Hardware` lo referencia, así que kmila-board, el puente, el oráculo y la App lo ven sin cambiar nada.
+  - Una prueba comprueba que no referencie nada fuera de la BCL.
+- **Tres formas de leer el catálogo**, con las mismas reglas (`Check()`) y los mismos mensajes, que nombran de dónde
+  vino cada ficha:
+  - `BoardCatalog.Load(carpeta)`: lo que usa `--boards`;
+  - `BoardCatalog.Of(textos)` y `BoardModel.Parse(texto, origen)`: donde no hay disco;
+  - `BoardCatalog.BuiltIn`: las fichas de `boards/` incrustadas al compilar. Una prueba comprueba que sean las de la
+    carpeta.
+- **Se queda en `Kmila.Hardware`:** los mapas de pines (`Boards/PinMap*`), porque dependen de los bloques de la FPGA y
+  del protocolo. Comparten la configuración de JSON de `BoardModel` (`InternalsVisibleTo`).
+
 ## Una sola implementación por responsabilidad
 | Responsabilidad | Dónde |
 |---|---|
@@ -119,6 +134,7 @@ La variante se compila con `-DKMILA_VARIANT_DEBUG=1` o `-DKMILA_VARIANT_DEBUG=0`
 | Patrones de 7 segmentos (hex/dec) | `SevenSegPatterns` de Kmila (reuso, sin copia) |
 | Núcleo de FPGA virtual | `core/` en C/C++ (`kvfpga`): el mismo código en el firmware (`lib_deps = symlink://../core`) y en la librería nativa de la PC (`NativeFpga`) |
 | La FPGA en la placa: carga por trozos, corrida, pines del `.kbit`, watches, estado, arranque automático | `firmware/lib/kmila_fpga` (lógica pura, con pruebas nativas); `firmware/src/fpga.cpp` solo pone la flash (LittleFS), la tarea del núcleo 1, el temporizador y los pads; en la PC, `BoardSession.Fpga` y `kmila-board fpga` |
+| Leer el catálogo de placas (carpeta, textos o incrustado) | `BoardModel.Parse` y `BoardCatalog.Of`, en `Kmila.Hardware.Boards` |
 | Pines del `.kbit` (mapa → sección «Pines») | `Fpga/BoardLink` sobre `PinMap`, `PinMapValidator` y `BoardModel` (los mismos del puente) |
 | Escribir un mapa de pines | `Boards/PinMapDocument`, el único escritor (`kmila-board map new`, la App); lo lee `PinMap.Parse` |
 | La lógica de la placa para la CLI, la App y kmila-mcp | `Service/BoardHost` (`FpgaRunPlan`, `FpgaPorts`), con la sesión viva; `kmila-board fpga` y la App encima |
