@@ -11,6 +11,10 @@
     <InternalsVisibleTo Include="Kmila.Hardware.Tests" />
   </ItemGroup>
   <ItemGroup>
+    <!-- The board catalog, in its own assembly without packages or native code (HW-E11). -->
+    <ProjectReference Include="../Kmila.Hardware.Boards/Kmila.Hardware.Boards.csproj" />
+  </ItemGroup>
+  <ItemGroup>
     <!-- The blocks' simulation models, written by hand next to the package (Fpga/HardBlockSources.cs, Models). -->
     <EmbeddedResource Include="../../hdl/kmila_hw/kmila_hw_models.vhd" LogicalName="kmila_hw_models.vhd" />
   </ItemGroup>

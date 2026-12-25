@@ -7,6 +7,7 @@
   <Project Path="../../LibraryCompiler/LibraryCompiler.csproj" />
   <Project Path="../../Parser/Parser.csproj" />
   <Project Path="kmila-board/kmila-board.csproj" />
+  <Project Path="Kmila.Hardware.Boards/Kmila.Hardware.Boards.csproj" />
   <Project Path="Kmila.Hardware.Bridge/Kmila.Hardware.Bridge.csproj" />
   <Project Path="Kmila.Hardware.Oracle/Kmila.Hardware.Oracle.csproj" />
   <Project Path="Kmila.Hardware.Tests/Kmila.Hardware.Tests.csproj" />
