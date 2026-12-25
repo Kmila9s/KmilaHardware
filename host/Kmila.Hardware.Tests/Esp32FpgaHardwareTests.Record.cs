@@ -78,7 +78,7 @@ public partial class Esp32FpgaHardwareTests
         // under 10 KB/s each, the link's rate at 115 200 (as fast as the board goes they record more: Record5). The UART as
         // fast as it goes, 20 000 cycles. 397 Hz, not 400: the timer and the PWM's 1 kHz share the board's crystal, so at
         // 400 Hz (2.5 periods a sample) every sample falls on one of two fixed phases of the PWM, which the run's start
-        // picks; in half of the starts neither is in its 25 % high and the pad is never seen high (HW-E10.1, docs/BLOQUES.md).
+        // picks; when neither is in its 25 % high, the pad is never seen high (HW-E10.1, docs/BLOQUES.md).
         // At 397 Hz each sample moves 0.518 of a period, so the samples sweep every phase (as the 3001 Hz of Blocks2).
         var (mode, milliHz, cycles) = top switch
         {
@@ -258,10 +258,10 @@ public partial class Esp32FpgaHardwareTests
     {
         // The PC reading the recording as fast as the board answers, at the negotiated 921 600 baud, while the PWM records
         // about 9 bytes a cycle at 1 kHz, about 9 KB/s (measured in HW-E10.1; at 1 kHz the samples fall on one phase of the
-        // PWM, so its pad is almost always or almost never high, which this test does not look at). At that rate the DevKit's USB
-        // bridge (CP2102) at times holds frames for seconds or
-        // drops bytes (NOTAS, «enlace a 921 600»): each read asks from the last byte received, so the recording must still
-        // come whole and replay the same. The pauses and the reads asked again are reported.
+        // PWM, so its pad is almost always or almost never high, which this test does not look at). At that rate the
+        // DevKit's USB bridge (CP2102) at times holds frames for seconds or drops bytes (NOTAS, «enlace a 921 600»): each
+        // read asks from the last byte received, so the recording must still come whole and replay the same. The pauses
+        // and the reads asked again are reported.
         await using var rig = await OpenForRecordingAsync(negotiate: true);
         var setAside = new System.Collections.Concurrent.ConcurrentQueue<string>();
         rig.Session.Dropped += d => setAside.Enqueue(d);
