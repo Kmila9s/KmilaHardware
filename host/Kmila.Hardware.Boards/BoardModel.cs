@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -116,22 +117,28 @@ public sealed record BoardModel
     };
 
     /// <summary>Reads a board file; the exception names the file and what is wrong.</summary>
-    public static BoardModel Load(string path)
+    public static BoardModel Load(string path) => Parse(File.ReadAllText(path), path);
+
+    /// <summary>
+    /// Reads a board from its JSON text (where there is no disk: the App in Wasm, <see cref="BoardCatalog.BuiltIn"/>);
+    /// the exception names <paramref name="origin"/> (the file, or where the text came from) and what is wrong.
+    /// </summary>
+    public static BoardModel Parse(string json, string origin)
     {
         BoardModel? board;
         try
         {
-            board = JsonSerializer.Deserialize<BoardModel>(File.ReadAllText(path), Json);
+            board = JsonSerializer.Deserialize<BoardModel>(json, Json);
         }
         catch (JsonException ex)
         {
-            throw new InvalidDataException($"{path}: not a valid board file at line {ex.LineNumber + 1}: {ex.Message}", ex);
+            throw new InvalidDataException($"{origin}: not a valid board file at line {ex.LineNumber + 1}: {ex.Message}", ex);
         }
         if (board is null)
-            throw new InvalidDataException($"{path}: empty board file.");
+            throw new InvalidDataException($"{origin}: empty board file.");
         var problems = board.Check();
         if (problems.Count > 0)
-            throw new InvalidDataException($"{path}: board '{board.Id}' is inconsistent:\n  - " + string.Join("\n  - ", problems));
+            throw new InvalidDataException($"{origin}: board '{board.Id}' is inconsistent:\n  - " + string.Join("\n  - ", problems));
         return board;
     }
 
@@ -161,29 +168,70 @@ public sealed record BoardModel
     }
 }
 
-/// <summary>The boards of a folder (boards/*.json, except schema.json).</summary>
+/// <summary>The boards of a folder (boards/*.json, except schema.json), of texts, or built in (<see cref="BuiltIn"/>).</summary>
 public sealed class BoardCatalog
 {
+    private const string Schema = "schema.json";
+    private const string ResourceFolder = "boards/";   // the LogicalName of each board file built in (Kmila.Hardware.Boards.csproj)
+
+    private static readonly Lazy<BoardCatalog> BuiltInCatalog = new(ReadBuiltIn);
+
     private readonly Dictionary<string, BoardModel> _boards;
 
     private BoardCatalog(Dictionary<string, BoardModel> boards) => _boards = boards;
 
     public IReadOnlyCollection<BoardModel> All => _boards.Values;
 
+    /// <summary>
+    /// The repo's boards/*.json as this assembly was built with them: the catalog where there is no boards/ folder (the
+    /// App in Wasm, KmilaCircuits). Editing a board file asks to build again; <see cref="Load"/> reads the folder as it is.
+    /// </summary>
+    public static BoardCatalog BuiltIn => BuiltInCatalog.Value;
+
     public static BoardCatalog Load(string directory)
     {
         if (!Directory.Exists(directory))
             throw new DirectoryNotFoundException($"board catalog folder not found: {directory} (expected the repo's boards/ folder; pass --boards).");
+        var files = Directory.EnumerateFiles(directory, "*.json").Order(StringComparer.Ordinal)
+            .Where(file => !Path.GetFileName(file).Equals(Schema, StringComparison.OrdinalIgnoreCase));
+        return Of(files.Select(file => (file, File.ReadAllText(file))), directory);
+    }
+
+    /// <summary>
+    /// The catalog of these board texts, each with its origin (a file, a resource); <paramref name="where"/> names them
+    /// all in the message of an id used twice.
+    /// </summary>
+    public static BoardCatalog Of(IEnumerable<(string Origin, string Json)> files, string where)
+    {
         var boards = new Dictionary<string, BoardModel>(StringComparer.OrdinalIgnoreCase);
-        foreach (var file in Directory.EnumerateFiles(directory, "*.json").Order(StringComparer.Ordinal))
+        var origins = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (origin, json) in files)
         {
-            if (Path.GetFileName(file).Equals("schema.json", StringComparison.OrdinalIgnoreCase))
-                continue;
-            var board = BoardModel.Load(file);
+            var board = BoardModel.Parse(json, origin);
             if (!boards.TryAdd(board.Id, board))
-                throw new InvalidDataException($"{file}: board id '{board.Id}' is already used by another file of {directory}.");
+                throw new InvalidDataException($"{origin}: board id '{board.Id}' is already used by another file of {where} ({origins[board.Id]}).");
+            origins[board.Id] = origin;
         }
         return new BoardCatalog(boards);
+    }
+
+    private static BoardCatalog ReadBuiltIn()
+    {
+        var assembly = typeof(BoardCatalog).Assembly;
+        var names = assembly.GetManifestResourceNames()
+            .Where(n => n.StartsWith(ResourceFolder, StringComparison.Ordinal) && !n.EndsWith(Schema, StringComparison.Ordinal))
+            .Order(StringComparer.Ordinal).ToList();
+        if (names.Count == 0)
+            throw new InvalidOperationException(
+                $"{assembly.GetName().Name} was built without the board files (boards/*.json next to host/): build it from a full " +
+                "KmilaHardware tree, or read a folder with BoardCatalog.Load.");
+        return Of(names.Select(n => ($"{n} (built into {assembly.GetName().Name})", Read(assembly, n))), $"the catalog built into {assembly.GetName().Name}");
+    }
+
+    private static string Read(Assembly assembly, string name)
+    {
+        using var reader = new StreamReader(assembly.GetManifestResourceStream(name)!);
+        return reader.ReadToEnd();
     }
 
     /// <summary>The board <paramref name="id"/>; the exception lists the ids that exist.</summary>

@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The board catalog (HW-E11): BoardModel, BoardCatalog and their electrical data, read from boards/*.json. Only the
+       BCL: no package and no native code, so it can go where Kmila.Hardware cannot (the App in Wasm, KmilaCircuits'
+       Kmila.Circuits.Boards adapter). Kmila.Hardware references it; its users see it through that reference. -->
+  <PropertyGroup>
+    <RootNamespace>Kmila.Hardware.Boards</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- BoardModel.Json: one JSON configuration for boards and pin maps (Boards/PinMap*.cs in Kmila.Hardware). -->
+    <InternalsVisibleTo Include="Kmila.Hardware" />
+    <InternalsVisibleTo Include="Kmila.Hardware.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The repo's catalog, built in for BoardCatalog.BuiltIn (one source: boards/; kmila-board still reads the folder it is given). -->
+    <EmbeddedResource Include="../../boards/*.json" Exclude="../../boards/schema.json" LogicalName="boards/%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>
