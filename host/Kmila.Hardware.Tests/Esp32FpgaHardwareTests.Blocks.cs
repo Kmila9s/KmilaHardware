@@ -143,8 +143,9 @@ public partial class Esp32FpgaHardwareTests
     [Esp32HardwareFact]
     public async Task Blocks2_the_pwm_drives_its_pad_at_its_frequency_and_duty()
     {
-        // Duty: pwm_probe (1 kHz, 64/256 = 25 %) sampled by the board's timer at 3001 Hz, not a multiple of 1 kHz: the
-        // samples sweep the PWM's period instead of falling on the same few points of it.
+        // Duty: pwm_probe (1 kHz, 64/256 = 25 %) sampled by the board's timer at 3001 Hz, no simple fraction or
+        // multiple of 1 kHz: the samples sweep the PWM's period instead of falling on the same few points of it
+        // (docs/BLOQUES.md, kmila_pwm).
         var duty = await SamplePwmAsync("pwm_probe", FpgaRunMode.Timer, 3_001_000, TimeSpan.FromSeconds(4));
         double share = duty.High / duty.Samples, rate = duty.Samples / duty.Seconds;
         Assert.True(share is >= 0.225 and <= 0.275 && rate >= 0.9 * 3001,

@@ -64,8 +64,7 @@ public static class DesignLoader
             .Where(d => d.Severity >= Parser.Models.DiagnosticSeverity.Warning || d.GhdlRejects)
             .Select(d => d.Format(top) + (d.GhdlRejects ? " (GHDL rejects this; Kmila runs it)" : ""))
             .ToList();
-        // Which IR port is what is Kmila's to say (BoardDesign.Of, the App's too); only its ports: this IR is flat, so the
-        // instances BoardDesign also lists are gone.
+        // BoardDesign.Of (the App's too) decides directions and bits. Only its ports: this IR is flat, so its instances are gone.
         var ports = BoardDesign.Of(entry.Name, ir).Ports
             .Select(p => new DesignPort(p.Name, p.IsInput, p.IsOutput, p.Width, p.Low, p.High))
             .ToList();

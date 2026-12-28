@@ -218,14 +218,15 @@ public sealed class BoardCatalog
     private static BoardCatalog ReadBuiltIn()
     {
         var assembly = typeof(BoardCatalog).Assembly;
+        string? own = assembly.GetName().Name;
         var names = assembly.GetManifestResourceNames()
-            .Where(n => n.StartsWith(ResourceFolder, StringComparison.Ordinal) && !n.EndsWith(Schema, StringComparison.Ordinal))
+            .Where(n => n.StartsWith(ResourceFolder, StringComparison.Ordinal))
             .Order(StringComparer.Ordinal).ToList();
         if (names.Count == 0)
             throw new InvalidOperationException(
-                $"{assembly.GetName().Name} was built without the board files (boards/*.json next to host/): build it from a full " +
+                $"{own} was built without the board files (boards/*.json next to host/): build it from a full " +
                 "KmilaHardware tree, or read a folder with BoardCatalog.Load.");
-        return Of(names.Select(n => ($"{n} (built into {assembly.GetName().Name})", Read(assembly, n))), $"the catalog built into {assembly.GetName().Name}");
+        return Of(names.Select(n => ($"{n} (built into {own})", Read(assembly, n))), $"the catalog built into {own}");
     }
 
     private static string Read(Assembly assembly, string name)

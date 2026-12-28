@@ -36,12 +36,6 @@ public readonly record struct BoardQuantity(double Si, string Unit)
     }
 }
 
-/// <summary>
-/// A number of a board file with where it comes from: a text with its unit (<c>"40 mA"</c>) or
-/// <c>{"value", "at", "vcc", "source", "where"}</c>, or a range <c>{"min", "typ", "max", …}</c>, or, when no document
-/// prints it, <c>{"value", "derived"}</c> with the method. The origin rule is KmilaCircuits' (docs/CATALOG.md): a
-/// value's own <c>source</c> replaces the file's; its <c>where</c> says the table, section or page.
-/// </summary>
 /// <summary>Where a number or a yes-or-no of a board file comes from (<see cref="BoardModel.SourceOf"/>).</summary>
 public interface IBoardOrigin
 {
@@ -53,6 +47,12 @@ public interface IBoardOrigin
     string? Derived { get; }
 }
 
+/// <summary>
+/// A number of a board file with where it comes from: a text with its unit (<c>"40 mA"</c>) or
+/// <c>{"value", "at", "vcc", "source", "where"}</c>, or a range <c>{"min", "typ", "max", …}</c>, or, when no document
+/// prints it, <c>{"value", "derived"}</c> with the method. The origin rule is KmilaCircuits' (docs/CATALOG.md): a
+/// value's own <c>source</c> replaces the file's; its <c>where</c> says the table, section or page.
+/// </summary>
 [JsonConverter(typeof(BoardValueConverter))]
 public sealed record BoardValue : IBoardOrigin
 {

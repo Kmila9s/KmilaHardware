@@ -89,7 +89,6 @@ public class BoardCatalogTextTests
     [Fact]
     public void Kmila_Hardware_Boards_needs_nothing_but_the_BCL()
     {
-        // It goes where Kmila.Hardware cannot (the App in Wasm, KmilaCircuits): no Kmila assembly, no serial port, no package.
         var references = typeof(BoardModel).Assembly.GetReferencedAssemblies().Select(a => a.Name!).Order(StringComparer.Ordinal).ToList();
         var foreign = references.Where(n => !(n.StartsWith("System", StringComparison.Ordinal) || n is "netstandard" or "mscorlib")
                                             || n.StartsWith("System.IO.Ports", StringComparison.Ordinal)).ToList();

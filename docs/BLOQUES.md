@@ -98,8 +98,8 @@ Todos tienen además `clk : in std_logic`. Los anchos son los de la tabla; `duty
   - **Leer su pad con el reloj de la placa hace aliasing**, igual que en una FPGA real. El reloj del timer y el PWM
     salen del mismo cristal: si las dos frecuencias forman una fracción sencilla, las muestras caen siempre en las
     mismas fases del periodo del PWM, y cuáles son lo decide el arranque de la corrida.
-    - **Ejemplo (HW-E10.1):** un PWM de 1 kHz al 25 % leído a 400 Hz (2.5 periodos por muestra) solo ve dos fases. En
-      la mitad de los arranques ninguna cae en el 25 % alto, y el diseño nunca ve el pad en 1.
+    - **Ejemplo (HW-E10.1):** un PWM de 1 kHz al 25 % leído a 400 Hz (2.5 periodos por muestra) solo ve dos fases. Si
+      ninguna cae en el 25 % alto, el diseño nunca ve el pad en 1 (`docs/mediciones/2026-12-25-record1-pwm.md`).
     - **Qué hacer:** una frecuencia que recorra todas las fases. Por ejemplo, 397 Hz avanza 0.518 de periodo por muestra
       y ve el pad alto en ~25 % de las muestras; la prueba de duty de la placa usa 3001 Hz.
     - **Otra opción:** el modo `Fastest`, que no queda en fase con el PWM.

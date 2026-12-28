@@ -110,8 +110,8 @@ La variante se compila con `-DKMILA_VARIANT_DEBUG=1` o `-DKMILA_VARIANT_DEBUG=0`
   vino cada ficha:
   - `BoardCatalog.Load(carpeta)`: lo que usa `--boards`;
   - `BoardCatalog.Of(textos)` y `BoardModel.Parse(texto, origen)`: donde no hay disco;
-  - `BoardCatalog.BuiltIn`: las fichas de `boards/` incrustadas al compilar. Una prueba comprueba que sean las de la
-    carpeta.
+  - `BoardCatalog.BuiltIn`: las fichas de `boards/` incrustadas al compilar (editar una pide recompilar). Una prueba
+    comprueba que sean las de la carpeta.
 - **Se queda en `Kmila.Hardware`:** los mapas de pines (`Boards/PinMap*`), porque dependen de los bloques de la FPGA y
   del protocolo. Comparten la configuración de JSON de `BoardModel` (`InternalsVisibleTo`).
 
