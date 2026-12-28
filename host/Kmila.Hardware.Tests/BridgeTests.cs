@@ -45,6 +45,47 @@ public class BridgeTests
     }
 
     [Fact]
+    public void Design_ports_keep_their_directions_and_declared_bits()
+    {
+        // Every mode a map can bind and the ranges a wrong Low/High would hide: not from 0, and ascending.
+        const string source = """
+            library ieee;
+            use ieee.std_logic_1164.all;
+
+            entity puertos is
+              port (
+                a      : in     std_logic;
+                hi     : in     std_logic_vector(7 downto 4);
+                up     : out    std_logic_vector(2 to 6);
+                bus_io : inout  std_logic_vector(1 downto 0);
+                q      : buffer std_logic
+              );
+            end entity puertos;
+
+            architecture rtl of puertos is
+            begin
+              up <= hi & a;
+              bus_io <= "ZZ";
+              q <= a;
+            end architecture rtl;
+            """;
+        string dir = Directory.CreateTempSubdirectory("kmila-ports-").FullName;
+        try
+        {
+            string file = Path.Combine(dir, "puertos.vhdl");
+            File.WriteAllText(file, source);
+            string ports = string.Join(", ", DesignLoader.Load([file]).Ports.Select(p =>
+                $"{p.Name}:{(p.IsInput ? "in" : "")}{(p.IsOutput ? "out" : "")}/{p.Width}[{p.Low}..{p.High}]"));
+            const string want = "a:in/1[0..0], hi:in/4[4..7], up:out/5[2..6], bus_io:inout/2[0..1], q:out/1[0..0]";
+            Assert.True(ports == want, $"puertos.vhdl (name:direction/width[low..high]): expected {want}; read as {ports}.");
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task Counter_counts_on_the_leds_and_the_button_resets_it()
     {
         var (design, map) = Contador();
