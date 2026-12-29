@@ -1,6 +1,7 @@
 using Interpreter.Ir;
 using Kmila.Frontend;
 using Kmila.Hardware.Boards;
+using Kmila.Shared.Services.Board;
 
 namespace Kmila.Hardware.Bridge;
 
@@ -63,21 +64,12 @@ public static class DesignLoader
             .Where(d => d.Severity >= Parser.Models.DiagnosticSeverity.Warning || d.GhdlRejects)
             .Select(d => d.Format(top) + (d.GhdlRejects ? " (GHDL rejects this; Kmila runs it)" : ""))
             .ToList();
-        return new LoadedDesign(top, entry.Name, ir, PortsOf(ir)) { Warnings = warnings };
-    }
-
-    /// <summary>The design's ports as the map validation sees them.</summary>
-    public static IReadOnlyList<DesignPort> PortsOf(IrDesign ir) =>
-        ir.Ports
-            .Where(p => p.PortMode is not null)
-            .Select(p => new DesignPort(
-                p.Name,
-                IsInput: p.PortMode is IrPortMode.In or IrPortMode.InOut,
-                IsOutput: p.PortMode is IrPortMode.Out or IrPortMode.InOut or IrPortMode.Buffer,
-                p.Width,
-                Low: p.Range is { } r ? Math.Min(r.Left, r.Right) : 0,
-                High: p.Range is { } r2 ? Math.Max(r2.Left, r2.Right) : p.Width - 1))
+        // BoardDesign.Of (the App's too) decides directions and bits. Only its ports: this IR is flat, so its instances are gone.
+        var ports = BoardDesign.Of(entry.Name, ir).Ports
+            .Select(p => new DesignPort(p.Name, p.IsInput, p.IsOutput, p.Width, p.Low, p.High))
             .ToList();
+        return new LoadedDesign(top, entry.Name, ir, ports) { Warnings = warnings };
+    }
 }
 
 /// <summary>A design that cannot be loaded; the message carries the front-end's diagnostics.</summary>

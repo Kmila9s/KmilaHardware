@@ -51,10 +51,9 @@ firmware:
     image: python:3.13-slim
     variables:
         PLATFORMIO_CORE_DIR: "$CI_PROJECT_DIR/.platformio"
-    cache:
-        key: platformio-espressif32
-        paths:
-            - .platformio/
+    # No cache: restoring and saving .platformio took about 11 of the job's 16 minutes and kept two 2.9 GB zips on the
+    # runner's card (one for protected branches, one for the others). The tools are downloaded in each run and removed at
+    # its end, whatever the result: the runner keeps the job's folder.
     before_script:
         # libmbedtls-dev: test_auth checks the firmware's HMAC (mbedTLS, as on the board) against conformance/auth.txt.
         - apt-get update -qq && apt-get install -y -qq --no-install-recommends g++ git libmbedtls-dev > /dev/null
@@ -63,6 +62,9 @@ firmware:
         - cd firmware
         - pio test -e native -e native_crypto
         - pio run -e esp32dev_debug -e esp32dev_raw
+    after_script:
+        # Only the tools: the artifacts (firmware/.pio) are uploaded after this.
+        - rm -rf "$CI_PROJECT_DIR/.platformio"
     artifacts:
         paths:
             - firmware/.pio/build/esp32dev_debug/firmware.bin

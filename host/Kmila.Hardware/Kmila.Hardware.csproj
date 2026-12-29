@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- Protocol, board model and transport. No reference to the engine: usable on its own (rule 37). -->
+  <!-- Protocol, pin maps, transport and the virtual FPGA. No reference to the engine: usable on its own (rule 37). -->
   <PropertyGroup>
     <RootNamespace>Kmila.Hardware</RootNamespace>
   </PropertyGroup>
