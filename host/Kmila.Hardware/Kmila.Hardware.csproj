@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- Protocol, pin maps, transport and the virtual FPGA. No reference to the engine: usable on its own (rule 37). -->
+  <!-- Protocol, transport and the virtual FPGA. No reference to the engine: usable on its own (rule 37). -->
   <PropertyGroup>
     <RootNamespace>Kmila.Hardware</RootNamespace>
   </PropertyGroup>
@@ -11,12 +11,8 @@
     <InternalsVisibleTo Include="Kmila.Hardware.Tests" />
   </ItemGroup>
   <ItemGroup>
-    <!-- The board catalog, in its own assembly without packages or native code (HW-E11). -->
+    <!-- The board catalog, the pin maps and the board's blocks, in their own assembly without packages or native code. -->
     <ProjectReference Include="../Kmila.Hardware.Boards/Kmila.Hardware.Boards.csproj" />
-  </ItemGroup>
-  <ItemGroup>
-    <!-- The blocks' simulation models, written by hand next to the package (Fpga/HardBlockSources.cs, Models). -->
-    <EmbeddedResource Include="../../hdl/kmila_hw/kmila_hw_models.vhd" LogicalName="kmila_hw_models.vhd" />
   </ItemGroup>
 
   <!-- The virtual FPGA's native core (../../core, docs/KVFPGA.md): built with CMake into obj/kvfpga and copied next to

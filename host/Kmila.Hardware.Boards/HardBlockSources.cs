@@ -35,7 +35,7 @@ public static class HardBlockSources
     {
         using var stream = typeof(HardBlockSources).Assembly.GetManifestResourceStream(ModelsFile)
             ?? throw new InvalidOperationException($"{typeof(HardBlockSources).Assembly.GetName().Name} was built without {ModelsFile} " +
-                                                   "(hdl/kmila_hw/, an EmbeddedResource of Kmila.Hardware.csproj): build it again from the KmilaHardware checkout.");
+                                                   "(hdl/kmila_hw/, an EmbeddedResource of Kmila.Hardware.Boards.csproj): build it again from the KmilaHardware checkout.");
         using var reader = new StreamReader(stream);
         return reader.ReadToEnd();
     }
