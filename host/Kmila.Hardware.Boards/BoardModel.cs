@@ -1,4 +1,3 @@
-using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -226,13 +225,7 @@ public sealed class BoardCatalog
             throw new InvalidOperationException(
                 $"{own} was built without the board files (boards/*.json next to host/): build it from a full " +
                 "KmilaHardware tree, or read a folder with BoardCatalog.Load.");
-        return Of(names.Select(n => ($"{n} (built into {own})", Read(assembly, n))), $"the catalog built into {own}");
-    }
-
-    private static string Read(Assembly assembly, string name)
-    {
-        using var reader = new StreamReader(assembly.GetManifestResourceStream(name)!);
-        return reader.ReadToEnd();
+        return Of(names.Select(n => ($"{n} (built into {own})", EmbeddedText.Read(n)!)), $"the catalog built into {own}");
     }
 
     /// <summary>The board <paramref name="id"/>; the exception lists the ids that exist.</summary>

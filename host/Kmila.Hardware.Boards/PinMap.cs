@@ -1,6 +1,5 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Kmila.Hardware.Protocol;
 
 namespace Kmila.Hardware.Boards;
 
@@ -21,17 +20,6 @@ public enum Pull
     [JsonStringEnumMemberName("none")] None,
     [JsonStringEnumMemberName("up")] Up,
     [JsonStringEnumMemberName("down")] Down,
-}
-
-/// <summary>The pull of an input as the protocol's pin mode.</summary>
-public static class PullExtensions
-{
-    public static PinMode ToPinMode(this Pull pull) => pull switch
-    {
-        Pull.Up => PinMode.InputPullUp,
-        Pull.Down => PinMode.InputPullDown,
-        _ => PinMode.Input,
-    };
 }
 
 /// <summary>One binding of a map: a port (or one bit of it) of the design to a pin of the board.</summary>

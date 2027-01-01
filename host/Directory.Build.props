@@ -3,7 +3,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <!-- KmilaHardware's version: the vX.Y.Z of the stage that closes it (rule 39), raised in that stage's branch. Read
          by HardBlockSources.Version (the engine names the built-in kmila_hw by it). -->
-    <Version>0.11.1</Version>
+    <Version>0.12.0</Version>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>

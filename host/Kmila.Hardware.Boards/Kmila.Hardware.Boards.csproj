@@ -1,17 +1,23 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- The board catalog (HW-E11): BoardModel, BoardCatalog and their electrical data, read from boards/*.json. Only the
-       BCL: no package and no native code, so it can go where Kmila.Hardware cannot (the App in Wasm, KmilaCircuits'
+  <!-- What is known of a board without one connected: the catalog with its electrical data (boards/*.json), the pin maps
+       (PinMap*) and the board's blocks with their library as source (HardBlocks, HardBlockSources). Only the BCL: no
+       package and no native code, so it can go where Kmila.Hardware cannot (the App in Wasm, KmilaCircuits'
        Kmila.Circuits.Boards adapter). Kmila.Hardware references it; its users see it through that reference. -->
   <PropertyGroup>
     <RootNamespace>Kmila.Hardware.Boards</RootNamespace>
+    <!-- It also runs in a browser: an API that does not work there is an error here, not in the App. -->
+    <WarningsAsErrors>$(WarningsAsErrors);CA1416</WarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
-    <!-- BoardModel.Json: one JSON configuration for boards and pin maps (Boards/PinMap*.cs in Kmila.Hardware). -->
-    <InternalsVisibleTo Include="Kmila.Hardware" />
+    <SupportedPlatform Include="browser" />
+  </ItemGroup>
+  <ItemGroup>
     <InternalsVisibleTo Include="Kmila.Hardware.Tests" />
   </ItemGroup>
   <ItemGroup>
     <!-- The repo's catalog, built in for BoardCatalog.BuiltIn. -->
     <EmbeddedResource Include="../../boards/*.json" Exclude="../../boards/schema.json" LogicalName="boards/%(Filename)%(Extension)" />
+    <!-- The blocks' simulation models, written by hand next to the package (HardBlockSources.Models). -->
+    <EmbeddedResource Include="../../hdl/kmila_hw/kmila_hw_models.vhd" LogicalName="kmila_hw_models.vhd" />
   </ItemGroup>
 </Project>

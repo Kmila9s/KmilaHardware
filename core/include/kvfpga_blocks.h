@@ -19,7 +19,7 @@ extern "C" {
 #endif
 
 /* A port of a block type, in the order a .kbit lists them (after clk, which is the design's clock). `width` 0: the
- * value of the generic `width_generic`. host/Kmila.Hardware/Fpga/HardBlocks.cs says the same; a test compares. */
+ * value of the generic `width_generic`. host/Kmila.Hardware.Boards/HardBlocks.cs says the same; a test compares. */
 typedef struct kvfpga_block_port_info {
   const char* name;
   uint32_t to_block; /* 1: the design drives it (direction 4); 0: the block does (direction 3) */

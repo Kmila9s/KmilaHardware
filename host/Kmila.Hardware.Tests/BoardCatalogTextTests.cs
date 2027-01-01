@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Kmila.Hardware.Boards;
+using Kmila.Hardware.Fpga;
 using Xunit;
 
 namespace Kmila.Hardware.Tests;
@@ -84,6 +85,17 @@ public class BoardCatalogTextTests
         var ex = Assert.Throws<InvalidDataException>(() => BoardCatalog.Of([("first.json", esp32), ("second.json", esp32)], "the test's texts"));
         Assert.True(ex.Message == "second.json: board id 'esp32-devkitc' is already used by another file of the test's texts (first.json).",
             $"the message should name the second origin, the id, where they come from and the first origin; got: {ex.Message}");
+    }
+
+    [Theory]
+    [InlineData(typeof(HardBlocks))]
+    [InlineData(typeof(HardBlockSources))]
+    [InlineData(typeof(PinMap))]
+    [InlineData(typeof(PinMapDocument))]
+    public void The_blocks_and_the_pin_maps_are_where_a_host_without_a_board_can_use_them(Type type)
+    {
+        string with = typeof(BoardModel).Assembly.GetName().Name!, where = type.Assembly.GetName().Name!;
+        Assert.True(where == with, $"{type.FullName} must be in {with}, beside the catalog and without packages or native code; it is in {where}.");
     }
 
     [Fact]

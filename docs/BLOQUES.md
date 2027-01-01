@@ -16,6 +16,7 @@ Así se describe en HDL lo que en C/C++ se haría con sus drivers.
    - `kmila_hw.vhd`: el paquete.
    - `kmila_hw.v`: las cajas negras para yosys.
    - `kmila_hw_models.vhd`: los modelos para simular (ver «En un simulador»).
+   - Desde un programa: `HardBlockSources`, en `Kmila.Hardware.Boards`, da los mismos textos sin placa ni disco.
 2. **En el diseño:** `use work.kmila_hw.all;` y una instancia con `port map`.
    - El `clk` del bloque va al **puerto de reloj del diseño**, el que da `FPGA_RUN`.
    - Una salida que no se usa va a `open`; una entrada que no se usa va a `'0'`.
