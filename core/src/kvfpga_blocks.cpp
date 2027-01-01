@@ -6,7 +6,7 @@
 
 namespace {
 
-// ---- The types (host/Kmila.Hardware/Fpga/HardBlocks.cs says the same: FpgaBlockTests compares) ----
+// ---- The types (host/Kmila.Hardware.Boards/HardBlocks.cs says the same: FpgaBlockTests compares) ----
 
 const kvfpga_block_port_info kPwm[] = {{"duty", 1, 0, "RES_BITS"}, {"enable", 1, 1, nullptr}};
 
