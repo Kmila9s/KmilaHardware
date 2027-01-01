@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Reflection;
 using System.Text;
+using Kmila.Hardware.Boards;
 
 namespace Kmila.Hardware.Fpga;
 
@@ -29,63 +30,54 @@ public static class HardBlockSources
     /// the shared edge logic and the PC's loop transport, analyzed with the package so that a design with blocks simulates
     /// (Run, VCD) as the virtual FPGA runs it with <c>--block NAME=loop</c>. Not for synthesis.
     /// </summary>
-    public static string Models => field ??= ReadModels();
-
-    private static string ReadModels()
-    {
-        using var stream = typeof(HardBlockSources).Assembly.GetManifestResourceStream(ModelsFile)
-            ?? throw new InvalidOperationException($"{typeof(HardBlockSources).Assembly.GetName().Name} was built without {ModelsFile} " +
-                                                   "(hdl/kmila_hw/, an EmbeddedResource of Kmila.Hardware.Boards.csproj): build it again from the KmilaHardware checkout.");
-        using var reader = new StreamReader(stream);
-        return reader.ReadToEnd();
-    }
+    public static string Models => field ??= EmbeddedText.Read(ModelsFile)
+        ?? throw new InvalidOperationException($"{typeof(HardBlockSources).Assembly.GetName().Name} was built without {ModelsFile} " +
+                                               "(hdl/kmila_hw/, an EmbeddedResource of Kmila.Hardware.Boards.csproj): build it again from the KmilaHardware checkout.");
 
     private const string Header = "kmila_hw: the board's blocks (docs/BLOQUES.md). Written by kmila-board fpga library: do not edit.";
 
-    public static string Vhdl
+    public static string Vhdl => field ??= WriteVhdl();
+
+    private static string WriteVhdl()
     {
-        get
+        var s = new StringBuilder();
+        s.Append("-- ").Append(Header).Append('\n');
+        s.Append("-- Each block is a synchronous peripheral on the design's clock (D-HW31): connect clk to the design's clock input.\n");
+        s.Append("-- Its pins are chosen in the board map (\"blocks\"), not here.\n");
+        s.Append("library ieee;\nuse ieee.std_logic_1164.all;\n\npackage kmila_hw is\n");
+        foreach (var b in HardBlocks.All)
         {
-            var s = new StringBuilder();
-            s.Append("-- ").Append(Header).Append('\n');
-            s.Append("-- Each block is a synchronous peripheral on the design's clock (D-HW31): connect clk to the design's clock input.\n");
-            s.Append("-- Its pins are chosen in the board map (\"blocks\"), not here.\n");
-            s.Append("library ieee;\nuse ieee.std_logic_1164.all;\n\npackage kmila_hw is\n");
-            foreach (var b in HardBlocks.All)
-            {
-                s.Append("\n  -- ").Append(b.Summary).Append('\n');
-                s.Append("  component ").Append(b.Type).Append(" is\n");
-                if (b.Generics.Count > 0)
-                    s.Append("    generic (\n").AppendJoin(";\n", b.Generics.Select(g => "      " + VhdlGeneric(g))).Append(");\n");
-                s.Append("    port (\n      ").Append(HardBlock.Clock).Append(" : in std_logic");
-                foreach (var p in b.Ports)
-                    s.Append(";\n      ").Append(p.Name).Append(p.Direction == BlockPortDirection.In ? " : in " : " : out ").Append(VhdlType(p));
-                s.Append(");\n  end component;\n");
-            }
-            s.Append("\nend package kmila_hw;\n");
-            return s.ToString();
+            s.Append("\n  -- ").Append(b.Summary).Append('\n');
+            s.Append("  component ").Append(b.Type).Append(" is\n");
+            if (b.Generics.Count > 0)
+                s.Append("    generic (\n").AppendJoin(";\n", b.Generics.Select(g => "      " + VhdlGeneric(g))).Append(");\n");
+            s.Append("    port (\n      ").Append(HardBlock.Clock).Append(" : in std_logic");
+            foreach (var p in b.Ports)
+                s.Append(";\n      ").Append(p.Name).Append(p.Direction == BlockPortDirection.In ? " : in " : " : out ").Append(VhdlType(p));
+            s.Append(");\n  end component;\n");
         }
+        s.Append("\nend package kmila_hw;\n");
+        return s.ToString();
     }
 
-    public static string Verilog
+    public static string Verilog => field ??= WriteVerilog();
+
+    private static string WriteVerilog()
     {
-        get
+        var s = new StringBuilder();
+        s.Append("// ").Append(Header).Append('\n');
+        s.Append("// Black boxes for yosys (read_verilog -lib): synthesis keeps each block as one cell. keep: a block with no outputs stays too.\n");
+        foreach (var b in HardBlocks.All)
         {
-            var s = new StringBuilder();
-            s.Append("// ").Append(Header).Append('\n');
-            s.Append("// Black boxes for yosys (read_verilog -lib): synthesis keeps each block as one cell. keep: a block with no outputs stays too.\n");
-            foreach (var b in HardBlocks.All)
-            {
-                s.Append("\n(* blackbox, keep *) module ").Append(b.Type);
-                if (b.Generics.Count > 0)
-                    s.Append(" #(").AppendJoin(", ", b.Generics.Select(g => $"parameter {g.Name} = {VerilogDefault(g)}")).Append(')');
-                s.Append("\n  (input ").Append(HardBlock.Clock);
-                foreach (var p in b.Ports)
-                    s.Append(", ").Append(p.Direction == BlockPortDirection.In ? "input " : "output ").Append(VerilogRange(p)).Append(p.Name);
-                s.Append(");\nendmodule\n");
-            }
-            return s.ToString();
+            s.Append("\n(* blackbox, keep *) module ").Append(b.Type);
+            if (b.Generics.Count > 0)
+                s.Append(" #(").AppendJoin(", ", b.Generics.Select(g => $"parameter {g.Name} = {VerilogDefault(g)}")).Append(')');
+            s.Append("\n  (input ").Append(HardBlock.Clock);
+            foreach (var p in b.Ports)
+                s.Append(", ").Append(p.Direction == BlockPortDirection.In ? "input " : "output ").Append(VerilogRange(p)).Append(p.Name);
+            s.Append(");\nendmodule\n");
         }
+        return s.ToString();
     }
 
     private static string Number(long n) => n.ToString(CultureInfo.InvariantCulture);

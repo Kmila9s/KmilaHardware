@@ -45,12 +45,13 @@ public static class HardBlocks
         [5353] = "mDNS, how the PC finds the board (UDP 5353)",
     };
 
-    // A byte stream with valid/ready (and last for a packet): `prefix`_data, _last, _valid into the block, _ready out.
-    private static BlockPort[] TxStream(bool last) =>
-        [new("tx_data", In, 8), .. last ? new[] { new BlockPort("tx_last", In, 1) } : [], new("tx_valid", In, 1), new("tx_ready", Out, 1)];
+    // A byte stream with valid/ready (and last for a packet): prefix_data, _last and _valid go one way, _ready the other.
+    private static BlockPort[] TxStream(bool last) => Stream("tx", In, Out, last);
+    private static BlockPort[] RxStream(bool last) => Stream("rx", Out, In, last);
 
-    private static BlockPort[] RxStream(bool last) =>
-        [new("rx_data", Out, 8), .. last ? new[] { new BlockPort("rx_last", Out, 1) } : [], new("rx_valid", Out, 1), new("rx_ready", In, 1)];
+    private static BlockPort[] Stream(string prefix, BlockPortDirection data, BlockPortDirection ready, bool last) =>
+        [new(prefix + "_data", data, 8), .. last ? new[] { new BlockPort(prefix + "_last", data, 1) } : [],
+         new(prefix + "_valid", data, 1), new(prefix + "_ready", ready, 1)];
 
     public static IReadOnlyList<HardBlock> All { get; } =
     [

@@ -101,15 +101,17 @@ temporizadores, PWM y ADC. Lo que Kmila use se declara aquí y, si es un pin, en
 La variante se compila con `-DKMILA_VARIANT_DEBUG=1` o `-DKMILA_VARIANT_DEBUG=0` y la placa la anuncia en su saludo.
 
 ## Lo que se sabe de una placa sin tenerla: `Kmila.Hardware.Boards` (HW-E11, HW-E12)
-- **Qué tiene:** solo usa la BCL, sin paquetes, `System.IO.Ports` ni el núcleo nativo.
+- **Qué tiene:**
   - El catálogo: `BoardModel`, `BoardCatalog` y los datos eléctricos (`BoardElectrical`).
   - Los mapas de pines: `PinMap`, `PinMapDocument` y su validación.
-  - Los bloques de la placa: `HardBlocks` y su librería como texto (`HardBlockSources`: el paquete VHDL, las cajas negras
-    de yosys y los modelos para simular, incrustados al compilar). Conservan el namespace `Kmila.Hardware.Fpga`, para que
-    quien los usa no cambie.
+  - Los bloques de la placa: `HardBlocks` y su librería como texto (`HardBlockSources`: el paquete VHDL y las cajas negras
+    de yosys, escritos desde `HardBlocks`, y los modelos para simular, incrustados al compilar). Conservan el namespace
+    `Kmila.Hardware.Fpga`, para que quien los usa no cambie.
+- **Solo usa la BCL:** ni paquetes, ni `System.IO.Ports`, ni el núcleo nativo.
   - Así puede ir donde `Kmila.Hardware` no va: la App en Wasm y el adaptador `Kmila.Circuits.Boards` de KmilaCircuits.
   - `Kmila.Hardware` lo referencia, así que kmila-board, el puente, el oráculo y la App lo ven sin cambiar nada.
-  - Una prueba comprueba que no referencie nada fuera de la BCL.
+  - Una prueba comprueba que no referencie nada fuera de la BCL, y una API que no funciona en un navegador es un error al
+    compilarlo (CA1416).
 - **Tres formas de leer el catálogo**, con las mismas reglas (`Check()`) y los mismos mensajes, que nombran de dónde
   vino cada ficha:
   - `BoardCatalog.Load(carpeta)`: lo que usa `--boards`;
